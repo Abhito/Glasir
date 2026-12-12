@@ -16,6 +16,7 @@
 #include "bug_report.h"
 #include "backdrop.h"
 #include "components.h"
+#include "display_hdr.h"
 #include "devices.h"
 #include "files.h"
 #include "frame_preview.h"
@@ -869,6 +870,28 @@ int main() {
         expect(hidden && shown, "installed versions: no addresses or SHA-256s, the stand-in said");
         DeleteFileW(ini.c_str());
         RemoveDirectoryW(engine.c_str());
+    }
+    // Auto audio delay, status HUD, and Windows HDR state helper.
+    {
+        Settings s;
+        std::wstring err;
+        expect(!s.audio_auto_delay && !s.hud, "auto_delay and hud default off");
+        expect(apply_override(s, L"audio.auto_delay=1", err) && s.audio_auto_delay, "audio.auto_delay=1");
+        expect(apply_override(s, L"window.hud=1", err) && s.hud, "window.hud=1");
+        expect(!apply_override(s, L"audio.auto_delay=maybe", err), "audio.auto_delay rejects bad value");
+        expect(!apply_override(s, L"window.hud=maybe", err), "window.hud rejects bad value");
+        MpvPlan plan;
+        plan.raw = true;
+        plan.layout = {PixelFormat::NV12, 1280, 720};
+        plan.fps = 60;
+        const auto args = mpv_arguments(plan, s);
+        expect(has(args, L"--script-opts-append=glasir_audio-auto_delay=1"), "mpv gets glasir_audio-auto_delay=1");
+        expect(std::string(display_hdr_name(DisplayHdrState::On)) == "on" &&
+                   std::string(display_hdr_name(DisplayHdrState::Off)) == "off" &&
+                   std::string(display_hdr_name(DisplayHdrState::Unsupported)) == "unsupported" &&
+                   std::string(display_hdr_name(DisplayHdrState::Unknown)) == "unknown",
+               "display_hdr_name maps all states");
+        expect(display_hdr_state(nullptr) == DisplayHdrState::Unknown, "null monitor is Unknown");
     }
     std::printf(g_failures ? "\n%d FAILED\n" : "\nall passed\n", g_failures);
     return g_failures ? 1 : 0;

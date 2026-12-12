@@ -14,14 +14,15 @@
 // boost to 400 %, endpoint chosen by Glasir, capture period option, log file.
 //
 // Options (script-opts, set by Glasir.exe):
-//   glasir_audio-device  endpoint ID or exact name; empty = no audio
-//   glasir_audio-delay   ms the sound is held back (0-1000)
-//   glasir_audio-boost   percent (100-400)
-//   glasir_audio-period  minimum (lowest latency) or default (steadier)
-//   glasir_audio-log     log file
-//   glasir_audio-missing 1: the card's audio input was not found (shown)
-// Script messages: glasir-audio-delay +N|-N|N, glasir-audio-boost +N|-N|N,
-// glasir-audio-restart.
+//   glasir_audio-device      endpoint ID or exact name; empty = no audio
+//   glasir_audio-delay       ms the sound is held back (0-1000)
+//   glasir_audio-auto_delay  1: add frame generation's pacing delay on top of delay
+//   glasir_audio-boost       percent (100-400)
+//   glasir_audio-period      minimum (lowest latency) or default (steadier)
+//   glasir_audio-log         log file
+//   glasir_audio-missing     1: the card's audio input was not found (shown)
+// Script messages: glasir-audio-delay +N|-N|N, glasir-audio-auto-delay 1|0,
+// glasir-audio-fg-delay N, glasir-audio-boost +N|-N|N, glasir-audio-restart.
 
 #define MPV_CPLUGIN_DYNAMIC_SYM  // mpv fills in its API when it loads the plugin
 #include <windows.h>
@@ -145,6 +146,7 @@ public:
 
     std::atomic<double> gain{1.0};
     std::atomic<int> delay_ms{0};
+    std::atomic<int> auto_delay_ms{0};  // nominal frame-generation offset, slewed smoothly
     std::atomic<uint64_t> underruns{0}, dropped{0};
     std::atomic<double> queue_ms{0};
 
@@ -305,8 +307,12 @@ private:
 
         bool primed = false;
         double current_gain = 0;
+        AutoDelaySlew slew;
+        slew.reset(double(auto_delay_ms.load()));
+        int last_manual_delay = delay_ms.load();
         HANDLE events[] = {stop_.h, capture_event.h, render_event.h};
         ULONGLONG last_capture = GetTickCount64();
+        ULONGLONG last_slew = last_capture;
         for (;;) {
             const DWORD wait = WaitForMultipleObjects(3, events, FALSE, 1000);
             if (wait == WAIT_OBJECT_0) break;
@@ -337,11 +343,25 @@ private:
                 throw std::runtime_error("the card stopped sending sound");
 
             // The queue holds what the devices need plus the delay. Raising
-            // the delay waits (silence) until the queue has filled to it;
-            // lowering it, or a stall, drops the oldest sound.
-            const size_t target = std::min(queue_target(input_rate, base, delay_ms.load()), ring.capacity() - 1);
-            if (ring.size() > target + size_t(input_rate * .030)) ring.trim(target);
-            if (primed && ring.size() + size_t(input_rate * .020) < target) primed = false;
+            // the manual delay waits (silence) until the queue has filled to
+            // it; lowering it, or a stall, drops the oldest sound. The
+            // automatic frame-generation offset slews gently so toggling frame
+            // generation never un-primes or trims the ring.
+            const ULONGLONG now_tick = GetTickCount64();
+            const double slew_dt = double(now_tick - last_slew) / 1000.0;
+            last_slew = now_tick;
+            const int manual_delay = delay_ms.load();
+            const bool manual_changed = manual_delay != last_manual_delay;
+            last_manual_delay = manual_delay;
+            const auto step_out = slew.update(slew_dt, manual_delay, manual_changed, double(auto_delay_ms.load()),
+                                              double(kMaxDelayMs), double(input_rate), base, ring.size(),
+                                              ring.capacity());
+            const size_t target = std::min(
+                base + size_t(std::lround(double(input_rate) * step_out.effective_delay_ms / 1000.0)),
+                ring.capacity() - 1);
+            const size_t trim_margin = size_t(input_rate * (step_out.slewing ? .080 : .030));
+            if (ring.size() > target + trim_margin) ring.trim(target);
+            if (!step_out.slewing && primed && ring.size() + size_t(input_rate * .020) < target) primed = false;
             if (!primed && ring.size() >= target) primed = true;
 
             UINT32 padding = 0;
@@ -351,11 +371,7 @@ private:
                 BYTE *data = nullptr;
                 check(render->GetBuffer(frames, &data), "Get output buffer");
                 memset(data, 0, frames * out.p->nBlockAlign);
-                // A gentle rate correction keeps the queue at its target
-                // although the two devices' clocks differ slightly.
-                const double correction =
-                    std::clamp((double(ring.size()) - double(target)) / double(target) * .001, -.002, .002);
-                const double step = nominal_step * (1 + correction);
+                const double step = nominal_step * (1 + step_out.rate_correction);
                 const double requested_gain = gain.load();
                 const double gain_step = (requested_gain - current_gain) / std::max(1.0, output_rate * .005);
                 for (UINT32 f = 0; f < frames; ++f) {
@@ -442,17 +458,26 @@ extern "C" MPV_EXPORT int mpv_open_cplugin(mpv_handle *mpv) {
     const std::string device = script_opt(mpv, "glasir_audio-device");
     const bool minimum_period = script_opt(mpv, "glasir_audio-period") != "default";
     int delay = std::clamp(to_int(script_opt(mpv, "glasir_audio-delay"), 0), 0, kMaxDelayMs);
+    bool auto_delay = script_opt(mpv, "glasir_audio-auto_delay") == "1";
+    int fg_delay = 0;
     int boost = std::clamp(to_int(script_opt(mpv, "glasir_audio-boost"), 100), 100, 400);
 
     Engine engine;
     double volume = 100;
     bool muted = false;
     auto update_gain = [&] { engine.gain = output_gain(volume, boost, muted); };
+    auto update_auto_delay = [&] {
+        const int applied = auto_delay ? fg_delay : 0;
+        engine.auto_delay_ms = applied;
+        publish(mpv, "user-data/glasir/audio-auto-delay", auto_delay ? "1" : "0");
+        publish(mpv, "user-data/glasir/audio-fg-delay", std::to_string(applied));
+    };
     engine.delay_ms = delay;
     update_gain();
     ULONGLONG missing_notice = 0;  // when to say the card's audio input was not found
     publish(mpv, "user-data/glasir/audio-delay", std::to_string(delay));
     publish(mpv, "user-data/glasir/audio-boost", std::to_string(boost));
+    update_auto_delay();
     if (device.empty()) {
         log("audio off (no device)");
         publish(mpv, "user-data/glasir/audio-status", "off");
@@ -495,6 +520,16 @@ extern "C" MPV_EXPORT int mpv_open_cplugin(mpv_handle *mpv) {
                 publish(mpv, "user-data/glasir/audio-delay", std::to_string(delay));
                 if (!quiet) show(mpv, std::format("Audio delay: {} ms", delay));
                 log(std::format("audio delay {} ms", delay));
+            } else if (!strcmp(what, "glasir-audio-auto-delay")) {
+                auto_delay = arg && (!strcmp(arg, "1") || !strcmp(arg, "on") || !strcmp(arg, "yes"));
+                update_auto_delay();
+                log(std::format("audio auto delay {}", auto_delay ? "on" : "off"));
+            } else if (!strcmp(what, "glasir-audio-fg-delay")) {
+                const int next = std::clamp(to_int(arg ? arg : "0", 0), 0, 100);
+                if (next != fg_delay) {
+                    fg_delay = next;
+                    update_auto_delay();
+                }
             } else if (!strcmp(what, "glasir-audio-boost")) {
                 boost = std::clamp(adjust(boost, arg), 100, 400);
                 update_gain();

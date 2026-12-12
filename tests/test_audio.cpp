@@ -96,6 +96,48 @@ int main() {
     expect(pick(L"Live Gamer Ultra 2.1-Video", builtin, L"Headset") == L"mic", "glasir.ini names another input");
     expect(pick(L"Live Gamer Ultra 2.1-Video", builtin, L"No Such Input") == L"none", "glasir.ini input missing");
 
+    // AutoDelaySlew: ramping 0 -> 25 ms -> 0 at 48 kHz with a 200 ms manual
+    // delay must track cleanly without un-priming or trimming the ring.
+    {
+        constexpr double kRate = 48000.0;
+        constexpr size_t kBase = 960;  // 20 ms
+        constexpr int kManual = 200;
+        Ring sim(size_t(kRate * 1.2));
+        const size_t init_target = queue_target(kRate, kBase, kManual);
+        for (size_t i = 0; i < init_target; ++i) sim.push({0.1f, 0.1f});
+        AutoDelaySlew slew;
+        slew.reset(0);
+        bool unprimed = false;
+        // 10 s ramp up to 25 ms, then 10 s ramp back to 0, in 10 ms ticks.
+        for (int tick = 0; tick < 2000; ++tick) {
+            const double wanted = tick < 1000 ? 25.0 : 0.0;
+            for (int i = 0; i < 480; ++i) sim.push({0.1f, 0.1f});
+            const auto st = slew.update(0.010, kManual, false, wanted, 1000.0, kRate, kBase, sim.size(), sim.capacity());
+            const size_t target = std::min(kBase + size_t(std::lround(kRate * st.effective_delay_ms / 1000.0)),
+                                           sim.capacity() - 1);
+            const size_t trim_margin = size_t(kRate * (st.slewing ? .080 : .030));
+            if (sim.size() > target + trim_margin) sim.trim(target);
+            if (!st.slewing && sim.size() + size_t(kRate * .020) < target) unprimed = true;
+            for (int i = 0; i < 480; ++i) {
+                Stereo out;
+                if (!sim.read(1.0 + st.rate_correction, out)) unprimed = true;
+            }
+        }
+        expect(!unprimed && sim.dropped == 0 && !slew.active && std::abs(slew.current_ms) < 0.01,
+               "auto-delay slew 0 -> 25 -> 0 ms with 200 ms manual: no gaps or trims");
+
+        // Under 100 ppm clock drift with a 200 ms manual delay, active must
+        // still clear within the 1.5 s settle window after the ramp finishes
+        // (+39 ms above init_target = +22 ms above the 217 ms target, > 12 ms).
+        AutoDelaySlew drift_slew;
+        drift_slew.reset(0);
+        const size_t drifted_ring = init_target + size_t(kRate * 0.039);
+        for (int tick = 0; tick < 800; ++tick)
+            drift_slew.update(0.010, kManual, false, 17.0, 1000.0, kRate, kBase, drifted_ring, sim.capacity());
+        expect(!drift_slew.active && std::abs(drift_slew.current_ms - 17.0) < 0.01,
+               "auto-delay slew clears active after settle timeout under clock drift");
+    }
+
     std::printf(g_failures ? "\n%d FAILED\n" : "\nall passed\n", g_failures);
     return g_failures ? 1 : 0;
 }

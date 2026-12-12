@@ -80,6 +80,7 @@ bool Compositor::init(ID3D11Device *device) {
     r.FillMode = D3D11_FILL_SOLID;
     r.CullMode = D3D11_CULL_NONE;
     r.DepthClipEnable = TRUE;
+    r.ScissorEnable = TRUE;
     if (FAILED(device->CreateRasterizerState(&r, &raster_))) return false;
     D3D11_DEPTH_STENCIL_DESC d{};
     d.DepthEnable = FALSE;
@@ -134,7 +135,7 @@ ID3D11RenderTargetView *Compositor::begin_menu(ID3D11DeviceContext *context, UIN
 }
 
 bool Compositor::composite(ID3D11DeviceContext *context, ID3D11Texture2D *back_buffer, Encoding encoding,
-                           float paper_nits) {
+                           float paper_nits, const D3D11_RECT *scissor) {
     if (!menu_srv_) return false;
     D3D11_TEXTURE2D_DESC bb{};
     back_buffer->GetDesc(&bb);
@@ -162,6 +163,8 @@ bool Compositor::composite(ID3D11DeviceContext *context, ID3D11Texture2D *back_b
     context->RSSetState(raster_.Get());
     D3D11_VIEWPORT vp{0, 0, float(bb.Width), float(bb.Height), 0, 1};
     context->RSSetViewports(1, &vp);
+    const D3D11_RECT full{0, 0, LONG(bb.Width), LONG(bb.Height)};
+    context->RSSetScissorRects(1, scissor ? scissor : &full);
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     context->IASetInputLayout(nullptr);
     context->VSSetShader(vs_.Get(), nullptr, 0);

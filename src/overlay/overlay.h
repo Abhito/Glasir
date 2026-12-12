@@ -58,6 +58,8 @@ struct Host {
     // Frames per second over the last seconds: from the source, real and
     // generated as presented.
     void (*rates)(double &source, double &real, double &generated) = nullptr;
+    // Nominal pacing delay (ms) frame generation adds while generating; 0 when off/inactive.
+    int (*added_delay_ms)() = nullptr;
     FramegenStatus (*framegen_status)() = nullptr;
     // NVIDIA Reflex's low latency mode on mpv's device: 0 off, 1 on, 2 on
     // with boost; -1: not offered (no NVIDIA driver, or it has no such call).

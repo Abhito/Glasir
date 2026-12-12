@@ -16,6 +16,7 @@
 #include <imgui_impl_dx11.h>
 
 #include "compositor.h"
+#include "ini_edit.h"
 #include "menu.h"
 #include "mpv_client.h"
 #include "screenshot.h"
@@ -26,8 +27,10 @@ namespace glasir::overlay {
 namespace {
 
 constexpr UINT kOpenKey = VK_TAB;
-constexpr float kPaperNits = 203.0f;  // BT.2408's reference white, for the menu in HDR
-constexpr double kToastFade = 0.25;    // seconds a toast takes to fade out
+constexpr UINT kHudKey = VK_F7;
+constexpr float kPaperNits = 203.0f;     // BT.2408's reference white, for the menu in HDR
+constexpr float kHudPaperNits = 110.0f;  // dimmer for a persistent corner HUD on OLED in HDR
+constexpr double kToastFade = 0.25;      // seconds a toast takes to fade out
 
 struct Overlay {
     Host host;
@@ -53,6 +56,13 @@ struct Overlay {
     int rtx_hdr = -1;       // video.rtx_hdr as mpv started; -1: not offered (no NVIDIA RTX GPU)
     bool hdr_available = true;
     bool borderless = true;
+    bool hud = false;
+    bool hud_dirty = true;
+    std::string hud_cached_text;
+    UINT hud_cached_w = 0, hud_cached_h = 0;
+    D3D11_RECT hud_rect{};
+    double hud_checked = -100;
+    int fg_delay_sent = -1;  // last glasir-audio-fg-delay sent to mpv (-1: resend on connect)
     // Frames the menu was drawn on since it opened: mpv's presents, and the
     // real frames frame generation presents itself.
     unsigned on_mpv = 0, on_real = 0;
@@ -146,6 +156,10 @@ bool init(ID3D11Device *device) {
     wchar_t window_mode[16] = {};
     g.borderless = GetEnvironmentVariableW(L"GLASIR_WINDOW_MODE", window_mode, 16) == 0 ||
                    _wcsicmp(window_mode, L"windowed") != 0;
+    wchar_t hud[4] = {};
+    g.hud = GetEnvironmentVariableW(L"GLASIR_HUD", hud, 4) > 0 && wcscmp(hud, L"1") == 0;
+    g.hud_dirty = true;
+    g.fg_delay_sent = -1;
     reshade::log::message(reshade::log::level::info, "Glasir menu: ready");
     return true;
 }
@@ -203,19 +217,94 @@ void set_open(bool open) {
     if (open) g.last.QuadPart = 0;
 }
 
-// Builds the menu for now and draws it on back_buffer. wheel: take the mouse
-// wheel (once per ReShade frame: it is the movement since ReShade's last).
+MenuFrame make_frame(reshade::api::effect_runtime *runtime, float scale) {
+    MenuFrame frame;
+    frame.runtime = runtime;
+    frame.host = &g.host;
+    frame.mpv = &g.mpv;
+    frame.encoding = g.encoding;
+    frame.settings_path = g.settings_path;
+    frame.source_hdr = g.source_hdr;
+    frame.picture = g.picture;
+    frame.picture_live = g.picture_live;
+    frame.rtx_hdr = g.rtx_hdr;
+    frame.hdr_available = g.hdr_available;
+    frame.borderless = g.borderless;
+    frame.hud = &g.hud;
+    frame.scale = scale;
+    return frame;
+}
+
+// Builds the menu/toast/HUD for now and draws it on back_buffer. wheel: take
+// the mouse wheel (once per ReShade frame: it is the movement since ReShade's
+// last).
 void build_and_draw(ID3D11DeviceContext *context, ID3D11Texture2D *back_buffer, bool wheel) {
     reshade::api::effect_runtime *runtime = g.runtime;
     D3D11_TEXTURE2D_DESC bb{};
     back_buffer->GetDesc(&bb);
     g.encoding = encoding_of(g.color_space.load());
+    const float scale = std::max(0.5f, bb.Height / 1080.0f);
+    const double now = now_seconds();
+    const bool toast_on = now < g.toast_until;
+    const bool hud_only = !g.open && !toast_on && g.hud;
 
+    if (hud_only) {
+        const bool have_cache = !g.hud_dirty && bb.Width == g.hud_cached_w && bb.Height == g.hud_cached_h &&
+                                g.hud_rect.right > g.hud_rect.left && g.hud_rect.bottom > g.hud_rect.top;
+        // Reuse the cached texture without locking mpv state or building ImGui
+        // between 0.25 s checks (including every draw_again present).
+        if (have_cache && now - g.hud_checked < 0.25) {
+            StateBackup backup(context);
+            g.compositor.composite(context, back_buffer, g.encoding, kHudPaperNits, &g.hud_rect);
+            return;
+        }
+        g.hud_checked = now;
+        const MenuFrame frame = make_frame(runtime, scale);
+        const std::string text = hud_text(frame, g.mpv.state());
+        if (text.empty()) {
+            g.hud_dirty = true;
+            return;
+        }
+        if (have_cache && text == g.hud_cached_text) {
+            StateBackup backup(context);
+            g.compositor.composite(context, back_buffer, g.encoding, kHudPaperNits, &g.hud_rect);
+            return;
+        }
+        g.last.QuadPart = 0;  // avoid a multi-second DeltaTime after reusing the cache
+        ImGui::SetCurrentContext(g.imgui);
+        ImGuiIO &io = ImGui::GetIO();
+        io.DisplaySize = ImVec2(float(bb.Width), float(bb.Height));
+        io.DeltaTime = float(seconds_since(g.last));
+        if (bb.Height != g.style_height) {
+            apply_style(scale);
+            g.style_height = bb.Height;
+        }
+        ImGui_ImplDX11_NewFrame();
+        ImGui::NewFrame();
+        g.hud_rect = draw_hud(text, scale, bb.Width, bb.Height);
+        ImGui::Render();
+
+        StateBackup backup(context);
+        ID3D11RenderTargetView *target = g.compositor.begin_menu(context, bb.Width, bb.Height);
+        if (target) {
+            context->OMSetRenderTargets(1, &target, nullptr);
+            ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+            if (g.compositor.composite(context, back_buffer, g.encoding, kHudPaperNits, &g.hud_rect)) {
+                g.hud_cached_text = text;
+                g.hud_cached_w = bb.Width;
+                g.hud_cached_h = bb.Height;
+                g.hud_dirty = false;
+            }
+        }
+        return;
+    }
+
+    if (!g.hud_dirty) g.last.QuadPart = 0;
+    g.hud_dirty = true;
     ImGui::SetCurrentContext(g.imgui);
     ImGuiIO &io = ImGui::GetIO();
     io.DisplaySize = ImVec2(float(bb.Width), float(bb.Height));
     io.DeltaTime = float(seconds_since(g.last));
-    const float scale = std::max(0.5f, bb.Height / 1080.0f);
     if (bb.Height != g.style_height) {
         apply_style(scale);
         g.style_height = bb.Height;
@@ -225,24 +314,11 @@ void build_and_draw(ID3D11DeviceContext *context, ID3D11Texture2D *back_buffer, 
     ImGui_ImplDX11_NewFrame();
     ImGui::NewFrame();
     bool keep = true;
-    if (g.open) {
-        MenuFrame frame;
-        frame.runtime = runtime;
-        frame.host = &g.host;
-        frame.mpv = &g.mpv;
-        frame.encoding = g.encoding;
-        frame.settings_path = g.settings_path;
-        frame.source_hdr = g.source_hdr;
-        frame.picture = g.picture;
-        frame.picture_live = g.picture_live;
-        frame.rtx_hdr = g.rtx_hdr;
-        frame.hdr_available = g.hdr_available;
-        frame.borderless = g.borderless;
-        frame.scale = scale;
-        keep = draw_menu(frame);
-    }
-    const double now = now_seconds();
-    if (now < g.toast_until) {
+    const bool hud_before = g.hud;
+    const MenuFrame frame = make_frame(runtime, scale);
+    if (g.open) keep = draw_menu(frame);
+    if (g.hud != hud_before) SetEnvironmentVariableW(L"GLASIR_HUD", g.hud ? L"1" : L"0");
+    if (toast_on) {
         const float alpha = float(std::clamp((g.toast_until - now) / kToastFade, 0.0, 1.0));
         draw_toast(g.toast_text, alpha, scale);
     }
@@ -257,6 +333,23 @@ void build_and_draw(ID3D11DeviceContext *context, ID3D11Texture2D *back_buffer, 
         if (!g.compositor.composite(context, back_buffer, g.encoding, kPaperNits) && !reported) {
             reported = true;
             reshade::log::message(reshade::log::level::warning, "Glasir menu: could not draw on this back buffer");
+        }
+        // When a toast shows alongside the HUD, draw the HUD in its own pass at
+        // kHudPaperNits so its brightness stays steady in HDR.
+        if (!g.open && g.hud) {
+            const std::string text = hud_text(frame, g.mpv.state());
+            if (!text.empty()) {
+                ImGui_ImplDX11_NewFrame();
+                ImGui::NewFrame();
+                const D3D11_RECT rect = draw_hud(text, scale, bb.Width, bb.Height);
+                ImGui::Render();
+                target = g.compositor.begin_menu(context, bb.Width, bb.Height);
+                if (target) {
+                    context->OMSetRenderTargets(1, &target, nullptr);
+                    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+                    g.compositor.composite(context, back_buffer, g.encoding, kHudPaperNits, &rect);
+                }
+            }
         }
     } else if (!reported) {
         reported = true;
@@ -408,6 +501,19 @@ void on_reshade_present(reshade::api::effect_runtime *runtime) {
         return;
     }
 
+    // Tell glasir_audio.dll frame generation's nominal pacing delay whenever it
+    // changes (and once on connect/reconnect); the plugin decides whether to
+    // apply it (audio.auto_delay).
+    if (g.mpv.connected()) {
+        const int fg_ms = g.host.added_delay_ms ? g.host.added_delay_ms() : 0;
+        if (fg_ms != g.fg_delay_sent) {
+            g.fg_delay_sent = fg_ms;
+            g.mpv.command({"script-message", "glasir-audio-fg-delay", std::to_string(fg_ms)});
+        }
+    } else {
+        g.fg_delay_sent = -1;
+    }
+
     // When mpv makes its output anew while playing (glasir_scaling.lua), the
     // menu that was open goes with the old device (release(); ReShade may
     // load the add-on anew as well). mpv keeps whether it was open
@@ -420,8 +526,15 @@ void on_reshade_present(reshade::api::effect_runtime *runtime) {
         }
     }
     if (runtime->is_key_pressed(kOpenKey) || (g.open && runtime->is_key_pressed(VK_ESCAPE))) set_open(!g.open);
+    if (runtime->is_key_pressed(kHudKey)) {
+        g.hud = !g.hud;
+        g.hud_dirty = true;
+        SetEnvironmentVariableW(L"GLASIR_HUD", g.hud ? L"1" : L"0");
+        if (!g.settings_path.empty()) ini_save_values(g.settings_path, {{"window", "hud", g.hud ? "1" : "0"}});
+        toast(g.hud ? "HUD on" : "HUD off", 1.0);
+    }
     poll_toasts(now_seconds());
-    if (!g.open && !toast_showing()) return;
+    if (!g.open && !toast_showing() && !g.hud) return;
     if (g.open) runtime->block_input_next_frame();
     ComPtr<ID3D11Texture2D> back_buffer;
     if (FAILED(swapchain->GetBuffer(0, IID_PPV_ARGS(&back_buffer)))) return;
@@ -433,7 +546,7 @@ void on_reshade_present(reshade::api::effect_runtime *runtime) {
 void draw_again(ID3D11DeviceContext *context, ID3D11Texture2D *back_buffer) {
     // Built again rather than drawn again: the menu then answers at the rate
     // frames reach the screen, not at mpv's.
-    if ((!g.open && !toast_showing()) || !g.runtime || !g.imgui) return;
+    if ((!g.open && !toast_showing() && !g.hud) || !g.runtime || !g.imgui) return;
     build_and_draw(context, back_buffer, false);
     if (g.open) ++g.on_real;
 }
@@ -443,6 +556,10 @@ void release() {
     g.mpv.stop();
     g.mpv_started = false;
     g.toast_until = 0;
+    g.hud_dirty = true;
+    g.hud_cached_text.clear();
+    g.hud_cached_w = g.hud_cached_h = 0;
+    g.fg_delay_sent = -1;
     if (g.backend) {
         ImGui::SetCurrentContext(g.imgui);
         ImGui_ImplDX11_Shutdown();

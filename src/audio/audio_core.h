@@ -116,6 +116,67 @@ inline size_t queue_target(double input_rate, size_t base, int delay_ms) {
     return base + size_t(std::max(0, delay_ms) * input_rate / 1000.0);
 }
 
+// Smoothly slews the automatic frame-generation audio delay (4 ms/s) with
+// feed-forward rate correction so toggling frame generation never un-primes or
+// trims the ring buffer.
+struct AutoDelaySlew {
+    double current_ms = 0;
+    double settle_left_s = 0;
+    bool active = false;
+
+    void reset(double initial_ms) {
+        current_ms = initial_ms;
+        settle_left_s = 0;
+        active = false;
+    }
+
+    struct Step {
+        double effective_delay_ms = 0;
+        double rate_correction = 0;
+        bool slewing = false;
+    };
+
+    Step update(double dt_s, int manual_delay_ms, bool manual_changed, double wanted_auto_ms, double max_delay_ms,
+                double input_rate, size_t base, size_t ring_size, size_t ring_capacity) {
+        const double dt = std::clamp(dt_s, 0.0, 0.1);
+        const double clamped_auto = std::clamp(wanted_auto_ms, 0.0, std::max(0.0, max_delay_ms - manual_delay_ms));
+        const double max_step = dt * 4.0;  // 4 ms/s (~0.4% speed shift)
+        double ff = 0.0;
+        bool moving = false;
+        if (std::abs(clamped_auto - current_ms) <= max_step) {
+            current_ms = clamped_auto;
+        } else {
+            const double dir = clamped_auto > current_ms ? 1.0 : -1.0;
+            current_ms += dir * max_step;
+            // Feed-forward matches the 4 ms/s target ramp directly (raising
+            // delay slows consumption by 0.4%; lowering speeds it up by 0.4%).
+            ff = -dir * 0.004;
+            moving = true;
+        }
+
+        const double eff_ms = std::clamp(double(manual_delay_ms) + current_ms, 0.0, max_delay_ms);
+        const size_t target = std::min(base + size_t(std::lround(input_rate * eff_ms / 1000.0)), ring_capacity - 1);
+        const double err_ms = (double(ring_size) - double(target)) * 1000.0 / input_rate;
+        if (manual_changed) {
+            active = false;
+            settle_left_s = 0;
+        } else if (moving) {
+            active = true;
+            settle_left_s = 1.5;
+        } else if (active) {
+            settle_left_s -= dt;
+            if (settle_left_s <= 0 || std::abs(err_ms) <= 12.0) {
+                active = false;
+                settle_left_s = 0;
+            }
+        }
+
+        const double feedback =
+            std::clamp((double(ring_size) - double(target)) / double(std::max<size_t>(target, 1)) * .001, -.002, .002);
+        return {eff_ms, ff + feedback, active};
+    }
+};
+
 // Volume 0-100 %, boost 100-400 %, mute.
 inline double output_gain(double volume, int boost_percent, bool muted) {
     if (muted) return 0;

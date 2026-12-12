@@ -5,6 +5,7 @@
 #pragma once
 #include <windows.h>
 
+#include <atomic>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -17,8 +18,12 @@ struct MpvState {
     double volume = -1;  // -1: not known yet
     bool mute = false;
     bool fullscreen = false;
-    int boost = -1;   // the audio plugin's (user-data/glasir/audio-boost), -1: no plugin
-    int delay = -1;   // ms, likewise
+    int boost = -1;       // the audio plugin's (user-data/glasir/audio-boost), -1: no plugin
+    int delay = -1;       // ms, base manual delay (user-data/glasir/audio-delay)
+    int auto_delay = -1;  // 1 on, 0 off, -1 unknown (user-data/glasir/audio-auto-delay)
+    int fg_delay = 0;     // ms currently added for frame generation (user-data/glasir/audio-fg-delay)
+    // Windows HDR on mpv's monitor (user-data/glasir/windows-hdr): on, off, unsupported, unknown.
+    std::string windows_hdr;
     int width = 0, height = 0;  // the video's size
     std::string scaling;        // glasir_scaling.lua's mode (user-data/glasir/scaling): mpv, fsr, vsr, cnn, anime4k
     int target = -1;            // the height it scales to (user-data/glasir/target): 0 the screen; -1: not known
@@ -67,6 +72,7 @@ public:
 
     void start(const std::wstring &pipe);
     void stop();
+    bool connected() const { return connected_.load(std::memory_order_acquire); }
     MpvState state() const;
     // Queues {"command":[words...]}; sent in order.
     void command(const std::vector<std::string> &words);
@@ -83,6 +89,7 @@ private:
     HANDLE wake_ = nullptr;  // a command is queued, or stop
     bool stopping_ = false;  // under m_
     mutable std::mutex m_;
+    std::atomic<bool> connected_{false};
     MpvState state_;
     Toast toast_;
     unsigned screenshots_ = 0;

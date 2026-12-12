@@ -96,6 +96,7 @@ std::vector<std::wstring> mpv_arguments(const MpvPlan &plan, const Settings &s) 
     };
     opt(L"device", plan.audio_device);
     opt(L"delay", std::to_wstring(s.audio_delay_ms));
+    opt(L"auto_delay", s.audio_auto_delay ? L"1" : L"0");
     opt(L"boost", std::to_wstring(s.boost));
     opt(L"period", s.audio_min_period ? L"minimum" : L"default");
     if (!plan.audio_log.empty()) opt(L"log", plan.audio_log);

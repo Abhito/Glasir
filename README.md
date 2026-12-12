@@ -210,6 +210,7 @@ another mode.
 | `[` / `]` | Audio delay -/+ 10 ms (lip sync) |
 | `Ctrl+r` | Restart the sound (after changing the output device) |
 | `F6` | DLSS 5 on / off (this session) |
+| `F7` | Status HUD on / off (SDR/HDR, fps, G-SYNC in the top-left corner) |
 | `F8` | Frame generation on / off (this session; needs ReShade) |
 | `F9` | Save a bug report, with the frames on screen |
 | `s` | Screenshot |

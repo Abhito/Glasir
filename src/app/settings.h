@@ -76,6 +76,7 @@ struct Settings {
     int volume = 100;           // 0-100 %
     int boost = 100;            // 100-400 %
     int audio_delay_ms = 0;     // 0-1000
+    bool audio_auto_delay = false;  // automatically add frame generation's nominal pacing delay
     bool audio_min_period = true;
     // [window]
     bool borderless = true;
@@ -83,6 +84,7 @@ struct Settings {
     // borderless is then true too, where leaving it goes.
     bool fullscreen = false;
     bool skip_black_bars = false;  // full screen: mpv's window takes the picture only (backdrop.h)
+    bool hud = false;              // compact status strip in the top-left corner (F7)
     // [launcher]
     bool show_launcher = true;  // Glasir.exe opens its window first
     // [update]

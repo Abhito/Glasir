@@ -53,7 +53,9 @@ public:
     ID3D11RenderTargetView *begin_menu(ID3D11DeviceContext *context, UINT width, UINT height);
 
     // Draws the menu's texture over back_buffer. The caller backs the state up.
-    bool composite(ID3D11DeviceContext *context, ID3D11Texture2D *back_buffer, Encoding encoding, float paper_nits);
+    // scissor: when non-null, clips the draw to that rectangle (e.g. a corner HUD).
+    bool composite(ID3D11DeviceContext *context, ID3D11Texture2D *back_buffer, Encoding encoding, float paper_nits,
+                   const D3D11_RECT *scissor = nullptr);
 
 private:
     Microsoft::WRL::ComPtr<ID3D11Device> device_;

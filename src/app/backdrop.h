@@ -37,7 +37,7 @@ struct WindowSetup {
     bool skip_bars = false;   // glasir.ini window.skip_black_bars (full screen only)
     UINT32 width = 0, height = 0;  // the picture; 0: unknown (full screen covers the screen)
     // Runs an mpv command over IPC (from the backdrop's own thread).
-    std::function<void(const std::vector<std::wstring> &)> mpv_command;
+    std::function<bool(const std::vector<std::wstring> &)> mpv_command;
 };
 
 class Backdrop {

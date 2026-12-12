@@ -959,6 +959,7 @@ int run(const Args &args, bool again, bool &stuck, bool &restart) {
     SetEnvironmentVariableW(L"GLASIR_HDR_AVAILABLE", src.hdr_available ? L"1" : L"0");
     SetEnvironmentVariableW(L"GLASIR_WINDOW_MODE",
                             s.fullscreen ? L"fullscreen" : s.borderless ? L"borderless" : L"windowed");
+    SetEnvironmentVariableW(L"GLASIR_HUD", s.hud ? L"1" : L"0");
     MpvProcess mpv;
     if (!mpv.start(join_command_line(plan.mpv_exe, mpv_arguments(plan, s)), plan.raw, error)) {
         report(error);
@@ -975,7 +976,7 @@ int run(const Args &args, bool again, bool &stuck, bool &restart) {
         w.width = plan.raw ? plan.layout.width : (plan.dshow_mode ? plan.dshow_mode->width : s.width);
         w.height = plan.raw ? plan.layout.height : (plan.dshow_mode ? plan.dshow_mode->height : s.height);
         w.mpv_command = [&mpv, pipe = plan.ipc_pipe](const std::vector<std::wstring> &words) {
-            mpv.send(pipe, ipc_command(words), 1000);
+            return mpv.send(pipe, ipc_command(words), 1000);
         };
         backdrop.start(mpv.pid(), std::move(w));
     }

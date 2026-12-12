@@ -26,11 +26,19 @@ struct MenuFrame {
     int rtx_hdr = -1;            // glasir.ini video.rtx_hdr; -1: not offered (no NVIDIA RTX GPU)
     bool hdr_available = true;   // the card has an HDR mode (false: no "Switch to HDR")
     bool borderless = true;      // glasir.ini window.mode when mpv started (the menu follows its own switches)
+    bool *hud = nullptr;         // corner status HUD (glasir.ini window.hud, F7)
     float scale = 1;             // 1 at 1080 lines
 };
 
 // A toast at the top of the picture; alpha fades it out.
 void draw_toast(const std::string &text, float alpha, float scale);
+
+// Text for the corner status HUD (empty if nothing useful to show yet).
+std::string hud_text(const MenuFrame &frame, const MpvState &mpv);
+
+// Draws the compact corner status HUD and returns its pixel bounding box for
+// scissoring the compositor pass.
+D3D11_RECT draw_hud(const std::string &text, float scale, UINT width, UINT height);
 
 // The theme, at this scale.
 void apply_style(float scale);

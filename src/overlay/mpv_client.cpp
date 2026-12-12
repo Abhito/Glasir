@@ -15,7 +15,8 @@ const char *const kProperties[] = {
     "volume", "mute", "fullscreen", "user-data/glasir/audio-boost", "user-data/glasir/audio-delay", "width", "height",
     "user-data/glasir/scaling", "osd-dimensions", "user-data/glasir/signal", "user-data/glasir/rtx-hdr",
     "user-data/glasir/target", "user-data/glasir/menu", "user-data/glasir/sr", "user-data/glasir/scaled",
-    "user-data/glasir/sharpen",
+    "user-data/glasir/sharpen", "user-data/glasir/audio-auto-delay", "user-data/glasir/audio-fg-delay",
+    "user-data/glasir/windows-hdr",
 };
 
 int to_int(const Json &v, int fallback) {
@@ -170,6 +171,9 @@ void MpvClient::on_line(const std::string &line) {
     case 13: state_.sr = data && data->is(Json::Type::String) ? data->string() : ""; break;
     case 14: state_.scaled = data && data->is(Json::Type::String) ? data->string() : ""; break;
     case 15: state_.sharpen = data ? to_int(*data, -1) : -1; break;
+    case 16: state_.auto_delay = data ? to_int(*data, -1) : -1; break;
+    case 17: state_.fg_delay = data ? to_int(*data, 0) : 0; break;
+    case 18: state_.windows_hdr = data && data->is(Json::Type::String) ? data->string() : ""; break;
     default: break;
     }
 }
@@ -212,6 +216,7 @@ void MpvClient::run() {
         if (ok) {
             std::lock_guard lock(m_);
             state_.connected = true;
+            connected_.store(true, std::memory_order_release);
         }
         pending.clear();
         bool reading = false;
@@ -261,6 +266,7 @@ void MpvClient::run() {
         {
             std::lock_guard lock(m_);
             state_ = MpvState{};
+            connected_.store(false, std::memory_order_release);
             seen_volume_ = seen_mute_ = false;
             if (stopping_) break;
         }

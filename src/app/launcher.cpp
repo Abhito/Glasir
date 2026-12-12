@@ -24,6 +24,7 @@
 #include "audio_endpoint.h"
 #include "components.h"
 #include "devices.h"
+#include "display_hdr.h"
 #include "glasir_version.h"
 #include "gpu.h"
 #include "log.h"
@@ -100,9 +101,11 @@ struct Choice {
     int multiplier = 2;      // frames shown for each of the game's: 2, 3 or 4
     bool audio = true;
     std::wstring audio_device;
+    bool audio_auto_delay = false;
     bool borderless = true;
     bool fullscreen = false;  // mpv's own full screen (borderless is then true)
     bool skip_bars = false;
+    bool hud = false;
     bool show = true;
     Settings::Scaling scaling = Settings::Scaling::Mpv;
     int scaling_quality = 1;  // scaling = nvidia: its model, 0 low .. 3 ultra
@@ -485,6 +488,7 @@ struct Screen {
     BugReport *bug = nullptr;
     float content_height = 0;  // what the window needs, in pixels
     bool more = false;         // "More options" is open
+    DisplayHdrState windows_hdr = DisplayHdrState::Unknown;
     LauncherAction action = LauncherAction::Quit;
     bool finished = false;
 };
@@ -569,6 +573,11 @@ void draw(Screen &s) {
         if (picture == 0) c.hdr_auto = true;
         else if (picture > 0) c.hdr_auto = false, c.hdr = picture == 2;
         if (c.hdr_auto && device && !ten_bit_modes) dim("This card has no 10-bit mode: SDR.");
+        if (!c.hdr_auto && c.hdr && s.windows_hdr == DisplayHdrState::Off) {
+            ui::warn("Windows HDR is off on this display. Turn on Use HDR in Windows Display settings.");
+            if (ImGui::SmallButton("Display settings"))
+                ShellExecuteW(nullptr, L"open", L"ms-settings:display", nullptr, nullptr, SW_SHOWNORMAL);
+        }
 
         const auto modes = modes_for(device, ten_bit);
         bool mode_ok = c.width == 0;
@@ -734,6 +743,9 @@ void draw(Screen &s) {
                        "generation work on the picture only, a lighter load. On some PCs Windows then composes the "
                        "window: G-SYNC cannot follow it and frame generation falls short of double. The menu (Tab) "
                        "says when.");
+        ui::toggle("Status HUD", &c.hud,
+                   "Shows a small status strip (SDR/HDR, fps, G-SYNC) in the top-left corner. F7 toggles it while "
+                   "playing.");
         // NVIDIA RTX Video HDR, in the GPU's video processor (as its super resolution).
         if (!c.hdr_auto && c.hdr && f && std::wstring(vsr_kind(f->gpu)) == L"nvidia")
             ui::toggle("RTX HDR for SDR", &c.rtx_hdr,
@@ -767,6 +779,13 @@ void draw(Screen &s) {
                 }
                 ImGui::EndCombo();
             }
+        }
+        if (c.audio) {
+            ui::toggle("Follow frame generation", &c.audio_auto_delay,
+                       "Automatically adds frame generation's pacing delay on top of the audio delay (in the Tab menu "
+                       "or glasir.ini) while it is running, and smoothly removes it when it is off. Set your base "
+                       "delay with frame generation off so it is not counted twice.");
+            if (c.audio_auto_delay && !c.framegen) dim("Not used now: frame generation is off.");
         }
         ui::divider();
         ui::toggle("Open this window when Glasir starts", &c.show);
@@ -825,9 +844,12 @@ void save(const std::wstring &path, const Choice &c, const Choice &o, bool nr_gp
         v.push_back({L"framegen", L"nvidia_quality", nvidia_quality_name(c.nvidia_quality)});
     if (c.audio != o.audio) v.push_back({L"audio", L"enabled", c.audio ? L"1" : L"0"});
     if (c.audio_device != o.audio_device) v.push_back({L"audio", L"device", c.audio_device});
+    if (c.audio_auto_delay != o.audio_auto_delay)
+        v.push_back({L"audio", L"auto_delay", c.audio_auto_delay ? L"1" : L"0"});
     if (c.borderless != o.borderless || c.fullscreen != o.fullscreen)
         v.push_back({L"window", L"mode", c.fullscreen ? L"fullscreen" : c.borderless ? L"borderless" : L"windowed"});
     if (c.skip_bars != o.skip_bars) v.push_back({L"window", L"skip_black_bars", c.skip_bars ? L"1" : L"0"});
+    if (c.hud != o.hud) v.push_back({L"window", L"hud", c.hud ? L"1" : L"0"});
     if (c.show != o.show) v.push_back({L"launcher", L"show", c.show ? L"1" : L"0"});
     if (c.scaling != o.scaling) v.push_back({L"video", L"scaling", scaling_name(c.scaling)});
     if (c.scaling_quality != o.scaling_quality)
@@ -875,9 +897,11 @@ Choice from(const Settings &s) {
     c.multiplier = s.framegen_multiplier;
     c.audio = s.audio;
     c.audio_device = s.audio_device;
+    c.audio_auto_delay = s.audio_auto_delay;
     c.borderless = s.borderless;
     c.fullscreen = s.fullscreen;
     c.skip_bars = s.skip_black_bars;
+    c.hud = s.hud;
     c.show = s.show_launcher;
     c.scaling = s.scaling;
     c.scaling_quality = s.scaling_quality;
@@ -939,6 +963,7 @@ LauncherAction run_launcher(const std::wstring &settings_path, const std::wstrin
     screen.extras = &extras;
     screen.bug = &bug;
     float style_scale = 0;
+    ULONGLONG hdr_checked = 0;
 
     while (!screen.finished && !w.closed) {
         MSG msg;
@@ -962,6 +987,11 @@ LauncherAction run_launcher(const std::wstring &settings_path, const std::wstrin
             style_scale = w.dpi_scale;
         }
         if (survey.done() && !screen.found) screen.found = &survey.found();
+        const ULONGLONG tick = GetTickCount64();
+        if (!hdr_checked || tick - hdr_checked >= 2000) {
+            hdr_checked = tick;
+            screen.windows_hdr = window_hdr_state(w.hwnd);
+        }
 
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();

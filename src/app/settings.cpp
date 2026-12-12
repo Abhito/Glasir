@@ -195,6 +195,9 @@ bool apply(Settings &s, const std::wstring &section, const std::wstring &key, co
     } else if (name == L"audio.delay_ms") {
         if (!parse_int(value, 0, 1000, n)) return bad(L"0 to 1000");
         s.audio_delay_ms = int(n);
+    } else if (name == L"audio.auto_delay") {
+        if (!parse_bool(value, b)) return bad(L"1 or 0");
+        s.audio_auto_delay = b;
     } else if (name == L"audio.period") {
         const std::wstring l = lower(value);
         if (l == L"minimum") s.audio_min_period = true;
@@ -209,6 +212,9 @@ bool apply(Settings &s, const std::wstring &section, const std::wstring &key, co
     } else if (name == L"window.skip_black_bars") {
         if (!parse_bool(value, b)) return bad(L"1 or 0");
         s.skip_black_bars = b;
+    } else if (name == L"window.hud") {
+        if (!parse_bool(value, b)) return bad(L"1 or 0");
+        s.hud = b;
     } else if (name == L"launcher.show") {
         if (!parse_bool(value, b)) return bad(L"1 or 0");
         s.show_launcher = b;
@@ -394,6 +400,10 @@ boost = 100
 ; Holds the sound back (ms) so it matches the picture; DLSS 5 and frame
 ; generation make the picture a little later. Keys: [ and ].
 delay_ms = 0
+; 1: automatically add frame generation's pacing delay on top of delay_ms
+; while frame generation is running, and remove it when it is off. Tune
+; delay_ms with frame generation off so it is not counted twice.
+auto_delay = 0
 ; minimum: lowest latency. default: steadier if the sound crackles.
 period = minimum
 
@@ -409,6 +419,9 @@ mode = borderless
 ; G-SYNC cannot follow it and frame generation falls short of double. The
 ; menu says when (its fps, and a line under the picture's Display).
 skip_black_bars = 0
+; 1: show a small status strip (SDR/HDR, fps, G-SYNC) in the top-left corner.
+; F7 toggles it while playing.
+hud = 0
 
 [launcher]
 ; 1: Glasir.exe opens its window first (card, picture, enhancements, sound).

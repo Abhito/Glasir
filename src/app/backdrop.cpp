@@ -6,8 +6,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <cwchar>
 
+#include "display_hdr.h"
 #include "log.h"
 
 namespace glasir {
@@ -19,6 +21,7 @@ constexpr wchar_t kClass[] = L"GlasirBackdrop";
 constexpr UINT_PTR kCursorTimer = 1;  // also checks the stacking order
 constexpr UINT_PTR kSyncTimer = 2;
 constexpr UINT_PTR kSettleTimer = 3;
+constexpr UINT_PTR kHdrTimer = 4;
 constexpr DWORD kCursorIdleMs = 1000;  // as mpv hides its own after a moment
 constexpr UINT kSetMode = WM_APP + 1;  // thread message: wparam 1 = full screen, 0 = a window
 constexpr UINT kPlaceAgain = WM_APP + 2;  // thread message: mpv left its own full screen
@@ -44,7 +47,20 @@ struct State {
     POINT last_point{-1, -1};
     DWORD last_move = 0;
     bool rebuilt = false;  // mpv said it makes its window anew: placed once it is there
+    DisplayHdrState hdr_state = DisplayHdrState::Unknown;
+    bool hdr_published = false;
 };
+
+void publish_windows_hdr(State &s) {
+    if (!IsWindow(s.mpv) || !s.setup.mpv_command) return;
+    const DisplayHdrState st = window_hdr_state(s.mpv);
+    if (s.hdr_published && st == s.hdr_state) return;
+    const char *name = display_hdr_name(st);
+    if (s.setup.mpv_command({L"set", L"user-data/glasir/windows-hdr", std::wstring(name, name + std::strlen(name))})) {
+        s.hdr_state = st;
+        s.hdr_published = true;
+    }
+}
 thread_local State *t_state = nullptr;
 
 RECT monitor_rect(HWND hwnd) {
@@ -248,6 +264,8 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
             sync(*s);
         } else if (wparam == kSettleTimer) {
             settle(*s);
+        } else if (wparam == kHdrTimer) {
+            publish_windows_hdr(*s);
         } else if (wparam == kCursorTimer) {
             if (!IsWindow(s->mpv) && current(*s)) {  // mpv made its window anew
                 if (s->rebuilt && s->setup.borderless) place(*s, 3000);
@@ -378,6 +396,8 @@ void Backdrop::run() {
                         WINEVENT_OUTOFCONTEXT),
     };
     SetTimer(state.window, kCursorTimer, 250, nullptr);
+    SetTimer(state.window, kHdrTimer, 2000, nullptr);
+    publish_windows_hdr(state);
 
     while (!stopping_ && GetMessageW(&msg, nullptr, 0, 0) > 0) {
         if (!msg.hwnd && msg.message == kSetMode) {

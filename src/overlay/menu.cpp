@@ -113,8 +113,11 @@ std::string picture_line(const MpvState &mpv) {
 // Its second: SDR or HDR, the frame rate, and G-SYNC.
 std::string status_line(const MenuFrame &f, const MpvState &mpv) {
     char text[160];
-    std::string out = signal_hdr(f, mpv) ? "HDR" : mpv.rtx_hdr == "on" ? "SDR (RTX HDR)" : "SDR";
+    const bool hdr = signal_hdr(f, mpv);
+    const bool rtx_on = mpv.rtx_hdr == "on";
+    std::string out = hdr ? "HDR" : rtx_on ? "SDR (RTX HDR)" : "SDR";
     if (picture_mode(f) == 0) out += " (auto)";
+    if ((hdr || rtx_on) && mpv.windows_hdr == "off") out += "  \xC2\xB7  Windows HDR off";
     if (f.host && f.host->rates) {
         double source = 0, real = 0, generated = 0;
         f.host->rates(source, real, generated);
@@ -271,6 +274,9 @@ void picture(const MenuFrame &f, const MpvState &mpv) {
         ImGui::EndDisabled();
         ui::note("Frame generation needs Glasir's own capture with dedup (not the DirectShow fallback).");
     }
+    const bool hdr_now = signal_hdr(f, mpv) || mpv.rtx_hdr == "on";
+    if (hdr_now && mpv.windows_hdr == "off")
+        ui::warn("Windows HDR is off on this display. Press Win+Alt+B or turn on Use HDR in Windows Display settings.");
     // What is set once, in two groups that say what is in them.
     if (mpv.connected) {
         if (ui::disclosure("Sharpness and scaling", &g_menu.more_scaling)) scaling_more(f, mpv);
@@ -308,6 +314,24 @@ void sound(const MenuFrame &f, const MpvState &mpv, double now) {
         }
         if (ImGui::IsItemActive()) g_menu.delay.changed(now);
         ui::tooltip("Holds the sound back to match the picture, which DLSS 5 and frame generation make a little later.");
+        if (mpv.auto_delay >= 0) {
+            bool auto_delay = mpv.auto_delay == 1;
+            if (ui::toggle("Follow frame generation", &auto_delay,
+                           "Automatically adds frame generation's pacing delay on top of Audio delay while it is "
+                           "running, and smoothly removes it when it is off. Set Audio delay with frame generation "
+                           "off so it is not counted twice.")) {
+                c.command({"script-message", "glasir-audio-auto-delay", auto_delay ? "1" : "0"});
+                save(f, "audio", "auto_delay", auto_delay ? "1" : "0");
+            }
+            if (auto_delay && !(f.host && f.host->framegen_enabled && f.host->framegen_enabled())) {
+                ui::note("Not used now: frame generation is off.");
+            } else if (auto_delay && mpv.fg_delay > 0) {
+                char note[96];
+                const int total = std::min(g_menu.delay.value + mpv.fg_delay, 1000);
+                std::snprintf(note, sizeof(note), "+%d ms for frame generation (total %d ms).", mpv.fg_delay, total);
+                ui::note(note);
+            }
+        }
     }
     ui::end_card();
 }
@@ -494,6 +518,12 @@ void display_more(const MenuFrame &f, const MpvState &mpv) {
                          ? "The console sends SDR. RTX Video HDR could not start here (it needs HDR on in Windows)."
                          : "The console sends SDR: shown in HDR by RTX Video HDR.");
     }
+    if (f.hud) {
+        if (ui::toggle("Status HUD", f.hud,
+                       "Shows a small status strip (SDR/HDR, fps, G-SYNC) in the top-left corner. F7 toggles it while "
+                       "playing."))
+            save(f, "window", "hud", *f.hud ? "1" : "0");
+    }
     // NVIDIA Reflex's low latency mode, where the driver has it.
     const Host &h = *f.host;
     if (h.low_latency && h.set_low_latency && h.low_latency() >= 0) {
@@ -534,6 +564,42 @@ void draw_toast(const std::string &text, float alpha, float scale) {
     ImGui::PopFont();
     ImGui::End();
     ImGui::PopStyleVar(4);
+}
+
+std::string hud_text(const MenuFrame &f, const MpvState &mpv) {
+    std::string out = status_line(f, mpv);
+    if (f.host && f.host->framegen_enabled && f.host->framegen_enabled() && f.host->framegen_status) {
+        const FramegenStatus st = f.host->framegen_status();
+        if (st.kind == FramegenStatus::Paused) out += "  \xC2\xB7  FG paused";
+    }
+    const bool borderless = g_menu.borderless < 0 ? f.borderless : g_menu.borderless == 1;
+    if (borderless && !mpv.fullscreen && f.host && f.host->composed && f.host->composed() == 1)
+        out += "  \xC2\xB7  Composed";
+    return out;
+}
+
+D3D11_RECT draw_hud(const std::string &text, float scale, UINT width, UINT height) {
+    // Drawn directly onto the foreground draw list rather than an ImGui window:
+    // ImGui hides a new window on its first frame and sizes AlwaysAutoResize
+    // one frame late, which would cache an empty or clipped pill.
+    const float margin = 14.0f * scale;
+    const float pad_x = 12.0f * scale, pad_y = 6.0f * scale;
+    const float rounding = 7.0f * scale;
+    ImFont *font = ImGui::GetFont();
+    const float font_size = ImGui::GetStyle().FontSizeBase * 0.90f;
+    const ImVec2 ts = font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, text.c_str(), text.c_str() + text.size());
+    const ImVec2 p0(margin, margin);
+    const ImVec2 p1(margin + ts.x + pad_x * 2.0f, margin + ts.y + pad_y * 2.0f);
+    ImVec4 bg = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
+    bg.w = 0.68f;
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    dl->AddRectFilled(p0, p1, ImGui::ColorConvertFloat4ToU32(bg), rounding);
+    dl->AddText(font, font_size, ImVec2(p0.x + pad_x, p0.y + pad_y),
+                ImGui::ColorConvertFloat4ToU32(ImVec4(0.84f, 0.85f, 0.87f, 0.90f)), text.c_str(),
+                text.c_str() + text.size());
+    auto clamp_x = [&](float v) { return LONG(std::clamp(int(std::lround(v)), 0, int(width))); };
+    auto clamp_y = [&](float v) { return LONG(std::clamp(int(std::lround(v)), 0, int(height))); };
+    return D3D11_RECT{clamp_x(p0.x - 2.0f), clamp_y(p0.y - 2.0f), clamp_x(p1.x + 2.0f), clamp_y(p1.y + 2.0f)};
 }
 
 // The panel at the right of the picture: what is switched while playing
@@ -580,7 +646,7 @@ bool draw_menu(const MenuFrame &f) {
     ImGui::SameLine();
     if (ImGui::Button("Quit Glasir", ImVec2(half, 0))) f.mpv->command({"quit"});
     ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 0.85f);
-    ui::note("Tab or Esc closes \xC2\xB7 F6 DLSS 5 \xC2\xB7 F8 frame generation \xC2\xB7 S screenshot \xC2\xB7 F9 bug report");
+    ui::note("Tab or Esc closes \xC2\xB7 F6 DLSS 5 \xC2\xB7 F7 HUD \xC2\xB7 F8 frame generation \xC2\xB7 S screenshot \xC2\xB7 F9 bug report");
     ImGui::PopFont();
     ImGui::End();
     return keep;

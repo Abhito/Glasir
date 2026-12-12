@@ -1934,6 +1934,7 @@ public:
         real = real_fps_;
         generated = generated_fps_;
     }
+    int added_delay_ms() const { return added_delay_ms_; }
     // For the panel on ReShade's Add-ons page (draw_panel() below), on mpv's
     // render thread like the rest: the switches, changed while playing.
     // NVIDIA's filter in place of interp_, and its model's size (the menu).
@@ -2207,6 +2208,30 @@ private:
 
     bool broken_ = false;
     double real_fps_ = 0, generated_fps_ = 0;  // over the last stats window, for the menu
+    // Nominal pacing delay (ms) reported for automatic audio delay: holds on
+    // still/paused source, raises after ~1 s steady generating, drops to 0
+    // after ~3 s of not generating.
+    int added_delay_ms_ = 0;
+    double delay_on_since_ = 0, delay_off_since_ = 0;
+    void update_added_delay(double now, bool generating, bool source_paused, int nominal_ms) {
+        if (generating && nominal_ms > 0) {
+            delay_off_since_ = 0;
+            if (delay_on_since_ == 0) delay_on_since_ = now;
+            if (now - delay_on_since_ >= 1.0 &&
+                (added_delay_ms_ == 0 || std::abs(nominal_ms - added_delay_ms_) >= 2))
+                added_delay_ms_ = nominal_ms;
+        } else if (!source_paused) {
+            if (delay_off_since_ == 0) delay_off_since_ = now;
+            // Tolerate brief single-frame skips (queue full, settle) without
+            // resetting the 1 s engage timer.
+            if (now - delay_off_since_ >= 0.25) delay_on_since_ = 0;
+            if (now - delay_off_since_ >= 3.0) added_delay_ms_ = 0;
+        } else {
+            // Clear any pre-pause off-timer so the first non-generating frame
+            // after resume does not immediately expire the 3 s drop window.
+            delay_off_since_ = 0;
+        }
+    }
     int hz_ = 0;
     double next_hz_try_ = 0;
     Sleeper sleeper_;
@@ -2736,6 +2761,13 @@ void FrameGen::on_reshade_present(reshade::api::effect_runtime *runtime) {
     if (broken_ || !g_settings.enabled || !source_ok()) {
         last_real_ = now;
         generated_last_ = false;
+        source_interval_ = g_link.source_interval(g_settings.reset_ms / 1000.0);
+        generated_fps_ = 0;
+        real_fps_ = source_interval_ > 0 ? 1.0 / source_interval_ : 0;
+        stats_start_ = 0;
+        real_ = 0;
+        generated_ = 0;
+        update_added_delay(now, false, false, 0);
         if (capture_.active()) capture_.reset();  // its frames would not be in a row
         // No frames to save: the bug report comes without them.
         if (capture_key && !capture_.busy()) mpv_bug_report(L"", g_settings.enabled ? "unavailable" : "off");
@@ -2911,6 +2943,10 @@ void FrameGen::on_reshade_present(reshade::api::effect_runtime *runtime) {
         ++generated_;  // the others as they are drawn (finish_present)
     }
     generated_last_ = pending_;
+    const int nominal_ms =
+        pending_ ? std::clamp(int(std::lround((pending_frames_ - 1) * pending_half_ * 1000.0)), 0, 100) : 0;
+    const bool still_source = source_paused || (g_link.linked() && g_link.since_last(now) > 0.25);
+    update_added_delay(now, pending_, still_source, nominal_ms);
     // GLASIR_FRAMEGEN_CAPTURE_AFTER=<seconds>: a capture that many seconds after
     // frame generation starts, as if the key had been pressed (for tests).
     if (capture_after_ < 0) {
@@ -3302,6 +3338,7 @@ void set_menu_host() {
     };
     host.nvidia_state = [] { return g_gen.vfg_state(); };
     host.rates = [](double &source, double &real, double &generated) { g_gen.rates(source, real, generated); };
+    host.added_delay_ms = [] { return g_gen.added_delay_ms(); };
     host.framegen_status = [] { return g_gen.status(); };
     host.low_latency = [] { return g_latency.mode(); };
     host.set_low_latency = [](int mode) { g_latency.set(mode); };
