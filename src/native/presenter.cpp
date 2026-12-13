@@ -15,6 +15,7 @@
 // fxc output (CMakeLists.txt): present.hlsl and src/overlay/composite.hlsl.
 #include "native_composite_ps.h"
 #include "native_composite_vs.h"
+#include "native_convert_ps.h"
 #include "native_present_ps.h"
 #include "native_present_vs.h"
 
@@ -22,10 +23,13 @@ namespace glasir::native {
 namespace {
 
 constexpr DXGI_FORMAT kBackFormat = DXGI_FORMAT_R10G10B10A2_UNORM;
+constexpr DXGI_FORMAT kPictureFormat = DXGI_FORMAT_R10G10B10A2_UNORM;
 constexpr DXGI_FORMAT kUiFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
-constexpr UINT kSrvCount = 64;           // 0-1 picture, 2-3 UI, the rest Dear ImGui's
-constexpr UINT kImguiFirstSrv = 4;
-constexpr float kHudPaperNits = 110.0f;  // the classic engine's: a steady corner HUD, dimmer on OLED in HDR
+constexpr UINT kFirstPictureView = 4;  // 0-1 the capture's planes, 2-3 the UI textures
+constexpr UINT kPictureViews = 16;     // more than the frames in flight
+constexpr UINT kImguiFirstSrv = kFirstPictureView + kPictureViews;
+constexpr UINT kSrvCount = kImguiFirstSrv + 64;
+constexpr UINT kPictureRtv = Presenter::kBuffers + 2;  // after the back buffers and the UI textures
 
 UINT64 align_up(UINT64 v, UINT64 a) { return (v + a - 1) & ~(a - 1); }
 
@@ -83,6 +87,13 @@ int format_index(PixelFormat f) {
     }
     return 0;
 }
+
+// present.hlsl's b0.
+struct PictureConstants {
+    UINT format, source, output;
+    float paper_white, width, height, pad[2];
+};
+static_assert(sizeof(PictureConstants) == 32);
 
 }  // namespace
 
@@ -145,19 +156,20 @@ bool Presenter::init(HWND hwnd, const FrameLayout &layout, std::wstring &error) 
     qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
     hr = device_->CreateCommandQueue(&qd, IID_PPV_ARGS(&present_queue_));
     if (SUCCEEDED(hr)) {
-        // For DLSS 5 and the like later (phase 2 and 3): work that may
-        // overlap the present (spikes/README.md, B). Idle in phase 1.
+        // For DLSS 5 and the like (phase 3): work that may overlap the
+        // present (spikes/README.md, B).
         D3D12_COMMAND_QUEUE_DESC cd{};
         cd.Type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
         hr = device_->CreateCommandQueue(&cd, IID_PPV_ARGS(&enhance_queue_));
     }
-    for (UINT i = 0; SUCCEEDED(hr) && i < kBuffers; ++i)
-        hr = device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocators_[i]));
+    for (UINT i = 0; SUCCEEDED(hr) && i < kAllocators; ++i)
+        hr = device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&commands_[i].allocator));
     if (SUCCEEDED(hr))
-        hr = device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocators_[0].Get(), nullptr,
+        hr = device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, commands_[0].allocator.Get(), nullptr,
                                         IID_PPV_ARGS(&list_));
     if (SUCCEEDED(hr)) hr = list_->Close();
-    if (SUCCEEDED(hr)) hr = device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence_));
+    // Shared: the Direct3D 11 island and NGX may wait on it.
+    if (SUCCEEDED(hr)) hr = device_->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&fence_));
     if (FAILED(hr)) {
         error = L"could not make the Direct3D 12 queues (" + hresult_text(hr) + L")";
         return false;
@@ -171,7 +183,7 @@ bool Presenter::init(HWND hwnd, const FrameLayout &layout, std::wstring &error) 
     sd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
     sd.NumDescriptors = kSrvCount;
     sd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
-    D3D12_DESCRIPTOR_HEAP_DESC rd{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kBuffers + 2, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+    D3D12_DESCRIPTOR_HEAP_DESC rd{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kBuffers + 3, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
     if (FAILED(device_->CreateDescriptorHeap(&sd, IID_PPV_ARGS(&srv_heap_))) ||
         FAILED(device_->CreateDescriptorHeap(&rd, IID_PPV_ARGS(&rtv_heap_)))) {
         error = L"could not make descriptor heaps";
@@ -180,10 +192,24 @@ bool Presenter::init(HWND hwnd, const FrameLayout &layout, std::wstring &error) 
     srv_size_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     rtv_size_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
     for (int i = int(kSrvCount) - 1; i >= int(kImguiFirstSrv); --i) imgui_free_.push_back(i);
+    {
+        // The pictures' views start as null views (every descriptor a table
+        // may reach is a valid one).
+        D3D12_SHADER_RESOURCE_VIEW_DESC v{};
+        v.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        v.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        v.Texture2D.MipLevels = 1;
+        v.Format = kPictureFormat;
+        D3D12_CPU_DESCRIPTOR_HANDLE h = srv_heap_->GetCPUDescriptorHandleForHeapStart();
+        h.ptr += SIZE_T(kFirstPictureView) * srv_size_;
+        for (UINT i = 0; i < kPictureViews; ++i, h.ptr += srv_size_) device_->CreateShaderResourceView(nullptr, &v, h);
+    }
 
     if (!create_pipelines(error) || !create_source(error) || !create_swap_chain(hwnd, error)) return false;
     log(L"native: Direct3D 12 on {}; swap chain {}x{}, flip discard, {} buffers, frame latency 1, tearing {}",
-        adapter_name_, width_, height_, kBuffers, tearing_ ? L"allowed (sync interval 0)" : L"not supported (sync interval 1)");
+        adapter_name_, width_, height_, kBuffers,
+        tearing_ ? L"allowed while the display runs variable refresh (sync interval 0), else sync interval 1"
+                 : L"not supported (sync interval 1)");
     return true;
 }
 
@@ -238,6 +264,7 @@ void Presenter::release_targets() {
     for (auto &b : back_) b.Reset();
     for (auto &u : ui_) u.Reset();
     ui_w_ = ui_h_ = 0;
+    ui_drawn_[0] = ui_drawn_[1] = false;
 }
 
 bool Presenter::create_ui_textures() {
@@ -262,11 +289,18 @@ bool Presenter::create_ui_textures() {
     }
     ui_w_ = width_;
     ui_h_ = height_;
+    ui_drawn_[0] = ui_drawn_[1] = false;  // drawn again with the next overlay frame
     return true;
 }
 
 bool Presenter::create_pipelines(std::wstring &error) {
-    // The picture: 8 constants (present.hlsl's b0), t0-t1, a linear sampler.
+    D3D12_STATIC_SAMPLER_DESC sampler{};
+    sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+    sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    sampler.MaxLOD = D3D12_FLOAT32_MAX;
+    sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    // The capture's conversion and the picture's present: 8 constants
+    // (present.hlsl's b0), t0-t1, a linear sampler. The present reads t0 only.
     {
         D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 2, 0, 0, 0};
         D3D12_ROOT_PARAMETER params[2]{};
@@ -277,11 +311,6 @@ bool Presenter::create_pipelines(std::wstring &error) {
         params[1].DescriptorTable.NumDescriptorRanges = 1;
         params[1].DescriptorTable.pDescriptorRanges = &range;
         params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-        D3D12_STATIC_SAMPLER_DESC sampler{};
-        sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
-        sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-        sampler.MaxLOD = D3D12_FLOAT32_MAX;
-        sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
         const D3D12_ROOT_SIGNATURE_DESC rd{2, params, 1, &sampler, D3D12_ROOT_SIGNATURE_FLAG_NONE};
         if (!root_signature(device_.Get(), rd, picture_rs_, error)) return false;
     }
@@ -300,7 +329,7 @@ bool Presenter::create_pipelines(std::wstring &error) {
         if (!root_signature(device_.Get(), rd, composite_rs_, error)) return false;
     }
     auto pso = [&](ID3D12RootSignature *rs, const void *vs, size_t vs_size, const void *ps, size_t ps_size, bool blend,
-                   ComPtr<ID3D12PipelineState> &out) {
+                   DXGI_FORMAT target, ComPtr<ID3D12PipelineState> &out) {
         D3D12_GRAPHICS_PIPELINE_STATE_DESC pd{};
         pd.pRootSignature = rs;
         pd.VS = {vs, vs_size};
@@ -324,16 +353,18 @@ bool Presenter::create_pipelines(std::wstring &error) {
         pd.RasterizerState.DepthClipEnable = TRUE;
         pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
         pd.NumRenderTargets = 1;
-        pd.RTVFormats[0] = kBackFormat;
+        pd.RTVFormats[0] = target;
         pd.SampleDesc.Count = 1;
         const HRESULT hr = device_->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&out));
         if (FAILED(hr)) error = L"could not make a pipeline (" + hresult_text(hr) + L")";
         return SUCCEEDED(hr);
     };
-    return pso(picture_rs_.Get(), g_native_present_vs, sizeof(g_native_present_vs), g_native_present_ps,
-               sizeof(g_native_present_ps), false, picture_pso_) &&
+    return pso(picture_rs_.Get(), g_native_present_vs, sizeof(g_native_present_vs), g_native_convert_ps,
+               sizeof(g_native_convert_ps), false, kPictureFormat, convert_pso_) &&
+           pso(picture_rs_.Get(), g_native_present_vs, sizeof(g_native_present_vs), g_native_present_ps,
+               sizeof(g_native_present_ps), false, kBackFormat, present_pso_) &&
            pso(composite_rs_.Get(), g_native_composite_vs, sizeof(g_native_composite_vs), g_native_composite_ps,
-               sizeof(g_native_composite_ps), true, composite_pso_);
+               sizeof(g_native_composite_ps), true, kBackFormat, composite_pso_);
 }
 
 bool Presenter::create_source(std::wstring &error) {
@@ -362,7 +393,7 @@ bool Presenter::create_source(std::wstring &error) {
         HRESULT hr = device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &descs[p],
                                                       D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&planes_[p]));
         if (FAILED(hr)) {
-            error = L"could not make the picture's textures (" + hresult_text(hr) + L")";
+            error = L"could not make the capture's textures (" + hresult_text(hr) + L")";
             return false;
         }
         UINT64 row = 0, total = 0;
@@ -396,11 +427,29 @@ bool Presenter::create_source(std::wstring &error) {
         device_->CreateShaderResourceView(p < plane_count_ ? planes_[p].Get() : nullptr, &v, srv);
         srv.ptr += srv_size_;
     }
+    // The picture the capture is converted into: shared, so that a stage on
+    // another device (the Direct3D 11 island, NGX) can open it.
+    const D3D12_RESOURCE_DESC pd = texture_desc(w, h, kPictureFormat, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
+    D3D12_CLEAR_VALUE clear{};
+    clear.Format = kPictureFormat;
+    HRESULT hr = device_->CreateCommittedResource(&def, D3D12_HEAP_FLAG_SHARED, &pd, kReadState, &clear,
+                                                  IID_PPV_ARGS(&picture_));
+    if (SUCCEEDED(hr)) hr = device_->CreateSharedHandle(picture_.Get(), nullptr, GENERIC_ALL, nullptr, &picture_shared_);
+    if (FAILED(hr)) {
+        error = L"could not make the picture's texture (" + hresult_text(hr) + L")";
+        return false;
+    }
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
+    rtv.ptr += SIZE_T(kPictureRtv) * rtv_size_;
+    device_->CreateRenderTargetView(picture_.Get(), nullptr, rtv);
     return true;
 }
 
 void Presenter::shutdown() {
-    if (device_ && fence_) wait_idle();
+    if (device_ && fence_) {
+        if (list_open_) submit();
+        wait_idle();
+    }
     imgui_shutdown();
     for (UploadSlot &s : slots_) {
         if (s.buffer && s.mapped) s.buffer->Unmap(0, nullptr);
@@ -410,6 +459,9 @@ void Presenter::shutdown() {
     readback_.Reset();
     release_targets();
     for (auto &p : planes_) p.Reset();
+    picture_.Reset();
+    if (picture_shared_) CloseHandle(picture_shared_);
+    picture_shared_ = nullptr;
     if (swap_chain_) {
         // A flip-model swap chain is never left in full screen; nothing to undo.
         swap_chain_.Reset();
@@ -417,13 +469,14 @@ void Presenter::shutdown() {
     if (waitable_) CloseHandle(waitable_);
     waitable_ = nullptr;
     composite_pso_.Reset();
-    picture_pso_.Reset();
+    present_pso_.Reset();
+    convert_pso_.Reset();
     composite_rs_.Reset();
     picture_rs_.Reset();
     srv_heap_.Reset();
     rtv_heap_.Reset();
     list_.Reset();
-    for (auto &a : allocators_) a.Reset();
+    for (auto &c : commands_) c = Command{};
     fence_.Reset();
     enhance_queue_.Reset();
     present_queue_.Reset();
@@ -435,16 +488,72 @@ void Presenter::shutdown() {
     fence_event_ = frame_event_ = nullptr;
 }
 
-void Presenter::wait_idle() {
-    if (!present_queue_ || !fence_) return;
-    present_queue_->Signal(fence_.Get(), ++fence_value_);
-    if (fence_->GetCompletedValue() < fence_value_) {
-        fence_->SetEventOnCompletion(fence_value_, fence_event_);
-        WaitForSingleObject(fence_event_, 5000);
+// Waits for the fence to reach value. The event is shared by every wait
+// (auto-reset): it may have been set for an older value, or the wait may
+// time out just as the GPU gets there, so the fence itself has the last word.
+bool Presenter::cpu_wait(UINT64 value, DWORD ms) {
+    if (!fence_) return true;
+    const ULONGLONG deadline = GetTickCount64() + ms;
+    for (;;) {
+        if (fence_->GetCompletedValue() >= value) return true;
+        const ULONGLONG now = GetTickCount64();
+        if (now >= deadline) return fence_->GetCompletedValue() >= value;
+        if (FAILED(fence_->SetEventOnCompletion(value, fence_event_))) return false;
+        WaitForSingleObject(fence_event_, DWORD(std::min<ULONGLONG>(deadline - now, 1000)));
     }
 }
 
-bool Presenter::write_frame(const BYTE *data, size_t bytes) {
+void Presenter::wait_idle() {
+    if (!present_queue_ || !fence_) return;
+    if (list_open_) submit();
+    present_queue_->Signal(fence_.Get(), ++fence_value_);
+    if (!cpu_wait(fence_value_, 5000)) log(L"native: the GPU did not finish within 5 s");
+}
+
+ID3D12GraphicsCommandList *Presenter::list() {
+    if (list_open_) return list_.Get();
+    Command &c = commands_[command_next_];
+    cpu_wait(c.fence, 2000);
+    HRESULT hr = c.allocator->Reset();
+    if (SUCCEEDED(hr)) hr = list_->Reset(c.allocator.Get(), nullptr);
+    if (FAILED(hr)) log(L"native: a command list could not be reset ({})", hresult_text(hr));
+    list_open_ = true;
+    bind_heap();
+    return list_.Get();
+}
+
+void Presenter::bind_heap() {
+    ID3D12DescriptorHeap *heaps[] = {srv_heap_.Get()};
+    list_->SetDescriptorHeaps(1, heaps);
+}
+
+UINT64 Presenter::submit() {
+    if (list_open_) {
+        list_open_ = false;
+        const HRESULT hr = list_->Close();
+        if (SUCCEEDED(hr)) {
+            ID3D12CommandList *lists[] = {list_.Get()};
+            present_queue_->ExecuteCommandLists(1, lists);
+        } else {
+            if (submit_failures_++ == 0) log(L"native: a command list could not be closed ({})", hresult_text(hr));
+            // What it recorded never runs: a screenshot in it is not coming.
+            if (readback_recorded_) readback_.Reset();
+        }
+        commands_[command_next_].fence = fence_value_ + 1;
+        command_next_ = (command_next_ + 1) % kAllocators;
+    }
+    present_queue_->Signal(fence_.Get(), ++fence_value_);
+    if (readback_recorded_ && readback_) readback_fence_ = fence_value_;
+    readback_recorded_ = false;
+    return fence_value_;
+}
+
+void Presenter::wait(ID3D12Fence *fence, UINT64 value) {
+    if (list_open_) submit();
+    present_queue_->Wait(fence, value);
+}
+
+bool Presenter::write_frame(const BYTE *data, size_t bytes, bool is_new_frame, LONG64 stamp) {
     if (!fence_ || bytes < layout_.bytes()) return false;
     int chosen = -1;
     for (int attempt = 0; attempt < 50 && chosen < 0; ++attempt) {
@@ -458,6 +567,10 @@ bool Presenter::write_frame(const BYTE *data, size_t bytes) {
                 chosen = pending_;
                 pending_ = -1;
                 ++dropped_uploads_;
+                if (slots_[chosen].is_new_frame && !lost_new_) {
+                    lost_new_ = true;
+                    lost_stamp_ = slots_[chosen].stamp;
+                }
             }
             if (chosen >= 0) slots_[chosen].writing = true;
         }
@@ -465,6 +578,11 @@ bool Presenter::write_frame(const BYTE *data, size_t bytes) {
     }
     if (chosen < 0) {
         ++dropped_uploads_;
+        std::lock_guard<std::mutex> lock(ring_mutex_);
+        if (is_new_frame && !lost_new_) {
+            lost_new_ = true;
+            lost_stamp_ = stamp;
+        }
         return false;
     }
     UploadSlot &slot = slots_[chosen];
@@ -479,17 +597,44 @@ bool Presenter::write_frame(const BYTE *data, size_t bytes) {
     {
         std::lock_guard<std::mutex> lock(ring_mutex_);
         slot.writing = false;
-        if (pending_ >= 0) ++dropped_uploads_;
+        if (pending_ >= 0) {
+            ++dropped_uploads_;
+            if (slots_[pending_].is_new_frame && !lost_new_) {
+                lost_new_ = true;
+                lost_stamp_ = slots_[pending_].stamp;
+            }
+        }
+        // A keepalive repeats the newest frame the source sent: one that took
+        // the place of a new frame never taken carries that frame, and is one.
+        slot.is_new_frame = is_new_frame || lost_new_;
+        slot.stamp = !is_new_frame && lost_new_ ? lost_stamp_ : stamp;
+        lost_new_ = false;
         pending_ = chosen;
     }
     SetEvent(frame_event_);
     return true;
 }
 
+bool Presenter::skip_keepalive(Upload &upload) {
+    std::lock_guard<std::mutex> lock(ring_mutex_);
+    if (pending_ < 0 || slots_[pending_].is_new_frame || !planes_written_) return false;
+    upload = Upload{};
+    upload.taken = true;
+    upload.stamp = slots_[pending_].stamp;
+    pending_ = -1;  // free at once: the GPU never saw it
+    return true;
+}
+
+bool Presenter::frame_pending() {
+    std::lock_guard<std::mutex> lock(ring_mutex_);
+    return pending_ >= 0;
+}
+
 bool Presenter::resize(UINT width, UINT height) {
     width = std::max(1u, width);
     height = std::max(1u, height);
     if (!swap_chain_ || (width == width_ && height == height_)) return true;
+    if (drawn_) present();  // a drawn back buffer goes out first
     wait_idle();
     release_targets();
     const UINT flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT | (tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
@@ -501,9 +646,9 @@ bool Presenter::resize(UINT width, UINT height) {
     }
     width_ = width;
     height_ = height;
-    const bool hdr = output_hdr_;
-    output_hdr_ = !hdr;  // set it again on the resized buffers
-    set_output(hdr, 0);
+    // The colour space again on the resized buffers, whatever it was, so
+    // output_hdr_ always says what the swap chain has.
+    set_output(output_hdr_, 0, true);
     return create_targets();
 }
 
@@ -511,9 +656,20 @@ const wchar_t *Presenter::color_space_name() const {
     return output_hdr_ ? L"RGB_FULL_G2084_NONE_P2020" : L"RGB_FULL_G22_NONE_P709";
 }
 
-bool Presenter::set_output(bool hdr10, int peak_nits) {
-    static int last_peak = 1000;
-    if (peak_nits > 0) last_peak = peak_nits;
+double Presenter::refresh_hz() const {
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &mi)) return 0;
+    DEVMODEW dm{};
+    dm.dmSize = sizeof(dm);
+    if (!EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) || dm.dmDisplayFrequency <= 1) return 0;
+    // 59 and 119 are 59.94 and 119.88.
+    const double hz = dm.dmDisplayFrequency;
+    return (dm.dmDisplayFrequency % 60 == 59) ? (hz + 1) * 1000.0 / 1001.0 : hz;
+}
+
+bool Presenter::set_output(bool hdr10, int peak_nits, bool force) {
+    if (peak_nits > 0) peak_nits_ = peak_nits;
     if (!swap_chain_) return false;
     if (hdr10) {
         // Windows HDR on for the window's monitor (as the classic engine
@@ -533,7 +689,8 @@ bool Presenter::set_output(bool hdr10, int peak_nits) {
                                  (support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT);
         hdr10 = display && presentable;
     }
-    if (hdr10 == output_hdr_ && peak_nits <= 0) return output_hdr_;
+    if (!force && hdr10 == output_hdr_ && peak_nits <= 0) return output_hdr_;
+    if (drawn_) present();
     wait_idle();
     const DXGI_COLOR_SPACE_TYPE cs =
         hdr10 ? DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
@@ -552,10 +709,10 @@ bool Presenter::set_output(bool hdr10, int peak_nits) {
         md.GreenPrimary[0] = xy(0.170), md.GreenPrimary[1] = xy(0.797);
         md.BluePrimary[0] = xy(0.131), md.BluePrimary[1] = xy(0.046);
         md.WhitePoint[0] = xy(0.3127), md.WhitePoint[1] = xy(0.3290);
-        md.MaxMasteringLuminance = UINT(last_peak);
+        md.MaxMasteringLuminance = UINT(peak_nits_);
         md.MinMasteringLuminance = 1;  // 0.0001 nits
-        md.MaxContentLightLevel = UINT16(std::min(last_peak, 10000));
-        md.MaxFrameAverageLightLevel = UINT16(std::min(last_peak, 400));
+        md.MaxContentLightLevel = UINT16(std::min(peak_nits_, 10000));
+        md.MaxFrameAverageLightLevel = UINT16(std::min(peak_nits_, 400));
         swap_chain_->SetHDRMetaData(DXGI_HDR_METADATA_TYPE_HDR10, sizeof(md), &md);
     } else {
         swap_chain_->SetHDRMetaData(DXGI_HDR_METADATA_TYPE_NONE, 0, nullptr);
@@ -571,7 +728,7 @@ void Presenter::barrier(ID3D12Resource *r, D3D12_RESOURCE_STATES before, D3D12_R
     b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
     b.Transition.StateBefore = before;
     b.Transition.StateAfter = after;
-    list_->ResourceBarrier(1, &b);
+    list()->ResourceBarrier(1, &b);
 }
 
 void Presenter::record_upload(UINT slot) {
@@ -593,34 +750,66 @@ void Presenter::record_upload(UINT slot) {
     planes_written_ = true;
 }
 
-void Presenter::record_picture(const Frame &f, D3D12_CPU_DESCRIPTOR_HANDLE rtv) {
-    list_->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
-    const D3D12_VIEWPORT vp{float(f.picture.left), float(f.picture.top), float(f.picture.right - f.picture.left),
-                            float(f.picture.bottom - f.picture.top), 0, 1};
-    list_->RSSetViewports(1, &vp);
-    list_->RSSetScissorRects(1, &f.picture);
-    list_->SetGraphicsRootSignature(picture_rs_.Get());
-    list_->SetPipelineState(picture_pso_.Get());
-    struct {
-        UINT format, source, output;
-        float paper_white, width, height, pad[2];
-    } c{UINT(format_index(layout_.format)),
-        f.source_hdr ? 2u : f.full_range ? 1u : 0u,
-        output_hdr_ ? 1u : 0u,
-        f.paper_white,
-        float(layout_.width),
-        float(layout_.height),
-        {}};
-    static_assert(sizeof(c) == 32);
-    list_->SetGraphicsRoot32BitConstants(0, 8, &c, 0);
-    list_->SetGraphicsRootDescriptorTable(1, srv_heap_->GetGPUDescriptorHandleForHeapStart());
-    list_->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    list_->DrawInstanced(3, 1, 0, 0);
+FrameDesc Presenter::convert(const Convert &c, Upload &upload) {
+    upload = Upload{};
+    int slot = -1;
+    {
+        std::lock_guard<std::mutex> lock(ring_mutex_);
+        slot = pending_;
+        pending_ = -1;
+        // In the GPU's hands until the next submission is done.
+        if (slot >= 0) {
+            slots_[slot].fence = fence_value_ + 1;
+            upload.taken = true;
+            upload.is_new_frame = slots_[slot].is_new_frame;
+            upload.stamp = slots_[slot].stamp;
+        }
+    }
+    ID3D12GraphicsCommandList *l = list();
+    if (slot >= 0) record_upload(UINT(slot));
+    if (!planes_written_) {
+        if (slot >= 0) submit();
+        return {};
+    }
+    barrier(picture_.Get(), kReadState, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
+    rtv.ptr += SIZE_T(kPictureRtv) * rtv_size_;
+    l->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+    const D3D12_VIEWPORT vp{0, 0, float(layout_.width), float(layout_.height), 0, 1};
+    const RECT all{0, 0, LONG(layout_.width), LONG(layout_.height)};
+    l->RSSetViewports(1, &vp);
+    l->RSSetScissorRects(1, &all);
+    l->SetGraphicsRootSignature(picture_rs_.Get());
+    l->SetPipelineState(convert_pso_.Get());
+    const PictureConstants k{UINT(format_index(layout_.format)),
+                             c.source_hdr ? 2u : c.full_range ? 1u : 0u,
+                             0u,
+                             203.0f,
+                             float(layout_.width),
+                             float(layout_.height),
+                             {}};
+    l->SetGraphicsRoot32BitConstants(0, 8, &k, 0);
+    l->SetGraphicsRootDescriptorTable(1, srv_heap_->GetGPUDescriptorHandleForHeapStart());
+    l->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    l->DrawInstanced(3, 1, 0, 0);
+    barrier(picture_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, kReadState);
+    FrameDesc out;
+    out.resource = picture_.Get();
+    out.width = layout_.width;
+    out.height = layout_.height;
+    out.format = kPictureFormat;
+    out.encoding = c.source_hdr ? Encoding::Pq : Encoding::Sdr;
+    out.shared = picture_shared_;
+    return out;
 }
 
-void Presenter::record_screenshot(const Frame &f) {
-    const UINT idx = swap_chain_->GetCurrentBackBufferIndex();
-    const UINT w = UINT(f.picture.right - f.picture.left), h = UINT(f.picture.bottom - f.picture.top);
+bool Presenter::wait_swap_chain(DWORD ms) {
+    if (!waitable_) return false;
+    return WaitForSingleObjectEx(waitable_, ms, TRUE) == WAIT_OBJECT_0;
+}
+
+void Presenter::record_screenshot(const RECT &rect) {
+    const UINT w = UINT(rect.right - rect.left), h = UINT(rect.bottom - rect.top);
     if (!w || !h) return;
     readback_fp_ = {};
     readback_fp_.Footprint.Format = kBackFormat;
@@ -635,106 +824,138 @@ void Presenter::record_screenshot(const Frame &f) {
         readback_.Reset();
         return;
     }
-    barrier(back_[idx].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    ID3D12Resource *back = back_[drawn_index_].Get();
+    barrier(back, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
     D3D12_TEXTURE_COPY_LOCATION dst{}, src{};
     dst.pResource = readback_.Get();
     dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
     dst.PlacedFootprint = readback_fp_;
-    src.pResource = back_[idx].Get();
+    src.pResource = back;
     src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-    const D3D12_BOX box{UINT(f.picture.left), UINT(f.picture.top), 0, UINT(f.picture.right), UINT(f.picture.bottom), 1};
+    const D3D12_BOX box{UINT(rect.left), UINT(rect.top), 0, UINT(rect.right), UINT(rect.bottom), 1};
     list_->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
-    barrier(back_[idx].Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    barrier(back, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
     readback_w_ = w;
     readback_h_ = h;
     readback_hdr_ = output_hdr_;
     readback_fence_ = 0;  // set once submitted
+    readback_recorded_ = true;
 }
 
-void Presenter::record_ui(ImDrawData *data, UINT index, float paper, const RECT *scissor,
-                          D3D12_CPU_DESCRIPTOR_HANDLE back_rtv) {
-    if (!imgui_ready_ || !data || !ui_[index]) return;
-    D3D12_CPU_DESCRIPTOR_HANDLE ui_rtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
-    ui_rtv.ptr += SIZE_T(kBuffers + index) * rtv_size_;
-    barrier(ui_[index].Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
-    const float clear[4] = {0, 0, 0, 0};
-    list_->ClearRenderTargetView(ui_rtv, clear, 0, nullptr);
-    list_->OMSetRenderTargets(1, &ui_rtv, FALSE, nullptr);
-    ImGui_ImplDX12_RenderDrawData(data, list_.Get());
-    barrier(ui_[index].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+void Presenter::render_overlay(ImDrawData *menu, ImDrawData *hud, std::mutex &imgui_m) {
+    if (!imgui_ready_) return;
+    // Dear ImGui's renderer reuses its buffers after NumFramesInFlight draws:
+    // the overlay frame three before this one must be done with them.
+    cpu_wait(overlay_fences_[overlay_next_], 1000);
+    ImDrawData *data[2] = {menu, hud};
+    ID3D12GraphicsCommandList *l = list();
+    for (UINT i = 0; i < 2; ++i) {
+        ui_drawn_[i] = false;
+        if (!data[i] || !ui_[i]) continue;
+        D3D12_CPU_DESCRIPTOR_HANDLE ui_rtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
+        ui_rtv.ptr += SIZE_T(kBuffers + i) * rtv_size_;
+        barrier(ui_[i].Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        const float clear[4] = {0, 0, 0, 0};
+        l->ClearRenderTargetView(ui_rtv, clear, 0, nullptr);
+        l->OMSetRenderTargets(1, &ui_rtv, FALSE, nullptr);
+        {
+            std::lock_guard<std::mutex> lock(imgui_m);
+            ImGui_ImplDX12_RenderDrawData(data[i], l);
+        }
+        barrier(ui_[i].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        ui_drawn_[i] = true;
+    }
+    bind_heap();
+    overlay_fences_[overlay_next_] = fence_value_ + 1;  // the next submission
+    overlay_next_ = (overlay_next_ + 1) % 3;
+}
 
-    ID3D12DescriptorHeap *heaps[] = {srv_heap_.Get()};
-    list_->SetDescriptorHeaps(1, heaps);
-    list_->OMSetRenderTargets(1, &back_rtv, FALSE, nullptr);
+void Presenter::composite_ui(UINT index, float paper, const RECT *scissor, D3D12_CPU_DESCRIPTOR_HANDLE back_rtv) {
+    if (!ui_drawn_[index]) return;
+    ID3D12GraphicsCommandList *l = list();
+    l->OMSetRenderTargets(1, &back_rtv, FALSE, nullptr);
     const D3D12_VIEWPORT vp{0, 0, float(width_), float(height_), 0, 1};
-    list_->RSSetViewports(1, &vp);
+    l->RSSetViewports(1, &vp);
     const RECT full{0, 0, LONG(width_), LONG(height_)};
-    list_->RSSetScissorRects(1, scissor ? scissor : &full);
-    list_->SetGraphicsRootSignature(composite_rs_.Get());
-    list_->SetPipelineState(composite_pso_.Get());
+    l->RSSetScissorRects(1, scissor ? scissor : &full);
+    l->SetGraphicsRootSignature(composite_rs_.Get());
+    l->SetPipelineState(composite_pso_.Get());
     struct {
         UINT mode;
         float paper, pad[2];
     } c{output_hdr_ ? 1u : 0u, paper, {}};  // composite.hlsl: 0 SDR, 1 HDR10
-    list_->SetGraphicsRoot32BitConstants(0, 4, &c, 0);
+    l->SetGraphicsRoot32BitConstants(0, 4, &c, 0);
     D3D12_GPU_DESCRIPTOR_HANDLE srv = srv_heap_->GetGPUDescriptorHandleForHeapStart();
     srv.ptr += UINT64(2 + index) * srv_size_;
-    list_->SetGraphicsRootDescriptorTable(1, srv);
-    list_->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    list_->DrawInstanced(3, 1, 0, 0);
+    l->SetGraphicsRootDescriptorTable(1, srv);
+    l->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    l->DrawInstanced(3, 1, 0, 0);
 }
 
-HRESULT Presenter::render(const Frame &f, bool &new_frame) {
-    new_frame = false;
-    if (!swap_chain_) return E_FAIL;
-    WaitForSingleObjectEx(waitable_, 100, TRUE);
-    const UINT idx = swap_chain_->GetCurrentBackBufferIndex();
-    if (fence_->GetCompletedValue() < allocator_fence_[idx]) {
-        fence_->SetEventOnCompletion(allocator_fence_[idx], fence_event_);
-        WaitForSingleObject(fence_event_, 1000);
-    }
-    HRESULT hr = allocators_[idx]->Reset();
-    if (SUCCEEDED(hr)) hr = list_->Reset(allocators_[idx].Get(), nullptr);
-    if (FAILED(hr)) return hr;
-    ID3D12DescriptorHeap *heaps[] = {srv_heap_.Get()};
-    list_->SetDescriptorHeaps(1, heaps);
-
-    // The newest frame the frame thread wrote: in the GPU's hands until this
-    // submission is done.
-    int slot = -1;
-    {
-        std::lock_guard<std::mutex> lock(ring_mutex_);
-        slot = pending_;
-        pending_ = -1;
-        if (slot >= 0) slots_[slot].fence = fence_value_ + 1;
-    }
-    if (slot >= 0) {
-        record_upload(UINT(slot));
-        new_frame = true;
-    }
-
+bool Presenter::draw(const Draw &d) {
+    if (!swap_chain_ || drawn_) return false;
+    drawn_index_ = swap_chain_->GetCurrentBackBufferIndex();
+    ID3D12GraphicsCommandList *l = list();
+    bind_heap();  // the stages may have bound their own
+    ID3D12Resource *back = back_[drawn_index_].Get();
     D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
-    rtv.ptr += SIZE_T(idx) * rtv_size_;
-    barrier(back_[idx].Get(), D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    rtv.ptr += SIZE_T(drawn_index_) * rtv_size_;
+    barrier(back, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
     const float black[4] = {0, 0, 0, 1};
-    list_->ClearRenderTargetView(rtv, black, 0, nullptr);  // the bars cost nothing more
-    if (planes_written_) record_picture(f, rtv);
-    const bool shot = f.screenshot && planes_written_ && !readback_;
-    if (shot) record_screenshot(f);
-    if (f.overlay) {
-        RECT scissor{0, 0, LONG(width_), LONG(height_)};
-        if (ImDrawData *ui = f.overlay(0, scissor)) record_ui(ui, 0, f.paper_white, nullptr, rtv);
-        if (ImDrawData *hud = f.overlay(1, scissor)) record_ui(hud, 1, kHudPaperNits, &scissor, rtv);
+    l->ClearRenderTargetView(rtv, black, 0, nullptr);  // the bars cost nothing more
+    const bool picture = d.picture && d.rect.right > d.rect.left && d.rect.bottom > d.rect.top;
+    if (picture) {
+        // A view of the picture in the ring (never one the GPU may still read).
+        D3D12_CPU_DESCRIPTOR_HANDLE cpu = srv_heap_->GetCPUDescriptorHandleForHeapStart();
+        D3D12_GPU_DESCRIPTOR_HANDLE gpu = srv_heap_->GetGPUDescriptorHandleForHeapStart();
+        const UINT index = kFirstPictureView + picture_view_next_;
+        picture_view_next_ = (picture_view_next_ + 1) % kPictureViews;
+        cpu.ptr += SIZE_T(index) * srv_size_;
+        gpu.ptr += UINT64(index) * srv_size_;
+        D3D12_SHADER_RESOURCE_VIEW_DESC v{};
+        v.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        v.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        v.Texture2D.MipLevels = 1;
+        v.Format = d.picture.format;
+        device_->CreateShaderResourceView(d.picture.resource, &v, cpu);
+
+        l->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+        const D3D12_VIEWPORT vp{float(d.rect.left), float(d.rect.top), float(d.rect.right - d.rect.left),
+                                float(d.rect.bottom - d.rect.top), 0, 1};
+        l->RSSetViewports(1, &vp);
+        l->RSSetScissorRects(1, &d.rect);
+        l->SetGraphicsRootSignature(picture_rs_.Get());
+        l->SetPipelineState(present_pso_.Get());
+        const PictureConstants k{0u,
+                                 d.picture.encoding == Encoding::Pq ? 2u : 0u,
+                                 output_hdr_ ? 1u : 0u,
+                                 d.paper_white,
+                                 float(d.picture.width),
+                                 float(d.picture.height),
+                                 {}};
+        l->SetGraphicsRoot32BitConstants(0, 8, &k, 0);
+        l->SetGraphicsRootDescriptorTable(1, gpu);
+        l->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        l->DrawInstanced(3, 1, 0, 0);
     }
-    barrier(back_[idx].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
-    hr = list_->Close();
-    if (FAILED(hr)) return hr;
-    ID3D12CommandList *lists[] = {list_.Get()};
-    present_queue_->ExecuteCommandLists(1, lists);
-    hr = tearing_ ? swap_chain_->Present(0, DXGI_PRESENT_ALLOW_TEARING) : swap_chain_->Present(1, 0);
+    if (d.screenshot && picture && !readback_) record_screenshot(d.rect);
+    if (d.overlay) composite_ui(0, d.paper_white, nullptr, rtv);
+    if (d.hud) composite_ui(1, d.hud_paper, &d.hud_rect, rtv);
+    barrier(back, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
+    const UINT64 before = submit_failures_;
+    submit();
+    drawn_ = true;
+    return submit_failures_ == before;
+}
+
+HRESULT Presenter::present() {
+    if (!drawn_) return S_FALSE;
+    drawn_ = false;
+    // Tearing only while the display runs variable refresh: on a fixed
+    // refresh display, sync interval 0 would tear the picture.
+    const bool tear = vrr_ && tearing_;
+    const HRESULT hr = tear ? swap_chain_->Present(0, DXGI_PRESENT_ALLOW_TEARING) : swap_chain_->Present(1, 0);
     present_queue_->Signal(fence_.Get(), ++fence_value_);
-    allocator_fence_[idx] = fence_value_;
-    if (shot && readback_) readback_fence_ = fence_value_;
     ++presented_;
     return hr;
 }
@@ -765,9 +986,10 @@ bool Presenter::imgui_init() {
     ImGui_ImplDX12_InitInfo info;
     info.Device = device_.Get();
     info.CommandQueue = present_queue_.Get();
-    // Two draws a presented frame (the menu and toasts, then the HUD), and
-    // the backend turns its buffers over once a draw.
-    info.NumFramesInFlight = int(kBuffers * 2);
+    // Two draws an overlay frame (the menu and toasts, then the HUD), and
+    // the backend turns its buffers over once a draw (render_overlay waits
+    // for the third overlay frame before).
+    info.NumFramesInFlight = 6;
     info.RTVFormat = kUiFormat;
     info.DSVFormat = DXGI_FORMAT_UNKNOWN;
     info.UserData = this;

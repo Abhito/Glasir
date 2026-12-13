@@ -58,6 +58,7 @@ public:
             std::memcpy(pending_.data(), data, std::min(bytes, pending_.size()));
             fresh_ = true;
             pending_new_ = new_frame;
+            pending_stamp_ = qpc_now();
             if (link_ && new_frame) {
                 const LONG64 n = link_->published;
                 link_->stamps[n % GlasirFrameGenLink::kStamps] = qpc_now();
@@ -67,14 +68,25 @@ public:
         cv_.notify_one();
     }
 
+    // What take() handed over: a new picture or a keepalive repeat of the last
+    // one (dedup), and when the capture thread published it (QPC ticks).
+    struct TakeInfo {
+        bool is_new_frame = true;
+        LONG64 stamp = 0;
+    };
+
     // Returns nullptr on stop or timeout.
-    const std::vector<BYTE> *take(DWORD timeout_ms) {
+    const std::vector<BYTE> *take(DWORD timeout_ms, TakeInfo *info = nullptr) {
         std::unique_lock<std::mutex> lock(mutex_);
         if (!cv_.wait_for(lock, std::chrono::milliseconds(timeout_ms), [&] { return fresh_ || stop_; }))
             return nullptr;
         if (stop_) return nullptr;
         pending_.swap(front_);
         fresh_ = false;
+        if (info) {
+            info->is_new_frame = pending_new_;
+            info->stamp = pending_stamp_;
+        }
         return &front_;
     }
 
@@ -105,6 +117,7 @@ private:
     std::vector<BYTE> front_;
     bool fresh_ = false;
     bool pending_new_ = false;
+    LONG64 pending_stamp_ = 0;
     bool stop_ = false;
     bool repeats_wanted_ = false;
     UINT64 published_ = 0, dropped_ = 0;

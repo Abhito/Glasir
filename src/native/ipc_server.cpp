@@ -76,13 +76,13 @@ void IpcServer::stop() {
     if (!stop_) return;
     SetEvent(stop_);
     if (thread_.joinable()) thread_.join();
-    std::vector<std::thread> clients;
+    std::vector<Client> clients;
     {
         std::lock_guard<std::mutex> lock(m_);
         clients.swap(clients_);
     }
-    for (auto &t : clients)
-        if (t.joinable()) t.join();
+    for (auto &c : clients)
+        if (c.thread.joinable()) c.thread.join();
     CloseHandle(stop_);
     stop_ = nullptr;
 }
@@ -116,7 +116,19 @@ void IpcServer::accept_loop() {
             continue;
         }
         std::lock_guard<std::mutex> lock(m_);
-        clients_.emplace_back([this, pipe] { serve(pipe); });
+        // The tools connect for each question: threads that are done are
+        // joined here, so they do not pile up over a long session.
+        std::erase_if(clients_, [](Client &c) {
+            if (!c.done->load()) return false;
+            c.thread.join();
+            return true;
+        });
+        auto done = std::make_shared<std::atomic<bool>>(false);
+        clients_.push_back({std::thread([this, pipe, done] {
+                                serve(pipe);
+                                done->store(true);
+                            }),
+                            done});
     }
 }
 

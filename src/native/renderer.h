@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: MIT
+// The native engine's render thread: everything that touches the GPU while
+// playing, off the window's thread, so that dragging or resizing the window
+// (Windows' modal loops) never stops the picture, and so frame generation
+// has a clock of its own.
+//
+// Each turn of its loop it waits for whichever comes first: a new frame in
+// the upload ring, a word from the window's thread (a setting, the window's
+// size, a new overlay frame, a screenshot), or the time the next frame is
+// due. Then:
+//
+// - a new frame from the source (or a setting that changes the picture):
+//   converted (presenter.h), then the stages in their order (seams.h:
+//   Upscale -> Enhance, or Enhance -> Upscale), and the result kept. A
+//   redraw of the overlay presents the kept picture again: no stage runs;
+// - frame generation (fg_interp_stage.h) on: for each new frame that
+//   follows the one before at the source's rate, m - 1 frames in between
+//   and then the real frame, a step of interval / m apart (pacing.h). A
+//   keepalive (dedup's repeat of a still picture) is the kept picture:
+//   nothing runs and nothing is drawn for it;
+// - present: with tearing (sync interval 0) only while the display runs
+//   variable refresh, as NVIDIA's driver reports every half second.
+//
+// The window's thread builds the overlay (Dear ImGui) and hands over
+// copies of its draw lists; the render thread draws them into the overlay
+// textures once and puts them on every frame until the next.
+#pragma once
+#include <windows.h>
+
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <imgui.h>
+
+#include "fg_interp_stage.h"
+#include "nv_low_latency.h"
+#include "pacing.h"
+#include "presenter.h"
+#include "scaler_d3d12.h"
+#include "seams.h"
+#include "test_stage.h"
+
+namespace glasir::native {
+
+// One overlay frame: copies of Dear ImGui's draw lists (the menu and toasts,
+// the HUD), made on the window's thread.
+class OverlayFrame {
+public:
+    OverlayFrame() = default;
+    OverlayFrame(const OverlayFrame &) = delete;
+    OverlayFrame &operator=(const OverlayFrame &) = delete;
+    ~OverlayFrame();
+    // Copies src (ImGui::GetDrawData() after ImGui::Render()) into pass 0 or 1.
+    void copy(int pass, const ImDrawData *src);
+    ImDrawData *data(int pass) { return has_[pass] ? &data_[pass] : nullptr; }
+    RECT hud_rect{};
+
+private:
+    ImDrawData data_[2];
+    bool has_[2]{};
+    std::vector<ImDrawList *> lists_;
+};
+
+// What the window's thread decides.
+struct RenderSettings {
+    bool source_hdr = false;  // what the frames are shown as
+    bool full_range = false;  // SDR full range
+    int peak_nits = 1000;
+    UINT64 output_check = 0;  // changed: ask the display about HDR again (Windows HDR may have been switched)
+    float paper_white = 203.0f;
+    ScalerConfig scaler;
+    bool enhance_first = false;  // [video] enhance_before_upscale
+    bool framegen = true;
+    int multiplier = 2;
+    bool framegen_fast = false;
+    std::shared_ptr<OverlayFrame> overlay;  // null: none
+    UINT64 overlay_generation = 0;
+};
+
+// What the window's thread reads back (for the menu, the HUD and IPC).
+struct RenderStatus {
+    UINT64 new_frames = 0, keepalives = 0, presented = 0, generated = 0, stage_runs = 0;
+    double real_fps = 0, shown_fps = 0;
+    bool output_hdr = false;
+    std::string colorspace;
+    UINT swap_chains = 0;
+    UINT width = 0, height = 0;  // the swap chain's
+    RECT picture{};              // the picture's rectangle in it
+    int gsync = -1;              // 1 on, 0 off, -1 not known
+    bool tearing_now = false;    // presents with sync interval 0
+    double refresh_hz = 0;
+    std::string upscaler, scaling_way;  // "lanczos" / "fsr1"; what it did to the last picture
+    std::string framegen = "off";       // off, on, paused, unavailable
+    std::string framegen_why;           // why paused or fewer than asked (words)
+    int framegen_now = 1;               // frames shown for each of the source's now
+    std::string order;
+    UINT64 test_runs = 0;
+    UINT test_w = 0, test_h = 0;
+    UINT64 dropped_uploads = 0;
+    // Between presents over the last second (ms): mean, standard deviation, longest.
+    double interval_mean = 0, interval_sd = 0, interval_max = 0;
+    bool device_lost = false;
+    std::string present_error;
+};
+
+class Renderer {
+public:
+    Renderer(Presenter &presenter, const FrameLayout &layout, bool test_stage);
+    ~Renderer() { stop(); }
+
+    // Starts the render thread. imgui_m guards Dear ImGui's state.
+    void start(const RenderSettings &s, std::mutex &imgui_m);
+    void stop();
+
+    // ------------------------------------------------ window's thread
+    void update(const RenderSettings &s);
+    void resize(UINT w, UINT h);
+    void screenshot() { screenshot_asked_ = true; wake(); }
+    // A screenshot's pixels, or why there is none, once the render thread has it.
+    bool take_screenshot(Readback &out, std::string &error);
+    RenderStatus status();
+    HANDLE frame_event() const { return presenter_.frame_event(); }
+
+private:
+    void wake() { SetEvent(wake_); }
+    void run();
+    void apply_settings(double now);
+    bool process(Presenter::Upload &upload);
+    void start_schedule(double now, double interval, int m);
+    bool prepare_next(double now);
+    bool draw(const FrameDesc &picture);
+    void present_now();
+    void wait_until(double t, bool idle);
+    void periodic(double now);
+    void publish(double now);
+    RECT picture_rect() const;
+
+    Presenter &presenter_;
+    FrameLayout layout_;
+    std::mutex *imgui_m_ = nullptr;
+    std::thread thread_;
+    std::atomic<bool> stop_{false};
+    HANDLE wake_ = nullptr, timer_ = nullptr;
+
+    // From the window's thread.
+    std::mutex m_;
+    RenderSettings wanted_;
+    bool settings_changed_ = false;
+    UINT resize_w_ = 0, resize_h_ = 0;
+    bool resize_asked_ = false;
+    std::atomic<bool> screenshot_asked_{false};
+    std::optional<Readback> shot_;
+    std::string shot_error_;
+    bool shot_done_ = false;
+    RenderStatus status_;
+
+    // The render thread's.
+    RenderSettings s_;
+    UINT64 output_check_ = ~0ull;
+    D3D12Scaler scaler_;
+    PassThroughEnhancer passthrough_;
+    TestEnhancer test_;
+    bool test_stage_ = false;
+    FgInterpStage framegen_;
+    bool scaler_ok_ = false, test_ok_ = false, fg_tried_ = false, fg_ok_ = false;
+    IEnhancer *enhancer_ = nullptr;
+    FrameDesc picture_;       // the stages' result for the newest frame (kept)
+    bool rerun_ = false;      // a setting changed: the stages again on the same frame
+    bool redraw_ = true;      // the overlay changed: present the kept picture again
+    UINT64 overlay_drawn_ = ~0ull;
+    bool screenshot_pending_ = false;
+    double prepared_due_ = 0;
+    struct Schedule {
+        bool active = false;
+        double start = 0, interval = 0;
+        int m = 1, next = 0;  // next sub-frame to prepare (0 .. m-1; m-1 the real frame)
+    } schedule_;
+    IntervalMeter meter_;
+    FrameGenGovernor governor_;
+    FrameGenGovernor::Why why_ = FrameGenGovernor::Why::None;
+    int m_now_ = 1;
+
+    UINT64 frame_index_ = 0, keepalives_ = 0, generated_ = 0, runs_ = 0;
+    int gsync_ = -1;
+    double refresh_hz_ = 0;
+    double last_periodic_ = 0, last_refresh_ = -10, fps_since_ = 0, last_publish_ = 0;
+    UINT64 fps_new_ = 0, shown_before_ = 0;
+    double real_fps_ = 0, shown_fps_ = 0;
+    std::vector<double> present_times_;  // the last second's presents (s)
+    bool device_lost_ = false;
+    std::string present_error_;
+    NvLowLatency nv_;
+    bool nv_ok_ = false;
+};
+
+}  // namespace glasir::native

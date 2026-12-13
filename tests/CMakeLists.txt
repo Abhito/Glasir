@@ -28,10 +28,11 @@ glasir_component(test_vfg_auto)
 target_include_directories(test_vfg_auto PRIVATE "${PROJECT_SOURCE_DIR}/src/framegen")
 add_test(NAME vfg_auto COMMAND test_vfg_auto)
 
-# The native engine's rules that need no GPU (src/native/native_util.h) and
-# glasir.ini's engine.backend.
+# The native engine's rules that need no GPU (src/native: native_util.h,
+# seams.h, pacing.h, scaler_d3d12.h; src/capture/frame_slot.h) and
+# glasir.ini's engine.backend and video.enhance_before_upscale.
 add_executable(test_native test_native.cpp)
 glasir_component(test_native)
-target_include_directories(test_native PRIVATE "${PROJECT_SOURCE_DIR}/src/native")
+target_include_directories(test_native PRIVATE "${PROJECT_SOURCE_DIR}/src/native" "${PROJECT_SOURCE_DIR}/src/capture")
 target_link_libraries(test_native PRIVATE glasir_app_core)
 add_test(NAME native COMMAND test_native)

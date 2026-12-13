@@ -1,13 +1,21 @@
 // SPDX-License-Identifier: MIT
 // The native engine's rules that need no GPU (src/native/native_util.h):
 // where the picture goes in the window, what each key does, the audio
-// messages' "+N"/"-N"/"N"; and glasir.ini's engine.backend.
+// messages' "+N"/"-N"/"N"; the stages' order (seams.h), what the FrameSlot
+// says about a frame it hands over, frame generation's clock (pacing.h),
+// the scaler's steps (scaler_d3d12.h); and glasir.ini's engine.backend and
+// video.enhance_before_upscale.
 #include <windows.h>
 
+#include <cmath>
 #include <cstdio>
 #include <string>
 
+#include "frame_slot.h"
 #include "native_util.h"
+#include "pacing.h"
+#include "scaler_d3d12.h"
+#include "seams.h"
 #include "settings.h"
 
 using namespace glasir;
@@ -26,9 +34,124 @@ bool rect_is(const RECT &r, LONG l, LONG t, LONG rr, LONG b) {
     return r.left == l && r.top == t && r.right == rr && r.bottom == b;
 }
 
+bool close_to(double a, double b, double eps = 1e-9) { return std::fabs(a - b) <= eps; }
+
+void stage_tests() {
+    const auto up_first = stage_order(false), enhance_first = stage_order(true);
+    expect(up_first[0] == StageKind::Upscale && up_first[1] == StageKind::Enhance,
+           "default order: upscale, then enhance");
+    expect(enhance_first[0] == StageKind::Enhance && enhance_first[1] == StageKind::Upscale,
+           "enhance_before_upscale: enhance, then upscale");
+    expect(std::string(stage_order_name(false)) == "upscale,enhance,framegen", "order name, default");
+    expect(std::string(stage_order_name(true)) == "enhance,upscale,framegen", "order name, enhance first");
+}
+
+void frame_slot_tests() {
+    FrameSlot slot(4);
+    const BYTE a[4] = {1, 2, 3, 4}, b[4] = {5, 6, 7, 8};
+    FrameSlot::TakeInfo info;
+    slot.publish(a, 4, true);
+    const std::vector<BYTE> *f = slot.take(0, &info);
+    expect(f && (*f)[0] == 1 && info.is_new_frame && info.stamp > 0, "FrameSlot: a new frame says so, stamped");
+    const LONG64 first_stamp = info.stamp;
+    slot.publish(a, 4, false);
+    f = slot.take(0, &info);
+    expect(f && !info.is_new_frame && info.stamp >= first_stamp, "FrameSlot: a keepalive says it is one");
+    slot.publish(b, 4, true);
+    slot.publish(a, 4, false);  // must not push the new frame out
+    f = slot.take(0, &info);
+    expect(f && (*f)[0] == 5 && info.is_new_frame, "FrameSlot: a keepalive never displaces a new frame");
+    expect(slot.take(0, &info) == nullptr, "FrameSlot: nothing more to take");
+    slot.publish(a, 4, true);
+    expect(slot.take(0) != nullptr, "FrameSlot: take() without TakeInfo (classic) still works");
+}
+
+void pacing_tests() {
+    IntervalMeter meter;
+    expect(!meter.push(0.0), "meter: the first frame has no pair");
+    bool follows = true;
+    for (int i = 1; i <= 10; ++i) follows = meter.push(i / 30.0) && follows;
+    expect(follows && close_to(meter.interval(), 1.0 / 30.0, 1e-6), "meter: 30 fps measures 1/30 s, frames follow");
+    expect(!meter.push(10 / 30.0 + 0.5), "meter: a frame after a 0.5 s pause has no pair");
+    meter.reset();
+    for (int i = 0; i <= 10; ++i) meter.push(i / 60.0);
+    expect(!meter.push(10 / 60.0 + 3.0 / 60.0), "meter: a frame three intervals late (a hitch) is shown as it comes");
+    expect(close_to(meter.interval(), 1.0 / 60.0, 1e-6), "meter: the median ignores one hitch");
+
+    expect(display_fit(2, 1.0 / 30, 120) == 2, "display: 2x of 30 fps fits 120 Hz");
+    expect(display_fit(4, 1.0 / 30, 120) == 4, "display: 4x of 30 fps fits 120 Hz");
+    expect(display_fit(4, 1.0 / 60, 120) == 2, "display: 4x of 60 fps is 2x on 120 Hz");
+    expect(display_fit(2, 1.0 / 60, 60) == 1, "display: 60 fps on 60 Hz: none");
+    expect(display_fit(2, 1.0 / 60.5, 60) == 1, "display: 60.5 fps x2 does not fit 60 Hz");
+    expect(display_fit(2, 1.0 / 30.2, 60) == 2, "display: 30.2 fps x2 fits 60 Hz (2 % slack)");
+    expect(display_fit(3, 1.0 / 30, 0) == 3, "display: refresh not known: as asked");
+
+    expect(gpu_fits(2, 1.0 / 30, 0.005), "gpu: 5 ms fits a 16.7 ms step");
+    expect(!gpu_fits(2, 1.0 / 60, 0.008), "gpu: 8 ms does not fit 80 % of an 8.3 ms step");
+    expect(gpu_fits(2, 1.0 / 60, 0), "gpu: not measured yet: fits");
+
+    const double I = 1.0 / 30;
+    expect(close_to(sub_frame_time(10, I, 2, 0), 10) && close_to(sub_frame_time(10, I, 2, 1), 10 + I / 2),
+           "2x: in between at start, the real frame half an interval later");
+    expect(close_to(sub_frame_time(10, I, 4, 3), 10 + 3 * I / 4), "4x: the real frame 3/4 of an interval later");
+    expect(sub_frame_phase(0, 2) == 0.5f, "2x: the frame in between at t = 1/2");
+    expect(sub_frame_phase(0, 3) == 1.0f / 3 && sub_frame_phase(1, 3) == 2.0f / 3, "3x: t = 1/3, 2/3");
+    expect(sub_frame_phase(2, 4) == 0.75f, "4x: the third in between at t = 3/4");
+
+    using Why = FrameGenGovernor::Why;
+    FrameGenGovernor gov;
+    Why why;
+    expect(gov.choose(2, 0, 120, 0, why) == 1 && why == Why::Rate, "governor: no rate yet: none, says why");
+    expect(gov.choose(2, I, 120, 0, why) == 2 && why == Why::None, "governor: 2x of 30 fps on 120 Hz");
+    expect(gov.choose(4, 1.0 / 60, 120, 0, why) == 2 && why == Why::Display, "governor: 4x of 60 on 120 Hz: 2x, the display");
+    for (int i = 0; i < 9; ++i) gov.add_gen_time(0.010);
+    expect(close_to(gov.gen_time(), 0.010), "governor: the median GPU time");
+    expect(gov.choose(4, I, 120, 1, why) == 2 && why == Why::Gpu, "governor: 10 ms a frame: 4x falls to 2x, the GPU");
+    for (int i = 0; i < 9; ++i) gov.add_gen_time(0.030);
+    expect(gov.choose(2, I, 120, 2, why) == 1 && why == Why::Gpu, "governor: 30 ms a frame: paused");
+    expect(gov.choose(2, I, 120, 4, why) == 1 && why == Why::Gpu, "governor: still paused 2 s later");
+    expect(gov.choose(2, I, 120, 7.5, why) == 2, "governor: tries again after 5 s (measures anew)");
+}
+
+void scale_tests() {
+    ScalerConfig lanczos, fsr;
+    fsr.mode = ScaleMode::Fsr;
+    ScalePlan p = plan_scale(lanczos, 1920, 1080, 1920, 1080);
+    expect(p.nothing(), "scale: the rectangle's size, no Sharpen: untouched");
+    p = plan_scale(lanczos, 1920, 1080, 2560, 1440);
+    expect(p.lanczos && !p.easu_w, "scale: Lanczos up");
+    p = plan_scale(fsr, 1920, 1080, 2560, 1440);
+    expect(p.easu_w == 2560 && p.easu_h == 1440 && !p.lanczos, "scale: FSR 1 up is EASU to the rectangle");
+    p = plan_scale(fsr, 3840, 2160, 2560, 1440);
+    expect(!p.easu_w && p.lanczos, "scale: FSR 1 down is Lanczos");
+    fsr.target_lines = 2160;
+    p = plan_scale(fsr, 1920, 1080, 2560, 1440);
+    expect(p.supersample && p.easu_w == 3840 && p.easu_h == 2160 && p.lanczos, "scale: Supersample 4K: EASU, Lanczos down");
+    fsr.target_lines = 4320;
+    p = plan_scale(fsr, 640, 360, 1280, 720);
+    expect(p.easu_h == 1440, "scale: Supersample is at most 4x the capture");
+    fsr.target_lines = 1440;
+    p = plan_scale(fsr, 2560, 1440, 3440, 1440);
+    expect(!p.supersample && p.lanczos, "scale: Supersample no larger than the capture: not used");
+    lanczos.target_lines = 2160;
+    p = plan_scale(lanczos, 1920, 1080, 2560, 1440);
+    expect(!p.supersample && !p.easu_w, "scale: Supersample is FSR 1's only");
+    lanczos.sharpen = 2;
+    p = plan_scale(lanczos, 1920, 1080, 1920, 1080);
+    expect(p.rcas && !p.lanczos, "scale: Sharpen alone at the same size");
+    expect(sharpen_strength(0) == 0 && close_to(sharpen_strength(1), 0.25, 1e-6) && close_to(sharpen_strength(2), 0.5, 1e-6) &&
+               close_to(sharpen_strength(3), std::exp2(-0.5), 1e-6),
+           "scale: Sharpen's strengths (2, 1, 0.5 stops)");
+}
+
 }  // namespace
 
 int main() {
+    stage_tests();
+    frame_slot_tests();
+    pacing_tests();
+    scale_tests();
+
     // 16:9 on an ultrawide: bars left and right (the owner's 3440x1440).
     expect(rect_is(fit_picture(3440, 1440, 2560, 1440), 440, 0, 3000, 1440), "2560x1440 on 3440x1440: x 440-3000");
     expect(rect_is(fit_picture(2560, 1440, 1920, 1080), 0, 0, 2560, 1440), "1920x1080 on 2560x1440 fills it");
@@ -67,6 +190,15 @@ int main() {
            "engine.backend=classic");
     expect(!apply_override(s, L"engine.backend=vulkan", error), "engine.backend=vulkan is refused");
     expect(std::wstring(engine_name(Settings::Engine::Native)) == L"native", "engine_name(native)");
+    expect(!s.enhance_before_upscale, "video.enhance_before_upscale defaults to 0");
+    expect(apply_override(s, L"video.enhance_before_upscale=1", error) && s.enhance_before_upscale,
+           "video.enhance_before_upscale=1");
+    expect(!apply_override(s, L"video.enhance_before_upscale=maybe", error), "video.enhance_before_upscale=maybe is refused");
+    Settings peeked;
+    expect(peek_settings(L"C:\\nonexistent-glasir-dir\\glasir.ini", {L"engine.backend=native", L"bad"}, peeked) &&
+               peeked.engine == Settings::Engine::Native && GetFileAttributesW(L"C:\\nonexistent-glasir-dir") ==
+                                                                INVALID_FILE_ATTRIBUTES,
+           "peek_settings: a missing file is not written, overrides apply");
 
     std::printf("%s\n", g_failures ? "FAILED" : "all ok");
     return g_failures ? 1 : 0;

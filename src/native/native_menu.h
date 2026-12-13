@@ -6,8 +6,9 @@
 // one shows the native engine's state and returns what was changed, which
 // the engine applies and keeps in glasir.ini.
 //
-// What the native engine does not have yet (DLSS 5, frame generation, the
-// scaling modes) is in the menu, switched off, with a note saying so.
+// What the native engine does not have yet (DLSS 5, NVIDIA's scaling and
+// frame generation) is in the menu, switched off or falling back, with a
+// note saying so.
 #pragma once
 #include <windows.h>
 
@@ -26,12 +27,24 @@ struct MenuModel {
     bool windows_hdr_off = false;  // HDR is shown, and Windows HDR is off on this display
     bool output_hdr = false;       // the swap chain is HDR10
     double fps = 0;                // new frames a second from the source
+    double shown_fps = 0;          // frames presented a second
     int gsync = -1;                // as the NVIDIA driver has it: 1 on, 0 off, -1 not known
     bool fullscreen = false, borderless = true;
     bool audio = false;            // the card's sound plays (or is starting)
     int volume = 100, boost = 100, delay = 0;
     bool mute = false;
     bool hud = false;
+    // The picture's stages.
+    int scaling = 0;               // glasir.ini video.scaling (native::Scaling): 0 mpv (Lanczos), 1 fsr, 2+ others
+    int sharpen = 0;               // 0 off .. 3 high
+    int scale_to = 0;              // Supersample's height, 0 off
+    bool enhance_first = false;
+    std::string scaling_way;       // what the scaling did to the last picture ("" nothing)
+    bool framegen = false;         // switched on
+    bool framegen_available = true;
+    std::string framegen_state;    // on, paused, unavailable, off
+    std::string framegen_why;      // why paused or unavailable (words)
+    int multiplier = 2, framegen_now = 1;
 };
 
 // What the user changed in the menu this frame.
@@ -40,6 +53,11 @@ struct MenuChanges {
     std::optional<bool> mute, hud;
     std::optional<int> show_as;  // 0 full screen, 1 borderless, 2 window
     std::optional<int> picture;  // 0 auto, 1 sdr, 2 hdr
+    std::optional<int> scaling;  // 0 mpv (Lanczos), 1 fsr
+    std::optional<int> sharpen;
+    std::optional<int> scale_to;  // 0 off, else a height
+    std::optional<bool> enhance_first, framegen;
+    std::optional<int> multiplier;
     bool close = false, quit = false;
 };
 

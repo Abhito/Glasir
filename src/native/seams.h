@@ -2,35 +2,86 @@
 // Where later work plugs into the native engine's frame, without changing
 // the presenter around it:
 //
-//   capture frame -> picture (RGB, the source's size)
-//                 -> IEnhancer       (DLSS 5 through NGX: phase 3)
-//                 -> IUpscaler       (FSR 1, RCAS, NVIDIA SR...: phase 2)
-//                 -> IFrameGenerator (fg_interp, NVIDIA VFG: phase 2)
-//                 -> back buffer, overlay, present
+//   capture frame -> picture (RGB, the source's size, its own encoding)
+//                 -> IUpscaler       (Lanczos, FSR 1, RCAS, Supersample)  } either order:
+//                 -> IEnhancer       (DLSS 5 through NGX: phase 3)        } [video] enhance_before_upscale
+//                 -> IFrameGenerator (fg_interp on the Direct3D 11 island)
+//                 -> back buffer (the output's encoding), overlay, present
 //
-// In phase 1 every stage is a PassThrough: the presenter converts the
-// capture straight into the back buffer's picture rectangle, and asks each
-// stage only whether it wants a frame of its own (it never does). A stage
-// that does gets the device, the present queue's command list and the
-// enhance queue (a compute queue of the same device, for work that may
-// overlap the present: spikes/README.md, B), records its work there and
-// says which texture holds the result. Textures change hands in
-// D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE.
+// The picture is made once for each new frame from the source (or again
+// when a setting changes it); the result is kept, so redrawing the menu, a
+// toast or the HUD never runs a stage again (renderer.h).
+//
+// The contract between stages:
+// - A picture is a FrameDesc. It changes hands in kReadState (pixel and
+//   non-pixel shader resource: a pixel shader or a compute pass, on the
+//   direct or the compute queue, may read it). Every resource-state change
+//   is recorded on the direct queue's list (Gpu::list()).
+// - A stage records on the direct queue's open list, or submits it
+//   (Gpu::submit()) and works elsewhere: on the compute queue, or on another
+//   device (the Direct3D 11 island), with fences between. Gpu::wait() makes
+//   the direct queue wait on the GPU for such work before what follows.
+// - Pictures that may cross to another device are created with
+//   D3D12_HEAP_FLAG_SHARED; FrameDesc::shared is then their NT handle.
+// - A stage binds its own descriptor heaps and pipeline state; the
+//   presenter binds its own again after the stages.
 #pragma once
+#include <windows.h>
 #include <d3d12.h>
+#include <dxgi.h>
+
+#include <array>
+#include <string>
 
 namespace glasir::native {
 
+// How a picture's values are encoded: SDR (BT.709 primaries, gamma) or HDR10
+// (BT.2020 primaries, PQ).
+enum class Encoding { Sdr, Pq };
+
+// The state pictures change hands in.
+constexpr D3D12_RESOURCE_STATES kReadState =
+    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+
+struct FrameDesc {
+    ID3D12Resource *resource = nullptr;
+    UINT width = 0, height = 0;
+    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+    Encoding encoding = Encoding::Sdr;
+    HANDLE shared = nullptr;  // NT handle (HEAP_FLAG_SHARED), owned by whoever made the resource
+    explicit operator bool() const { return resource != nullptr; }
+};
+
+// The submission boundary: the presenter's direct queue, its compute queue
+// and its (shared) fence.
+class Gpu {
+public:
+    virtual ~Gpu() = default;
+    virtual ID3D12Device *device() = 0;
+    // The direct queue's open list (one is opened if none is).
+    virtual ID3D12GraphicsCommandList *list() = 0;
+    // Closes and runs the open list (if any) on the direct queue, then
+    // signals the fence; returns the value it will reach.
+    virtual UINT64 submit() = 0;
+    // Submits what is open, then has the direct queue wait (on the GPU) for
+    // fence to reach value.
+    virtual void wait(ID3D12Fence *fence, UINT64 value) = 0;
+    virtual ID3D12CommandQueue *direct_queue() = 0;
+    virtual ID3D12CommandQueue *compute_queue() = 0;
+    virtual ID3D12Fence *fence() = 0;  // D3D12_FENCE_FLAG_SHARED
+    // The value the fence reaches once everything recorded so far is done
+    // (a resource freed before then waits for it).
+    virtual UINT64 next_fence_value() = 0;
+};
+
 // What a stage sees of the frame it works on.
 struct StageFrame {
-    ID3D12Device *device = nullptr;
-    ID3D12GraphicsCommandList *list = nullptr;  // the present queue's, open
-    ID3D12CommandQueue *enhance_queue = nullptr;
-    ID3D12Resource *input = nullptr;            // the picture so far (may be null in phase 1)
-    UINT width = 0, height = 0;                 // its size
-    UINT out_width = 0, out_height = 0;         // the picture's rectangle on the screen
-    bool hdr = false;                           // HDR10 (BT.2020 PQ) or SDR (BT.709 gamma)
-    UINT64 frame = 0;                           // new frames from the source so far
+    Gpu *gpu = nullptr;
+    FrameDesc input;                 // the picture so far
+    UINT out_width = 0, out_height = 0;  // the picture's rectangle on the screen
+    UINT64 frame = 0;                // which new frame from the source this is (1, 2, ...)
+    bool is_new_frame = true;        // false: the same frame made again (a setting changed)
+    double capture_time = 0;         // seconds (QPC) when the capture thread published it
 };
 
 class IStage {
@@ -39,47 +90,56 @@ public:
     virtual const char *name() const = 0;
     // Whether this stage changes the picture now (false: the frame goes by).
     virtual bool active() const = 0;
-    // Records the stage's work for f; returns the texture with the result, or
-    // f.input when it did nothing.
-    virtual ID3D12Resource *record(const StageFrame &f) = 0;
-    // The device or the sizes change: let go of what was made for them.
+    // Makes what does not depend on sizes (pipelines, devices). False: the
+    // stage cannot run here; why says so, and the frame goes by it.
+    virtual bool init(ID3D12Device *device, std::string &why) {
+        (void)device;
+        (void)why;
+        return true;
+    }
+    // Records the stage's work for f; returns the picture with the result
+    // (in kReadState), or f.input when it did nothing.
+    virtual FrameDesc record(const StageFrame &f) = 0;
+    // The sizes or the encoding change, or the device goes: let go of what
+    // was made for them (init's work stays until the destructor).
     virtual void release() {}
 };
 
-// DLSS 5 and the like: the source's size in, the same size out.
+// DLSS 5 and the like: the size it is given in, the same size out.
 class IEnhancer : public IStage {};
 
-// Scaling to the picture's rectangle (or to a size of its own, then down).
+// Scaling to the picture's rectangle (or to a size of its own, then down),
+// sharpening at that size.
 class IUpscaler : public IStage {};
 
-// Frames in between: asked once per presented frame whether there is one.
+// Frames in between. record() keeps each new picture (and returns it); with
+// two kept, generate() makes the picture at phase t (0 the one before, 1
+// the newest) for frame `index` of the `multiplier - 1` between them.
 class IFrameGenerator : public IStage {
 public:
-    // How many frames are shown for each of the source's (1: none generated).
     virtual int multiplier() const = 0;
+    virtual bool ready() const = 0;  // two pictures kept
+    virtual bool generate(Gpu &gpu, float t, int index, int multiplier, FrameDesc &out) = 0;
+    // The pictures kept no longer follow each other (a cut, a pause, a setting).
+    virtual void forget() {}
 };
+
+// The order of the two picture stages. Frame generation is always last.
+enum class StageKind { Upscale, Enhance };
+inline std::array<StageKind, 2> stage_order(bool enhance_first) {
+    return enhance_first ? std::array<StageKind, 2>{StageKind::Enhance, StageKind::Upscale}
+                         : std::array<StageKind, 2>{StageKind::Upscale, StageKind::Enhance};
+}
+inline const char *stage_order_name(bool enhance_first) {
+    return enhance_first ? "enhance,upscale,framegen" : "upscale,enhance,framegen";
+}
 
 // Phase 1's stages: nothing happens to the picture.
 class PassThroughEnhancer final : public IEnhancer {
 public:
     const char *name() const override { return "none"; }
     bool active() const override { return false; }
-    ID3D12Resource *record(const StageFrame &f) override { return f.input; }
-};
-
-class PassThroughUpscaler final : public IUpscaler {
-public:
-    const char *name() const override { return "bilinear"; }  // the picture pass samples bilinearly
-    bool active() const override { return false; }
-    ID3D12Resource *record(const StageFrame &f) override { return f.input; }
-};
-
-class PassThroughFrameGenerator final : public IFrameGenerator {
-public:
-    const char *name() const override { return "off"; }
-    bool active() const override { return false; }
-    ID3D12Resource *record(const StageFrame &f) override { return f.input; }
-    int multiplier() const override { return 1; }
+    FrameDesc record(const StageFrame &f) override { return f.input; }
 };
 
 }  // namespace glasir::native

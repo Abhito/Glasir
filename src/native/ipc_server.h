@@ -50,7 +50,11 @@ private:
     HANDLE stop_ = nullptr;
     std::thread thread_;
     std::mutex m_;
-    std::vector<std::thread> clients_;
+    struct Client {
+        std::thread thread;
+        std::shared_ptr<std::atomic<bool>> done;  // set by the thread as it ends
+    };
+    std::vector<Client> clients_;  // finished ones are joined as the next connects
 };
 
 // A JSON string, quoted and escaped (UTF-8 in, UTF-8 out).

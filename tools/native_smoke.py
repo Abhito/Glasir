@@ -9,7 +9,8 @@ takes the keyboard (keys are sent over IPC), and the window is looked at with
 PrintWindow, never a copy of the screen.
 
     python tools/native_smoke.py                  # all of them
-    python tools/native_smoke.py play colours     # some: play, hdr, switch, overlay, colours
+    python tools/native_smoke.py play colours     # some: play, hdr, switch, overlay, colours,
+                                                  # seam, order, scaling, framegen
 
 play      NV12, YUY2, UYVY and P010 (SDR) play at the source's rate; clean exit
 hdr       P010 HDR10: shown as HDR, the swap chain HDR10 where Windows HDR is on
@@ -20,6 +21,21 @@ colours   SDR screenshots of a still pattern in each format against ffmpeg's
           own conversion of the same frame (BT.709 limited)
 overlay   the menu (Tab), the HUD (F7), a toast, and a screenshot (s): drawn
           (PrintWindow) and saved; the screenshot's files are removed after
+seam      the test stage (GLASIR_NATIVE_TEST_STAGE=1, an enhancer that copies
+          the picture and marks its corner green) runs on a still picture
+          once: with the menu open (redrawn about 60 times a second) the
+          stages do not run again; the mark is in the screenshot
+order     a 640x360 capture in a 1280x720 window: the enhancer gets the
+          window's size (upscale, enhance: the default) or the capture's
+          (enhance_before_upscale), switched while playing
+scaling   Lanczos, FSR 1, Sharpen (RCAS) and Supersample (scale_to), switched
+          while playing, on a still 640x360 pattern in a 1280x720 window, SDR
+          and P010 HDR10: valid pictures, Lanczos as PIL's, each as sharp as
+          it should be against bilinear
+framegen  fg_interp 2x on a 30 fps source with dedup: about 60 frames shown a
+          second, every other one made in between; F8 switches it off and on
+          while playing; 3x and 4x (provided as is, not recommended: as many
+          as hold, at least 2x); the time between presents; clean exit
 """
 import argparse
 import ctypes
@@ -389,8 +405,224 @@ def check_overlay(_):
     return all(good for _, good, _ in results)
 
 
+def take_screenshot(r):
+    """Asks for a screenshot (s) and returns its PNG as an RGB array (None if none); removes its files."""
+    before = r.ipc.user('screenshots') or 0
+    r.ipc('keypress', 's')
+    deadline = time.time() + 10
+    while (r.ipc.user('screenshots') or 0) == before and time.time() < deadline:
+        time.sleep(0.1)
+    if (r.ipc.user('screenshots') or 0) == before:
+        return None
+    files = r.ipc.user('screenshot') or []
+    arr = None
+    for f in files:
+        if f.lower().endswith('.png') and os.path.exists(f):
+            arr = np.asarray(Image.open(f).convert('RGB'), np.float64)
+    for f in files:
+        if os.path.exists(f):
+            os.remove(f)
+    return arr
+
+
+def wait_for(r, key, want, timeout=5):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if r.ipc.user(key) == want:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def sharpness(img):
+    """Mean |Laplacian| of the luma: larger is sharper (detail and edges)."""
+    y = img @ np.array([0.2126, 0.7152, 0.0722])
+    lap = 4 * y[1:-1, 1:-1] - y[:-2, 1:-1] - y[2:, 1:-1] - y[1:-1, :-2] - y[1:-1, 2:]
+    return float(np.abs(lap).mean())
+
+
+STILL = 'testsrc2=size={size}:rate=30,loop=loop=-1:size=1:start=0'  # its first frame, for ever
+
+
+def check_seam(_):
+    r = Run('nv12', sets=['video.mode=sdr', 'frames.dedup=1'], source='smptehdbars=size=1280x720:rate=30',
+            env={'GLASIR_NATIVE_TEST_STAGE': '1'})
+    time.sleep(2.5)
+    runs0, test0, shown0 = r.ipc.user('stage-runs'), r.ipc.user('test-runs'), r.ipc.user('presented')
+    keep0 = r.ipc.user('keepalives')
+    r.ipc('keypress', 'TAB')
+    time.sleep(2.0)
+    runs1, test1, shown1 = r.ipc.user('stage-runs'), r.ipc.user('test-runs'), r.ipc.user('presented')
+    keep1, menu_frames = r.ipc.user('keepalives'), r.ipc.user('menu-frames')
+    r.ipc('keypress', 'TAB')
+    time.sleep(0.5)
+    shot = take_screenshot(r)
+    test_input = r.ipc.user('test-input')
+    code = r.finish()
+    mark = shot is not None and shot[4:80, 4:80].mean(axis=(0, 1)).tolist()
+    green = bool(mark) and mark[1] > 200 and mark[0] < 60 and mark[2] < 60
+    redraws = (shown1 or 0) - (shown0 or 0)
+    good = ((test0 or 0) >= 1 and runs1 == runs0 and test1 == test0 and redraws > 40 and (menu_frames or 0) > 40 and
+            (keep1 or 0) > (keep0 or 0) and green and test_input == '1280x720' and clean_exit(code))
+    print(f'  test stage ran {test0} time(s) on the still picture; menu open 2 s: {redraws} presents, {menu_frames} menu '
+          f'frames, {(keep1 or 0) - (keep0 or 0)} keepalives, stage runs {runs0} -> {runs1}; mark in the screenshot '
+          f'{"green" if green else mark}; enhancer input {test_input}; exit {code}: {"ok" if good else "FAIL"}')
+    return good
+
+
+def check_order(_):
+    r = Run('nv12', size='640x360', sets=['video.mode=sdr'], source='smptehdbars=size=640x360:rate=30',
+            env={'GLASIR_NATIVE_TEST_STAGE': '1'})
+    time.sleep(1.5)
+    r.ipc('set_property', 'geometry', '1280x720')
+    time.sleep(1.5)
+    order0, input0 = r.ipc.user('order'), r.ipc.user('test-input')
+    shot0 = take_screenshot(r)
+    r.ipc('script-message', 'glasir-order', 'enhance-first')
+    time.sleep(1.0)
+    order1, input1 = r.ipc.user('order'), r.ipc.user('test-input')
+    shot1 = take_screenshot(r)
+    r.ipc('script-message', 'glasir-order', 'upscale-first')
+    time.sleep(1.0)
+    order2, input2 = r.ipc.user('order'), r.ipc.user('test-input')
+    code = r.finish()
+
+    def mark(shot):  # the green corner's side in the screenshot (pixels)
+        if shot is None:
+            return 0
+        g = (shot[:, :, 1] > 200) & (shot[:, :, 0] < 60) & (shot[:, :, 2] < 60)
+        return int(g[:, :200].any(axis=0).sum()) if g.any() else 0
+
+    m0, m1 = mark(shot0), mark(shot1)
+    good = (order0 == 'upscale,enhance,framegen' and input0 == '1280x720' and
+            order1 == 'enhance,upscale,framegen' and input1 == '640x360' and
+            order2 == 'upscale,enhance,framegen' and input2 == '1280x720' and
+            abs(m0 - 90) <= 3 and abs(m1 - 90) <= 4 and clean_exit(code))
+    print(f'  {order0}: enhancer input {input0}, mark {m0} px; {order1}: input {input1}, mark {m1} px '
+          f'(45 scaled up); back: {order2}, {input2}; exit {code}: {"ok" if good else "FAIL"}')
+    return good
+
+
+def check_scaling(_):
+    ok = True
+    size = '640x360'
+    with tempfile.TemporaryDirectory() as tmp:
+        ref_png = os.path.join(tmp, 'still.png')
+        subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i',
+                        STILL.format(size=size), '-frames:v', '1', '-vf',
+                        'scale=out_color_matrix=bt709:out_range=tv,format=nv12,'
+                        'scale=in_color_matrix=bt709:in_range=tv:flags=bilinear+accurate_rnd+full_chroma_int,'
+                        'format=rgb24', ref_png], check=True)
+        src = Image.open(ref_png).convert('RGB')
+        bilinear = np.asarray(src.resize((1280, 720), Image.BILINEAR), np.float64)
+        pil_lanczos = np.asarray(src.resize((1280, 720), Image.LANCZOS), np.float64)
+        for kind in ('sdr', 'hdr'):
+            fmt = 'nv12' if kind == 'sdr' else 'p010'
+            sets = ['video.mode=' + kind, 'video.rtx_hdr=0', 'video.scaling=mpv', 'video.sharpen=off',
+                    'video.scale_to=screen']
+            r = Run(fmt, size=size, sets=sets, source=STILL.format(size=size),
+                    vf='scale=out_color_matrix=bt709:out_range=tv')
+            time.sleep(1.5)
+            r.ipc('set_property', 'geometry', '1280x720')
+            time.sleep(1.5)
+            steps = [('Lanczos', [('glasir-scaling', 'mpv')], 'Lanczos'),
+                     ('FSR 1', [('glasir-scaling', 'fsr')], 'FSR 1'),
+                     ('FSR 1 + Sharpen high', [('glasir-sharpen', '3')], 'FSR 1'),
+                     ('FSR 1 + Supersample 4K', [('glasir-sharpen', '0'), ('glasir-target', '2160')], 'FSR 1 to 2560x1440'),
+                     ('Lanczos + Sharpen medium', [('glasir-target', 'screen'), ('glasir-scaling', 'mpv'),
+                                                   ('glasir-sharpen', '2')], 'Lanczos')]
+            shots = {}
+            for name, messages, way in steps:
+                for m, v in messages:
+                    r.ipc('script-message', m, v)
+                time.sleep(0.8)
+                got_way = r.ipc.user('scaling-way') or ''
+                shot = take_screenshot(r)
+                valid = shot is not None and shot.shape == (720, 1280, 3) and shot.mean() > 20 and shot.std() > 20
+                shots[name] = shot
+                sharp = sharpness(shot) if valid else 0
+                line = f'  {kind} {name}: way "{got_way}", sharpness {sharp:.2f} (bilinear {sharpness(bilinear):.2f})'
+                good = valid and got_way.startswith(way)
+                if kind == 'sdr' and name == 'Lanczos' and valid:
+                    d = np.abs(shot - pil_lanczos)[8:-8, 8:-8]
+                    line += f', vs PIL Lanczos mean |diff| {d.mean():.2f}'
+                    good = good and d.mean() < 2.0
+                print(line + (': ok' if good else ': FAIL'))
+                ok = ok and good
+            code = r.finish()
+            s = {k: sharpness(v) if v is not None else 0 for k, v in shots.items()}
+            order_ok = (s['Lanczos'] > (sharpness(bilinear) if kind == 'sdr' else 0) and
+                        # FSR 1 against Lanczos: a little sharper on SDR, a little softer on
+                        # PQ values once tone-mapped (EASU is tuned for gamma)
+                        s['FSR 1'] > s['Lanczos'] * 0.9 and s['FSR 1 + Sharpen high'] > s['FSR 1'] * 1.05 and
+                        # Sharpen shows less once PQ is tone-mapped for the screenshot
+                        s['Lanczos + Sharpen medium'] > s['Lanczos'] * (1.03 if kind == 'sdr' else 1.01) and
+                        s['FSR 1 + Supersample 4K'] > 0)
+            good = order_ok and clean_exit(code)
+            print(f'  {kind}: sharper in order (bilinear < Lanczos ~ FSR 1 < FSR 1 + Sharpen; Lanczos < Lanczos + '
+                  f'Sharpen); exit {code}: {"ok" if good else "FAIL"}')
+            ok = ok and good
+    return ok
+
+
+def check_framegen(_):
+    r = Run('nv12', fps=60, game_fps=30, sets=['video.mode=sdr', 'frames.dedup=1', 'framegen.enabled=1',
+                                               'framegen.multiplier=2'])
+    time.sleep(3)
+
+    def measure(seconds):
+        a = (r.ipc.user('presented') or 0, r.ipc.user('generated') or 0, r.ipc.get('estimated-frame-number') or 0,
+             time.time())
+        time.sleep(seconds)
+        b = (r.ipc.user('presented') or 0, r.ipc.user('generated') or 0, r.ipc.get('estimated-frame-number') or 0,
+             time.time())
+        dt = b[3] - a[3]
+        return (b[0] - a[0]) / dt, (b[1] - a[1]) / dt, (b[2] - a[2]) / dt, r.ipc.user('present-intervals') or {}
+
+    hz, state, now = r.ipc.user('refresh-hz'), r.ipc.user('framegen'), r.ipc.user('framegen-now')
+    on = measure(5)
+    # Screenshots while it runs: any of them may be a frame made in between.
+    shots = [take_screenshot(r) for _ in range(6)]
+    shots_ok = all(x is not None and x.std() > 20 and x.mean() > 20 for x in shots)
+    # A new window size mid-run: the stages start again at it, frame generation goes on.
+    r.ipc('set_property', 'geometry', '960x540')
+    time.sleep(1.5)
+    r.ipc('set_property', 'geometry', '1280x720')
+    time.sleep(1.5)
+    resized = measure(2)
+    r.ipc('keypress', 'F8')
+    off_state = wait_for(r, 'framegen', 'off')
+    time.sleep(2.5)  # past the toast (its frames are presents too)
+    off = measure(3)
+    r.ipc('keypress', 'F8')
+    time.sleep(2.5)
+    again_state = r.ipc.user('framegen')
+    again = measure(3)
+    # 3x and 4x (opt-in, provided as is): as many as the display and the GPU hold.
+    more = []
+    for m in (3, 4):
+        r.ipc('script-message', 'glasir-multiplier', str(m))
+        time.sleep(2)
+        more.append((f'{m}x ({r.ipc.user("framegen-now")}x shown)', measure(3)))
+    r.ipc('script-message', 'glasir-multiplier', '2')
+    tearing = r.ipc.user('tearing-now')
+    code = r.finish()
+    print(f'  6 screenshots while generating: {"valid" if shots_ok else "NOT all valid"}')
+    for name, m in [('on', on), ('after two resizes', resized), ('F8 off', off), ('F8 on again', again)] + more:
+        iv = m[3]
+        print(f'  {name}: {m[0]:.1f} shown a second ({m[2]:.1f} new, {m[1]:.1f} made in between); between presents '
+              f'{iv.get("mean", 0):.2f} ms mean, {iv.get("sd", 0):.2f} sd, {iv.get("max", 0):.2f} max')
+    good = (state == 'on' and now == 2 and abs(on[0] - 60) < 6 and abs(on[1] - 30) < 4 and abs(on[2] - 30) < 3 and
+            off_state and abs(off[0] - 30) < 4 and off[1] < 0.5 and again_state == 'on' and abs(again[0] - 60) < 6 and
+            all(m[1][0] > 54 for m in more) and shots_ok and abs(resized[0] - 60) < 8 and clean_exit(code))
+    print(f'  display {hz} Hz, tearing {tearing}; state {state} ({now}x), off after F8: {off_state}, on again: '
+          f'{again_state}; exit {code}: {"ok" if good else "FAIL"}')
+    return good
+
+
 CHECKS = {'play': check_play, 'hdr': check_hdr, 'switch': check_switch, 'colours': check_colours,
-          'overlay': check_overlay}
+          'overlay': check_overlay, 'seam': check_seam, 'order': check_order, 'scaling': check_scaling,
+          'framegen': check_framegen}
 
 
 def main():

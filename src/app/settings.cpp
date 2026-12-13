@@ -52,9 +52,9 @@ bool parse_double(const std::wstring &v, double lo, double hi, double &out) {
     return true;
 }
 
-// false: bad value (error set). Unknown keys are logged and accepted.
+// false: bad value (error set). Unknown keys are logged (unless quiet) and accepted.
 bool apply(Settings &s, const std::wstring &section, const std::wstring &key, const std::wstring &value,
-           std::wstring &error) {
+           std::wstring &error, bool quiet = false) {
     const std::wstring name = section + L"." + key;
     auto bad = [&](const wchar_t *expected) {
         error = L"glasir.ini: " + name + L" = " + value + L" (expected " + expected + L")";
@@ -226,7 +226,10 @@ bool apply(Settings &s, const std::wstring &section, const std::wstring &key, co
         s.mpv_log = b;
     } else if (name == L"engine.backend") {
         if (!parse_engine(value, s.engine)) return bad(L"classic or native");
-    } else {
+    } else if (name == L"video.enhance_before_upscale") {
+        if (!parse_bool(value, b)) return bad(L"1 or 0");
+        s.enhance_before_upscale = b;
+    } else if (!quiet) {
         log(L"glasir.ini: unknown setting {}, skipped", name);
     }
     return true;
@@ -453,8 +456,11 @@ mpv_log = 0
 )";
 }
 
-bool load_settings(const std::wstring &path, Settings &s, std::wstring &error) {
+namespace {
+// quiet: a missing file is not written, unknown keys are not logged.
+bool read_settings(const std::wstring &path, Settings &s, std::wstring &error, bool quiet) {
     std::ifstream in(path, std::ios::binary);
+    if (!in && quiet) return true;
     if (!in) {
         std::ofstream out(path, std::ios::binary);
         if (out) {
@@ -493,7 +499,24 @@ bool load_settings(const std::wstring &path, Settings &s, std::wstring &error) {
                 value.resize(i);
                 break;
             }
-        if (!apply(s, section, lower(trim(line.substr(0, eq))), trim(value), error)) return false;
+        if (!apply(s, section, lower(trim(line.substr(0, eq))), trim(value), error, quiet)) return false;
+    }
+    return true;
+}
+}  // namespace
+
+bool load_settings(const std::wstring &path, Settings &s, std::wstring &error) {
+    return read_settings(path, s, error, false);
+}
+
+bool peek_settings(const std::wstring &path, const std::vector<std::wstring> &overrides, Settings &s) {
+    std::wstring error;
+    if (!read_settings(path, s, error, true)) return false;
+    for (const auto &o : overrides) {
+        const size_t dot = o.find(L'.'), eq = o.find(L'=');
+        if (dot == std::wstring::npos || eq == std::wstring::npos || dot > eq) continue;
+        apply(s, lower(trim(o.substr(0, dot))), lower(trim(o.substr(dot + 1, eq - dot - 1))), trim(o.substr(eq + 1)),
+              error, true);
     }
     return true;
 }

@@ -15,13 +15,15 @@ namespace glasir::native {
 namespace {
 
 struct State {
-    bool more_display = true, more_sound = false;  // a card's group is open
+    bool more_scaling = false, more_display = true, more_sound = false;  // a card's group is open
+    int supersample_lines = 0;  // the size Supersample last had, for switching it on again
 };
 State g_state;
 
 float column() { return ImGui::GetFontSize() * 4.4f; }
 
 constexpr const char *kNotYet = "Not in the native engine yet: engine.backend = classic has it.";
+const char *const kSharpenNames[] = {"", "Low", "Medium", "High"};
 
 }  // namespace
 
@@ -29,14 +31,16 @@ void apply_style(float scale) { ui::apply_style(scale, 0.92f); }
 
 std::string picture_line(const MenuModel &m) {
     if (m.video_w <= 0 || m.video_h <= 0) return {};
-    char text[160];
+    char text[200];
     std::snprintf(text, sizeof(text), "%dx%d", m.video_w, m.video_h);
     std::string out = text;
+    std::string by = m.scaling_way;
+    if (m.sharpen > 0) by += std::string(by.empty() ? "" : ", ") + "Sharpen " + kSharpenNames[std::min(m.sharpen, 3)];
     if (m.place_w > 0 && (std::abs(m.place_w - m.video_w) > 2 || std::abs(m.place_h - m.video_h) > 2)) {
-        std::snprintf(text, sizeof(text), " \xE2\x86\x92 %dx%d (%s)", m.place_w, m.place_h,
-                      m.place_w > m.video_w ? "bilinear" : "scaled down");
+        std::snprintf(text, sizeof(text), " \xE2\x86\x92 %dx%d", m.place_w, m.place_h);
         out += text;
     }
+    if (!by.empty()) out += " (" + by + ")";
     return out;
 }
 
@@ -45,8 +49,11 @@ std::string status_line(const MenuModel &m) {
     if (m.picture == 0) out += " (auto)";
     if (m.hdr && m.windows_hdr_off) out += "  \xC2\xB7  Windows HDR off";
     if (m.fps >= 1) {
-        char text[48];
-        std::snprintf(text, sizeof(text), "  \xC2\xB7  %.0f fps", m.fps);
+        char text[64];
+        if (m.framegen && m.framegen_now > 1 && m.shown_fps > m.fps * 1.2)
+            std::snprintf(text, sizeof(text), "  \xC2\xB7  %.0f \xE2\x86\x92 %.0f fps", m.fps, m.shown_fps);
+        else
+            std::snprintf(text, sizeof(text), "  \xC2\xB7  %.0f fps", m.fps);
         out += text;
     }
     if (m.gsync == 1) out += "  \xC2\xB7  G-SYNC";
@@ -81,9 +88,83 @@ void draw_menu(const MenuModel &m, MenuChanges &c, float scale, bool opened) {
         ImGui::BeginDisabled();
         bool off = false;
         ui::toggle("DLSS 5", &off);
-        ui::toggle("Frame generation", &off);
         ImGui::EndDisabled();
         ui::note(kNotYet);
+    }
+    {
+        if (!m.framegen_available) ImGui::BeginDisabled();
+        bool fg = m.framegen && m.framegen_available;
+        if (ui::toggle("Frame generation", &fg)) c.framegen = fg;
+        if (!m.framegen_available) {
+            ImGui::EndDisabled();
+            const std::string why = "Frame generation cannot run here: " + m.framegen_why + ".";
+            ui::note(why.c_str());
+        } else if (m.framegen) {
+            const int frames = ui::choice("Rate", {"2x", "3x", "4x"}, std::clamp(m.multiplier, 2, 4) - 2, column(),
+                                          "How many frames are shown for each of the game's: 2x makes 30 fps look "
+                                          "like 60, 3x like 90, 4x like 120. Where the display or the GPU cannot keep "
+                                          "up with that many, the highest that holds steady is shown.");
+            if (frames >= 0) c.multiplier = frames + 2;
+            if (m.framegen_state == "paused" && !m.framegen_why.empty()) {
+                const std::string why = "Paused: " + m.framegen_why + ".";
+                ui::note(why.c_str());
+            } else if (m.framegen_now > 1 && m.framegen_now < m.multiplier && !m.framegen_why.empty()) {
+                char text[160];
+                std::snprintf(text, sizeof(text), "Showing %dx: %s.", m.framegen_now, m.framegen_why.c_str());
+                ui::note(text);
+            }
+        }
+    }
+    if (ui::disclosure("Sharpness and scaling", &g_state.more_scaling)) {
+        const int sharpen = ui::choice("Sharpen", {"Off", "Low", "Medium", "High"}, std::clamp(m.sharpen, 0, 3), column(),
+                                       "Sharpens the picture as it is shown, whatever its size, for next to no GPU "
+                                       "time. High also brings up a game's grain. FSR 1 has sharpening of its own: "
+                                       "this adds to it.");
+        if (sharpen >= 0) c.sharpen = sharpen;
+        const bool fsr = m.scaling != 0;
+        const int scaling = ui::choice("Scaling", {"Lanczos", "FSR 1"}, fsr ? 1 : 0, column(),
+                                       "How the capture is scaled to its place on the screen. Lanczos: as mpv "
+                                       "scales. FSR 1: AMD's edge-adaptive upscaling, sharper (scaling down, "
+                                       "Lanczos either way).");
+        if (scaling >= 0) c.scaling = scaling;
+        if (m.scaling >= 2)
+            ui::note("Not in the native engine yet: VSR, NVIDIA SR, ArtCNN and Anime4K are in engine.backend = "
+                     "classic. FSR 1 scales instead.");
+        else if (m.place_w > 0 && m.place_w <= m.video_w && m.place_h <= m.video_h && m.scale_to <= 0)
+            ui::note(m.place_w < m.video_w ? "Not used now: the capture is larger than the window, and is scaled "
+                                             "down to it (Lanczos)."
+                                           : "Not used now: the capture already fills the window.");
+        static constexpr int kLines[] = {1440, 2160, 4320};
+        if (m.scale_to > 0) g_state.supersample_lines = m.scale_to;
+        bool on = m.scale_to > 0;
+        if (ui::toggle("Supersample", &on,
+                       "Has the scaling make a size of its own first (Scale to), from which the picture goes to the "
+                       "screen: larger than the screen, it is scaled down to it, for smoother edges and more GPU "
+                       "time. Off: the picture is scaled to the screen and no further.")) {
+            int lines = g_state.supersample_lines;
+            for (int i = 0; lines <= 0 && i < 3; ++i)
+                if (kLines[i] > std::max(m.place_h, m.video_h) || i == 2) lines = kLines[i];
+            c.scale_to = on ? lines : 0;
+        }
+        if (m.scale_to > 0) {
+            int at = -1;
+            for (int i = 0; i < 3; ++i)
+                if (kLines[i] == m.scale_to) at = i;
+            const int to = ui::choice("Scale to", {"1440p", "4K", "8K"}, at, column(),
+                                      "The size the picture is scaled up to before it goes to the screen. A scaling "
+                                      "makes it at most four times larger.");
+            if (to >= 0) c.scale_to = kLines[to];
+            if (!fsr)
+                ui::note("Not used now: Lanczos goes straight to the screen. Pick FSR 1.");
+            else if (m.video_h > 0 && m.scale_to <= m.video_h)
+                ui::note("Not used now: the capture is as large as this size.");
+        }
+        bool first = m.enhance_first;
+        if (ui::toggle("DLSS 5 before scaling", &first,
+                       "Runs DLSS 5 on the capture at its own size, then scales it. Off: the picture is scaled "
+                       "first and DLSS 5 runs at the screen's size, as in the classic engine."))
+            c.enhance_first = first;
+        if (m.enhance_first) ui::note("Not used now: DLSS 5 is not in the native engine yet.");
     }
     if (m.hdr && m.windows_hdr_off)
         ui::warn("Windows HDR is off on this display. Press Win+Alt+B or turn on Use HDR in Windows Display settings.");
@@ -106,12 +187,6 @@ void draw_menu(const MenuModel &m, MenuChanges &c, float scale, bool opened) {
                        "Shows a small status strip (SDR/HDR, fps, G-SYNC) in the top-left corner. F7 toggles it while "
                        "playing."))
             c.hud = hud;
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted("Scaling");
-        ImGui::SameLine(column());
-        ImGui::TextDisabled("Bilinear");
-        ui::tooltip("The native engine scales the capture to the screen bilinearly for now. FSR 1, NVIDIA SR, "
-                    "ArtCNN, Anime4K and Sharpen are in engine.backend = classic.");
     }
     ui::end_card();
 
@@ -139,7 +214,8 @@ void draw_menu(const MenuModel &m, MenuChanges &c, float scale, bool opened) {
     ImGui::SameLine();
     if (ImGui::Button("Quit Glasir", ImVec2(half, 0))) c.quit = true;
     ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 0.85f);
-    ui::note("Tab or Esc closes \xC2\xB7 F7 HUD \xC2\xB7 S screenshot \xC2\xB7 F9 bug report");
+    ui::note("Tab or Esc closes \xC2\xB7 F7 HUD \xC2\xB7 F8 frame generation \xC2\xB7 S screenshot \xC2\xB7 "
+             "F9 bug report");
     ImGui::PopFont();
     ImGui::End();
 }

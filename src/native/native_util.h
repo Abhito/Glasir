@@ -11,6 +11,21 @@
 
 namespace glasir::native {
 
+// QPC ticks in seconds, and now.
+inline double qpc_seconds(LONG64 ticks) {
+    static const double freq = [] {
+        LARGE_INTEGER f;
+        QueryPerformanceFrequency(&f);
+        return double(f.QuadPart);
+    }();
+    return double(ticks) / freq;
+}
+inline double now_seconds() {
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return qpc_seconds(t.QuadPart);
+}
+
 // The picture's rectangle in a client area: as large as fits with its own
 // shape, centred; the rest is black bars.
 inline RECT fit_picture(UINT client_w, UINT client_h, UINT picture_w, UINT picture_h) {

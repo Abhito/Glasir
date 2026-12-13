@@ -913,10 +913,10 @@ void stop_reader(std::thread &reader, Source &src, FrameSlot &slot, bool &stuck)
 bool native_wanted(const Args &args) {
     Settings::Engine e = Settings::Engine::Classic;
     if (!args.engine.empty()) return parse_engine(args.engine, e) && e == Settings::Engine::Native;
+    // A look only: nothing written (setup may be what makes the folder),
+    // nothing logged twice (run() reads it again and logs what is unknown).
     Settings s;
-    std::wstring error;
-    load_settings(args.settings_path.empty() ? app_dir() + L"\\glasir.ini" : args.settings_path, s, error);
-    for (const auto &o : args.overrides) apply_override(s, o, error);
+    peek_settings(args.settings_path.empty() ? app_dir() + L"\\glasir.ini" : args.settings_path, args.overrides, s);
     return s.engine == Settings::Engine::Native;
 }
 
@@ -976,6 +976,24 @@ int play_native(const Settings &s, Source &src, const MpvPlan &plan, PictureMode
     c.screenshot_dir = plan.screenshot_dir;
     c.ipc_pipe = kIpcPipe;
     c.quit_event = quit_event;
+    c.scaling = native::Scaling(int(s.scaling));
+    c.scale_to = s.scale_to;
+    c.sharpen = s.sharpen;
+    c.enhance_first = s.enhance_before_upscale;
+    // As in the classic engine: frame generation needs dedup's word on which
+    // frames are new (without it every frame is, repeats included).
+    c.framegen = s.framegen && s.dedup;
+    if (s.framegen && !s.dedup) log(L"frame generation needs dedup = 1: it stays off");
+    c.multiplier = s.framegen_multiplier;
+    c.framegen_fast = s.framegen_fast;
+    {
+        wchar_t v[8]{};
+        c.test_stage = GetEnvironmentVariableW(L"GLASIR_NATIVE_TEST_STAGE", v, 8) && v[0] == L'1';
+    }
+    if (s.scaling != Settings::Scaling::Mpv && s.scaling != Settings::Scaling::Fsr)
+        log(L"scaling = {} is not in the native engine: FSR 1 scales the picture", scaling_name(s.scaling));
+    if (s.framegen && s.framegen_nvidia)
+        log(L"NVIDIA Video Frame Generation is not in the native engine: Glasir's own makes the frames");
     c.bug_report = [&dir, &settings_path] {
         BugReportInput in;
         in.app_dir = dir;
@@ -986,8 +1004,8 @@ int play_native(const Settings &s, Source &src, const MpvPlan &plan, PictureMode
             log(L"bug report: {}", error);
             return L"Could not save a bug report: " + error;
         }
-        return std::wstring(L"Bug report saved in \"Bug reports\" (no frames: the native engine has no frame "
-                            L"generation yet)");
+        return std::wstring(L"Bug report saved in \"Bug reports\" (no frames: the native engine does not keep "
+                            L"them yet)");
     };
 
     log(L"engine: native; showing {} {}x{} @ {:.3f} fps from \"{}\"", format_name(src.layout.format),
@@ -1083,7 +1101,7 @@ int run(const Args &args, bool again, bool &stuck, bool &restart) {
     const GpuInfo gpu = display_gpu();
     plan.vsr = vsr_kind(gpu);
     if (native) {
-        log(L"engine: native (Direct3D 12); DLSS 5, frame generation and the scaling modes are classic only for now");
+        log(L"engine: native (Direct3D 12); DLSS 5 and NVIDIA's scaling and frame generation are classic only for now");
     } else if (reshade_installed(engine)) {
         // DLSS 5: auto runs it on an RTX 30, 40 or 50 GPU; on tries any GPU.
         const bool installed = dlss5_installed(engine);

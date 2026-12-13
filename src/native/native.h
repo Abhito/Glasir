@@ -9,8 +9,9 @@
 //
 // - its window (full screen, borderless over the monitor, or a window) and a
 //   Direct3D 12 presenter on it (presenter.h): a flip-model swap chain, the
-//   frame uploaded from system memory and converted in HLSL into the
-//   picture's rectangle, black bars around it. SDR and HDR10 switch while
+//   frame uploaded from system memory and converted in HLSL into a picture
+//   at the capture's size, drawn into its rectangle with black bars around
+//   it. SDR and HDR10 switch while
 //   playing, with the signal (video.mode = auto) or the menu, without a new
 //   window or swap chain;
 // - the card's sound (src/audio/audio_engine.h) in Glasir's own process;
@@ -18,8 +19,13 @@
 // - a small IPC server on Glasir's pipe (ipc_server.h) that speaks enough of
 //   mpv's JSON protocol for the tools.
 //
-// Phase 1 of the native renderer: DLSS 5, frame generation and scaling other
-// than bilinear are not there yet (seams.h is where they go); the menu says so.
+// What happens to the picture (seams.h, renderer.h): scaling (Lanczos, FSR 1,
+// RCAS, Supersample; scaler_d3d12.h) and frame generation (fg_interp on a
+// Direct3D 11 island; fg_interp_stage.h), on a render thread of its own.
+// Frame generation shows 2x by default; 3x and 4x are provided as is, not
+// recommended and never the default, as in the classic engine.
+// DLSS 5 (phase 3) and NVIDIA's scaling and frame generation (phase 4) are
+// not there yet; the menu says so.
 #pragma once
 #include <windows.h>
 
@@ -34,6 +40,9 @@ namespace glasir::native {
 
 enum class Picture { Auto = 0, Sdr = 1, Hdr = 2 };
 enum class WindowMode { Fullscreen, Borderless, Windowed };
+// glasir.ini video.scaling, as Settings has it. The native engine has
+// Lanczos (mpv) and FSR 1; the others fall back to FSR 1 for now.
+enum class Scaling { Mpv = 0, Fsr, Vsr, Cnn, Anime4k, Nvidia };
 
 struct Config {
     // The source, as Glasir.exe opened it. slot gets every frame to show;
@@ -56,6 +65,16 @@ struct Config {
     WindowMode window = WindowMode::Borderless;
     bool hud = false;
 
+    // The picture's stages (glasir.ini [video] and [framegen]).
+    Scaling scaling = Scaling::Mpv;
+    int scale_to = 0;              // Supersample's height, 0 = the screen
+    int sharpen = 0;               // 0 off .. 3 high
+    bool enhance_first = false;    // [video] enhance_before_upscale: DLSS 5 before the scaling
+    bool framegen = true;
+    int multiplier = 2;            // 2, 3 or 4 (3x and 4x: provided as is, not recommended)
+    bool framegen_fast = false;
+    bool test_stage = false;       // GLASIR_NATIVE_TEST_STAGE=1 (tools/native_smoke.py)
+
     // Sound: the card's audio input (WASAPI endpoint ID), empty for none.
     std::wstring audio_device;
     bool audio_missing = false;  // the card's input was looked for and not found: say so
@@ -67,8 +86,9 @@ struct Config {
     std::wstring ipc_pipe;  // \\.\pipe\glasir
     HANDLE quit_event = nullptr;  // set by another Glasir starting: close
 
-    // F9: saves a bug report (no frames: frame generation is not in this
-    // engine) and returns what to say. Runs on a thread of its own.
+    // F9: saves a bug report (no frames: the native engine does not keep
+    // frame generation's frames) and returns what to say. Runs on a thread
+    // of its own.
     std::function<std::wstring()> bug_report;
 };
 
@@ -79,6 +99,7 @@ struct Result {
     bool restart = false;        // the menu chose a picture an 8-bit capture cannot show: open the card again
     UINT64 presented = 0;        // frames presented
     UINT64 new_frames = 0;       // new frames from the source shown
+    UINT64 generated = 0;        // frames in between shown
 };
 
 // Plays until quit (q, Esc, the window closed, IPC "quit", another Glasir,

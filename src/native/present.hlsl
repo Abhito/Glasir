@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: MIT
-// The native engine's picture pass: a capture frame (Y'CbCr as the card
-// sends it) into the swap chain's colours, drawn into the picture's
-// rectangle of the back buffer (the viewport). One triangle over it.
+// The native engine's two picture passes, one triangle over the viewport:
+//
+// PSConvert  a capture frame (Y'CbCr as the card sends it) into the picture:
+//            R'G'B' in the source's own encoding (SDR: BT.709 gamma; HDR10:
+//            BT.2020 PQ), at the source's size. The stages work on that.
+// PSPresent  the picture the stages made into the back buffer's rectangle,
+//            in the swap chain's colours.
 //
 // format   0 NV12, 1 P010 (planar 4:2:0: t0 = Y, t1 = CbCr at half size),
 //          2 YUY2, 3 UYVY (packed 4:2:2: t0 = RGBA8 at half width, one
 //          texel = two pixels: Y0 U Y1 V, or U Y0 V Y1)
 // source   0 SDR: BT.709 matrix, limited range; 1 SDR, full range;
 //          2 HDR10: BT.2020 non-constant luminance matrix, limited range, PQ
+//          (PSPresent: 0 an SDR picture, 2 an HDR10 one)
 // output   0 SDR (the swap chain is G22 / BT.709), 1 HDR10 (G2084 / BT.2020)
 //
 // Chroma siting as mpv assumes for a raw capture (no siting given): 4:2:0
@@ -116,7 +121,7 @@ static const float3x3 kBt2020To709 = {
     -0.0181508, -0.1005789, 1.1187297,
 };
 
-float4 PSMain(V i) : SV_Target {
+float4 PSConvert(V i) : SV_Target {
     float y;
     float2 c;
     sample_ycc(i.uv, y, c);
@@ -141,15 +146,22 @@ float4 PSMain(V i) : SV_Target {
         rgb = float3(yy + 1.4746 * cc.y, yy - 0.16455 * cc.x - 0.57135 * cc.y, yy + 1.8814 * cc.x);
     else
         rgb = float3(yy + 1.5748 * cc.y, yy - 0.1873 * cc.x - 0.4681 * cc.y, yy + 1.8556 * cc.x);
-    rgb = saturate(rgb);
+    return float4(saturate(rgb), 1);
+}
 
-    if (source == 2) {
-        if (output == 1) return float4(rgb, 1);  // HDR10 straight through
+// The picture (in its encoding) as the output shows it.
+float3 to_output(float3 rgb, bool pq) {
+    float3 out_rgb = rgb;  // the same encoding: straight through
+    if (pq && output != 1) {
         // HDR10 on SDR: PQ to light, BT.2020 to BT.709, tone-mapped as the screenshot is.
-        return float4(tone_map(mul(kBt2020To709, pq_to_nits(rgb)) / paper_white), 1);
+        out_rgb = tone_map(mul(kBt2020To709, pq_to_nits(rgb)) / paper_white);
+    } else if (!pq && output != 0) {
+        // SDR on HDR10: BT.1886 (gamma 2.4), BT.709 to BT.2020, at paper white.
+        out_rgb = nits_to_pq(mul(kBt709To2020, pow(rgb, 2.4)) * paper_white);
     }
-    if (output == 0) return float4(rgb, 1);  // SDR straight through
-    // SDR on HDR10: BT.1886 (gamma 2.4), BT.709 to BT.2020, at paper white.
-    const float3 l = mul(kBt709To2020, pow(rgb, 2.4));
-    return float4(nits_to_pq(l * paper_white), 1);
+    return out_rgb;
+}
+
+float4 PSPresent(V i) : SV_Target {
+    return float4(to_output(saturate(plane0.Sample(linear_clamp, i.uv).rgb), source == 2), 1);
 }

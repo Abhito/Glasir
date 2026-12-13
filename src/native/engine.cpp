@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
-// The native engine's thread of its own (native.h): the window and its
-// messages, the presenter, the menu, the keys, the IPC commands, the sound.
-// A second thread moves frames from the FrameSlot into the presenter's upload
-// ring; the capture thread is Glasir.exe's.
+// The native engine's window thread (native.h): the window and its
+// messages, the menu (Dear ImGui's frames are built here), the keys, the IPC
+// commands, the sound. The render thread (renderer.h) does everything on the
+// GPU; a frame thread moves frames from the FrameSlot into the presenter's
+// upload ring; the capture thread is Glasir.exe's.
 #include "native.h"
 
 #include <share.h>
@@ -32,6 +33,7 @@
 #include "native_util.h"
 #include "nv_low_latency.h"
 #include "presenter.h"
+#include "renderer.h"
 #include "screenshot.h"
 #include "seams.h"
 
@@ -43,17 +45,8 @@ namespace {
 constexpr wchar_t kWindowClass[] = L"GlasirNative";
 constexpr double kToastFade = 0.25;  // seconds a toast takes to fade out
 constexpr float kPaperNits = 203.0f; // BT.2408's reference white: the menu, and SDR in HDR
-
-double now_seconds() {
-    static LARGE_INTEGER freq = [] {
-        LARGE_INTEGER f;
-        QueryPerformanceFrequency(&f);
-        return f;
-    }();
-    LARGE_INTEGER t;
-    QueryPerformanceCounter(&t);
-    return double(t.QuadPart) / double(freq.QuadPart);
-}
+constexpr float kHudPaperNits = 110.0f;  // the classic engine's: a steady corner HUD, dimmer on OLED in HDR
+constexpr double kOverlayTick = 1.0 / 60.0;  // the menu and toasts are built again this often
 
 std::string windows_font(const char *file) {
     char dir[MAX_PATH];
@@ -92,7 +85,14 @@ AudioLog g_audio_log;
 
 // What the IPC thread may read: copied from the engine's thread.
 struct Status {
-    UINT64 new_frames = 0, presented = 0, dropped = 0;
+    UINT64 new_frames = 0, presented = 0, dropped = 0, generated = 0, keepalives = 0, stage_runs = 0;
+    double shown_fps = 0, refresh_hz = 0;
+    std::string upscaler, scaling_way, sharpen = "off", order, framegen = "off", framegen_why;
+    int scale_to = 0, multiplier = 2, framegen_now = 1;
+    bool tearing_now = false;
+    double interval_mean = 0, interval_sd = 0, interval_max = 0;
+    UINT64 test_runs = 0;
+    std::string test_input;
     int width = 0, height = 0;
     std::string pixelformat;
     bool hdr = false, output_hdr = false, full_range = false;
@@ -146,7 +146,16 @@ private:
     void command(const std::vector<std::string> &w);
     void save(const char *section, const char *key, const std::string &value);
     void open_menu(bool open);
-    void render();
+    void build_overlay(bool force);
+    void apply(const MenuChanges &changes);
+    void set_framegen(bool on, bool say);
+    void set_multiplier(int m);
+    void set_scaling(int s);
+    void set_sharpen(int s);
+    void set_scale_to(int lines);
+    void set_enhance_first(bool on);
+    RenderSettings render_settings() const;
+    void push_settings() { renderer_->update(render_settings()); }
     MenuModel model() const;
     void publish();
     std::optional<std::string> property(const std::string &name);
@@ -157,13 +166,22 @@ private:
     HWND hwnd_ = nullptr;
     UINT windows_made_ = 0;
     Presenter presenter_;
-    PassThroughEnhancer enhancer_;
-    PassThroughUpscaler upscaler_;
-    PassThroughFrameGenerator framegen_;
+    std::unique_ptr<Renderer> renderer_;
+    RenderStatus rs_;  // the render thread's, as last read
+    std::mutex imgui_m_;  // Dear ImGui's state: built here, drawn on the render thread
     IpcServer ipc_;
     audio::Engine audio_;
-    NvLowLatency nv_;
-    bool nv_ok_ = false;
+
+    // The picture's stages, as the menu and the keys leave them.
+    Scaling scaling_ = Scaling::Mpv;
+    int sharpen_ = 0, scale_to_ = 0, multiplier_ = 2;
+    bool enhance_first_ = false, framegen_ = true;
+    UINT64 output_check_ = 0;
+    std::shared_ptr<OverlayFrame> overlay_;
+    UINT64 overlay_generation_ = 0;
+    double overlay_built_ = 0;
+    bool overlay_menu_ = false;  // the overlay built last had the menu or a toast
+    float styled_scale_ = 0;  // the theme was applied at this scale (a member: a restarted engine applies it again)
 
     // The frame thread.
     std::thread frames_;
@@ -174,8 +192,6 @@ private:
     bool fullscreen_ = false, borderless_ = true;
     bool restore_borderless_ = true;  // what leaving full screen goes back to
     RECT windowed_rect_{};  // where the window was, to go back to
-    bool resize_pending_ = false;
-    UINT pending_w_ = 0, pending_h_ = 0;
     Picture picture_ = Picture::Auto;
     bool shown_hdr_ = false;
     bool picture_by_menu_ = false;
@@ -199,15 +215,12 @@ private:
     std::atomic<bool> report_running_{false};
     std::mutex report_m_;
     std::optional<std::string> report_done_;
-    int gsync_ = -1;
-    double last_periodic_ = 0, last_hdr_check_ = 0, fps_since_ = 0, audio_notice_at_ = 0;
-    UINT64 fps_frames_ = 0, new_frames_ = 0;
-    double fps_ = 0;
+    double last_periodic_ = 0, last_hdr_check_ = 0, audio_notice_at_ = 0;
     std::string audio_status_ = "off";
     double last_mouse_move_ = 0;
     POINT last_mouse_{-1, -1};
     bool cursor_hidden_ = false;
-    RECT picture_rect_{};
+    std::string last_framegen_;  // the render thread's state, as last logged
 
     // IPC: commands for the engine's thread, and what it reads.
     std::mutex cmd_m_;
@@ -292,11 +305,9 @@ LRESULT Engine::on_message(UINT msg, WPARAM wp, LPARAM lp) {
         }
         break;
     case WM_SIZE:
-        if (wp != SIZE_MINIMIZED) {
-            resize_pending_ = true;
-            pending_w_ = LOWORD(lp);
-            pending_h_ = HIWORD(lp);
-        }
+        // The render thread resizes the swap chain: it goes on presenting
+        // while Windows holds this thread in its loop for a drag or a resize.
+        if (wp != SIZE_MINIMIZED && renderer_ && LOWORD(lp) && HIWORD(lp)) renderer_->resize(LOWORD(lp), HIWORD(lp));
         return 0;
     case WM_DISPLAYCHANGE:
     case WM_MOVE:
@@ -311,7 +322,10 @@ LRESULT Engine::on_message(UINT msg, WPARAM wp, LPARAM lp) {
     default:
         break;
     }
-    if (menu_open_ && ImGui::GetCurrentContext() && ImGui_ImplWin32_WndProcHandler(hwnd_, msg, wp, lp)) return TRUE;
+    if (menu_open_ && ImGui::GetCurrentContext()) {
+        std::lock_guard<std::mutex> lock(imgui_m_);
+        if (ImGui_ImplWin32_WndProcHandler(hwnd_, msg, wp, lp)) return TRUE;
+    }
     return DefWindowProcW(hwnd_, msg, wp, lp);
 }
 
@@ -430,16 +444,16 @@ void Engine::open_menu(bool open) {
     if (open == menu_open_) return;
     menu_open_ = open;
     menu_opened_ = open;
-    if (open) {
-        ImGui::GetIO().ClearInputKeys();
-        if (cursor_hidden_) {
-            cursor_hidden_ = false;
-            SetCursor(LoadCursorW(nullptr, IDC_ARROW));
-        }
-    } else {
-        ImGui::GetIO().ClearEventsQueue();
+    {
+        std::lock_guard<std::mutex> lock(imgui_m_);
+        if (!open) ImGui::GetIO().ClearEventsQueue();
         ImGui::GetIO().ClearInputKeys();
     }
+    if (open && cursor_hidden_) {
+        cursor_hidden_ = false;
+        SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+    }
+    build_overlay(true);
     log(L"Glasir menu: {}{}", open ? L"open" : L"closed",
         open ? L"" : std::format(L" (drawn on {} frames)", menu_frames_));
 }
@@ -477,7 +491,7 @@ void Engine::act(Action a) {
         toast(hud_ ? "HUD on" : "HUD off", 1.0);
         break;
     case Action::Dlss5: toast("DLSS 5 is not in the native engine yet", 2.5); break;
-    case Action::FrameGen: toast("Frame generation is not in the native engine yet", 2.5); break;
+    case Action::FrameGen: set_framegen(!framegen_, true); break;
     case Action::BugReport: bug_report(); break;
     case Action::None: break;
     }
@@ -517,9 +531,73 @@ void Engine::follow_picture() {
     }
     picture_by_menu_ = false;
     shown_hdr_ = want;
-    const bool out = presenter_.set_output(want, c_.hdr_peak_nits);
-    log(L"native: swap chain {} ({}){}", out ? L"HDR10" : L"SDR", presenter_.color_space_name(),
-        want && !out ? L": HDR is tone-mapped, Windows HDR is off on this display" : L"");
+    if (display_changed) ++output_check_;  // the render thread asks the display again
+    // The swap chain follows on the render thread, between two presents
+    // (it logs what it became).
+    push_settings();
+}
+
+// ---------------------------------------------------------------- stages
+
+RenderSettings Engine::render_settings() const {
+    RenderSettings s;
+    s.source_hdr = shown_hdr_;
+    s.full_range = c_.sdr_full_range && !shown_hdr_;
+    s.peak_nits = c_.hdr_peak_nits;
+    s.output_check = output_check_;
+    s.paper_white = kPaperNits;
+    s.scaler.mode = scaling_ == Scaling::Mpv ? ScaleMode::Lanczos : ScaleMode::Fsr;
+    s.scaler.target_lines = scale_to_;
+    s.scaler.sharpen = sharpen_;
+    s.enhance_first = enhance_first_;
+    s.framegen = framegen_;
+    s.multiplier = multiplier_;
+    s.framegen_fast = c_.framegen_fast;
+    s.overlay = overlay_;
+    s.overlay_generation = overlay_generation_;
+    return s;
+}
+
+void Engine::set_framegen(bool on, bool say) {
+    if (on && rs_.framegen == "unavailable") {
+        if (say) toast("Frame generation cannot run here: " + rs_.framegen_why, 4.0);
+        return;
+    }
+    framegen_ = on;
+    save("framegen", "enabled", on ? "1" : "0");
+    if (say) toast(on ? "Frame generation: on" : "Frame generation: off");
+    push_settings();
+}
+
+void Engine::set_multiplier(int m) {
+    multiplier_ = std::clamp(m, 2, 4);
+    save("framegen", "multiplier", std::to_string(multiplier_));
+    push_settings();
+}
+
+void Engine::set_scaling(int s) {
+    scaling_ = s == 0 ? Scaling::Mpv : Scaling::Fsr;
+    save("video", "scaling", s == 0 ? "mpv" : "fsr");
+    push_settings();
+}
+
+void Engine::set_sharpen(int s) {
+    static const char *const kNames[] = {"off", "low", "medium", "high"};
+    sharpen_ = std::clamp(s, 0, 3);
+    save("video", "sharpen", kNames[sharpen_]);
+    push_settings();
+}
+
+void Engine::set_scale_to(int lines) {
+    scale_to_ = std::max(0, lines);
+    save("video", "scale_to", scale_to_ > 0 ? std::to_string(scale_to_) : "screen");
+    push_settings();
+}
+
+void Engine::set_enhance_first(bool on) {
+    enhance_first_ = on;
+    save("video", "enhance_before_upscale", on ? "1" : "0");
+    push_settings();
 }
 
 void Engine::set_picture(Picture p, bool keep) {
@@ -542,16 +620,26 @@ void Engine::set_picture(Picture p, bool keep) {
 // ---------------------------------------------------------------- screenshot
 
 void Engine::screenshot() {
-    if (screenshot_asked_ || presenter_.readback_busy() || shot_saving_) {
+    if (screenshot_asked_ || shot_saving_) {
         toast("Screenshot: still saving the last one");
         return;
     }
     screenshot_asked_ = true;
+    renderer_->screenshot();
 }
 
 void Engine::poll_screenshot() {
     Readback rb;
-    if (presenter_.take_readback(rb)) {
+    std::string why;
+    if (screenshot_asked_ && renderer_->take_screenshot(rb, why)) {
+        screenshot_asked_ = false;
+        if (rb.pixels.empty()) {
+            shot_error_ = why.empty() ? "no picture" : why;
+            log(L"Glasir screenshot: none taken: {}", widen(shot_error_));
+            toast("Screenshot: " + shot_error_);
+        }
+    }
+    if (!rb.pixels.empty()) {
         overlay::shot::Frame f;
         f.width = rb.width;
         f.height = rb.height;
@@ -690,6 +778,20 @@ void Engine::command(const std::vector<std::string> &w) {
             set_boost(adjust(boost_, a), arg(at + 2) != "quiet");
         } else if (m == "glasir-audio-restart") {
             act(Action::AudioRestart);
+        } else if (m == "glasir-scaling") {
+            // As glasir.ini's video.scaling: mpv (Lanczos here) or fsr.
+            set_scaling(a == "fsr" ? 1 : 0);
+        } else if (m == "glasir-sharpen") {
+            set_sharpen(std::atoi(a.c_str()));  // 0 off .. 3 high, as glasir_scaling.lua takes it
+        } else if (m == "glasir-target") {
+            set_scale_to(a == "screen" ? 0 : std::atoi(a.c_str()));
+        } else if (m == "glasir-order") {
+            set_enhance_first(a == "enhance-first" || a == "1");
+        } else if (m == "glasir-framegen") {
+            const bool on = a == "toggle" ? !framegen_ : yes(a);
+            if (on != framegen_) set_framegen(on, arg(at + 2) != "quiet");
+        } else if (m == "glasir-multiplier") {
+            set_multiplier(std::atoi(a.c_str()));
         }
     }
 }
@@ -766,9 +868,26 @@ std::optional<std::string> Engine::property(const std::string &name) {
     if (key == "audio-boost") return str(std::to_string(s.boost));
     if (key == "audio-delay") return str(std::to_string(s.delay));
     if (key == "audio-auto-delay") return str("0");
-    if (key == "enhancer") return str(enhancer_.name());
-    if (key == "upscaler") return str(upscaler_.name());
-    if (key == "framegen") return str(framegen_.name());
+    if (key == "generated") return num(double(s.generated));
+    if (key == "keepalives") return num(double(s.keepalives));
+    if (key == "stage-runs") return num(double(s.stage_runs));
+    if (key == "shown-fps") return num(s.shown_fps);
+    if (key == "upscaler") return str(s.upscaler);
+    if (key == "scaling-way") return str(s.scaling_way);
+    if (key == "sharpen") return str(s.sharpen);
+    if (key == "scale-to") return num(s.scale_to);
+    if (key == "order") return str(s.order);
+    if (key == "framegen") return str(s.framegen);
+    if (key == "framegen-why") return str(s.framegen_why);
+    if (key == "framegen-now") return num(s.framegen_now);
+    if (key == "multiplier") return num(s.multiplier);
+    if (key == "test-runs") return num(double(s.test_runs));
+    if (key == "test-input") return str(s.test_input);
+    if (key == "tearing-now") return flag(s.tearing_now);
+    if (key == "refresh-hz") return num(s.refresh_hz);
+    if (key == "present-intervals")  // ms between presents over the last second
+        return std::format("{{\"mean\":{:.3f},\"sd\":{:.3f},\"max\":{:.3f}}}", s.interval_mean, s.interval_sd,
+                           s.interval_max);
     return std::nullopt;
 }
 
@@ -779,19 +898,40 @@ void Engine::publish() {
     if (c_.slot) c_.slot->counts(slot_published, slot_dropped);
     std::lock_guard<std::mutex> lock(status_m_);
     Status &s = status_;
-    s.new_frames = new_frames_;
-    s.presented = presenter_.presented();
-    s.dropped = slot_dropped + presenter_.dropped_uploads();
+    static const char *const kSharpen[] = {"off", "low", "medium", "high"};
+    s.new_frames = rs_.new_frames;
+    s.presented = rs_.presented;
+    s.dropped = slot_dropped + rs_.dropped_uploads;
+    s.generated = rs_.generated;
+    s.keepalives = rs_.keepalives;
+    s.stage_runs = rs_.stage_runs;
+    s.shown_fps = rs_.shown_fps;
+    s.refresh_hz = rs_.refresh_hz;
+    s.upscaler = rs_.upscaler;
+    s.scaling_way = rs_.scaling_way;
+    s.sharpen = kSharpen[std::clamp(sharpen_, 0, 3)];
+    s.scale_to = scale_to_;
+    s.order = rs_.order;
+    s.framegen = rs_.framegen;
+    s.framegen_why = rs_.framegen_why;
+    s.framegen_now = rs_.framegen_now;
+    s.multiplier = multiplier_;
+    s.tearing_now = rs_.tearing_now;
+    s.interval_mean = rs_.interval_mean;
+    s.interval_sd = rs_.interval_sd;
+    s.interval_max = rs_.interval_max;
+    s.test_runs = rs_.test_runs;
+    s.test_input = rs_.test_w ? std::format("{}x{}", rs_.test_w, rs_.test_h) : std::string();
     s.width = int(c_.layout.width);
     s.height = int(c_.layout.height);
     s.pixelformat = narrow(mpv_format_name(c_.layout.format));
     s.hdr = shown_hdr_;
-    s.output_hdr = presenter_.output_hdr();
+    s.output_hdr = rs_.output_hdr;
     s.full_range = c_.sdr_full_range && !shown_hdr_;
     s.picture = picture_ == Picture::Auto ? "auto" : picture_ == Picture::Hdr ? "hdr" : "sdr";
     s.window = fullscreen_ ? "fullscreen" : borderless_ ? "borderless" : "windowed";
     s.fullscreen = fullscreen_;
-    s.colorspace = narrow(presenter_.color_space_name());
+    s.colorspace = rs_.colorspace;
     s.windows_hdr = display_hdr_name(windows_hdr_);
     s.adapter = narrow(presenter_.adapter_name());
     s.tearing = presenter_.tearing();
@@ -810,17 +950,17 @@ void Engine::publish() {
     s.hud_frames = hud_frames_;
     s.toasts = toasts_;
     s.toast = toast_text_;
-    s.swap_chains = presenter_.swap_chains_created();
+    s.swap_chains = rs_.swap_chains;
     s.windows = windows_made_;
-    s.gsync = gsync_;
+    s.gsync = rs_.gsync;
     s.screenshots = shots_;
     s.screenshot_files = shot_files_;
     s.screenshot_error = shot_error_;
     s.hwnd = hwnd_;
     s.client_w = client.right;
     s.client_h = client.bottom;
-    s.picture_rect = picture_rect_;
-    s.fps = fps_;
+    s.picture_rect = rs_.picture;
+    s.fps = rs_.real_fps;
 }
 
 // ---------------------------------------------------------------- frame
@@ -829,16 +969,17 @@ MenuModel Engine::model() const {
     MenuModel m;
     m.video_w = int(c_.layout.width);
     m.video_h = int(c_.layout.height);
-    m.place_w = picture_rect_.right - picture_rect_.left;
-    m.place_h = picture_rect_.bottom - picture_rect_.top;
+    m.place_w = rs_.picture.right - rs_.picture.left;
+    m.place_h = rs_.picture.bottom - rs_.picture.top;
     m.hdr = shown_hdr_;
     m.picture = int(picture_);
     m.live = c_.live;
     m.hdr_available = c_.hdr_available;
-    m.output_hdr = presenter_.output_hdr();
+    m.output_hdr = rs_.output_hdr;
     m.windows_hdr_off = shown_hdr_ && !m.output_hdr;
-    m.fps = fps_;
-    m.gsync = gsync_;
+    m.fps = rs_.real_fps;
+    m.shown_fps = rs_.shown_fps;
+    m.gsync = rs_.gsync;
     m.fullscreen = fullscreen_;
     m.borderless = borderless_;
     m.audio = !c_.audio_device.empty() && audio_status_.rfind("error", 0) != 0;
@@ -847,43 +988,68 @@ MenuModel Engine::model() const {
     m.delay = delay_;
     m.mute = mute_;
     m.hud = hud_;
+    m.scaling = int(scaling_);  // 2 and up: classic's modes, FSR 1 here (the menu says so)
+    m.sharpen = sharpen_;
+    m.scale_to = scale_to_;
+    m.enhance_first = enhance_first_;
+    m.scaling_way = rs_.scaling_way;
+    m.framegen = framegen_;
+    m.framegen_available = rs_.framegen != "unavailable";
+    m.framegen_state = rs_.framegen;
+    m.framegen_why = rs_.framegen_why;
+    m.multiplier = multiplier_;
+    m.framegen_now = rs_.framegen_now;
     return m;
 }
 
-void Engine::render() {
-    if (resize_pending_) {
-        resize_pending_ = false;
-        presenter_.resize(pending_w_, pending_h_);
-    }
-    picture_rect_ = fit_picture(presenter_.width(), presenter_.height(), c_.layout.width, c_.layout.height);
+// The overlay (the menu and toasts, the HUD) as Dear ImGui frames, built
+// here, on the window's thread (its Win32 backend reads the keyboard and sets
+// the cursor), and handed to the render thread as copies of the draw lists.
+// Built again every kOverlayTick while the menu or a toast is on, the HUD's
+// numbers twice a second; force: at once.
+void Engine::build_overlay(bool force) {
     const double now = now_seconds();
     const bool toast_on = now < toast_until_;
     const bool hud_on = hud_ && !menu_open_;
-    const float scale = std::max(0.5f, presenter_.height() / 1080.0f);
-    MenuChanges changes;
-    bool ui_drawn = false;
+    const bool menu_or_toast = menu_open_ || toast_on;
+    const bool had = overlay_ != nullptr;
+    if (menu_or_toast != overlay_menu_) force = true;  // a toast came or went: at once
+    overlay_menu_ = menu_or_toast;
+    if (!menu_or_toast && !hud_on) {
+        if (had) {
+            overlay_.reset();
+            ++overlay_generation_;
+            push_settings();
+        }
+        return;
+    }
+    const double every = menu_or_toast ? kOverlayTick : 0.5;
+    if (!force && had && now - overlay_built_ < every) return;
+    overlay_built_ = now;
+    if (!presenter_.imgui_ready()) return;
 
-    Presenter::Frame f;
-    f.picture = picture_rect_;
-    f.source_hdr = shown_hdr_;
-    f.full_range = c_.sdr_full_range && !shown_hdr_;
-    f.paper_white = kPaperNits;
-    f.screenshot = screenshot_asked_;
-    if (menu_open_ || toast_on || hud_on) {
-        f.overlay = [&](int pass, RECT &scissor) -> ImDrawData * {
-            if (pass == 0 && !(menu_open_ || toast_on)) return nullptr;
-            if (pass == 1 && !hud_on) return nullptr;
+    const UINT w = rs_.width ? rs_.width : 1280, h = rs_.height ? rs_.height : 720;
+    const float scale = std::max(0.5f, h / 1080.0f);
+    const MenuModel m = model();
+    MenuChanges changes;
+    auto frame = std::make_shared<OverlayFrame>();
+    {
+        std::lock_guard<std::mutex> lock(imgui_m_);
+        ImGuiIO &io = ImGui::GetIO();
+        for (int pass = 0; pass < 2; ++pass) {
+            if (pass == 0 && !menu_or_toast) continue;
+            if (pass == 1 && !hud_on) continue;
             ImGui_ImplDX12_NewFrame();
             ImGui_ImplWin32_NewFrame();
-            static float styled = 0;
-            if (styled != scale) {
+            io.DisplaySize = ImVec2(float(w), float(h));  // the swap chain's (the window may be resizing)
+            if (styled_scale_ != scale) {
                 apply_style(scale);
-                styled = scale;
+                styled_scale_ = scale;
             }
             ImGui::NewFrame();
             if (pass == 0) {
                 if (menu_open_) {
-                    draw_menu(model(), changes, scale, menu_opened_);
+                    draw_menu(m, changes, scale, menu_opened_);
                     menu_opened_ = false;
                     ++menu_frames_;
                 }
@@ -892,34 +1058,21 @@ void Engine::render() {
                     draw_toast(toast_text_, alpha, scale);
                 }
             } else {
-                scissor = draw_hud(status_line(model()), scale, presenter_.width(), presenter_.height());
+                frame->hud_rect = draw_hud(status_line(m), scale, w, h);
                 ++hud_frames_;
             }
             ImGui::Render();
-            ui_drawn = true;
-            return ImGui::GetDrawData();
-        };
-    }
-    bool new_frame = false;
-    const HRESULT hr = presenter_.render(f, new_frame);
-    if (f.screenshot) screenshot_asked_ = false;
-    if (FAILED(hr)) {
-        static HRESULT logged = S_OK;
-        if (hr != logged) log(L"native: present failed ({})", hresult_text(hr));
-        logged = hr;
-        if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
-            log(L"native: the GPU was lost (removed {}): closing",
-                hresult_text(presenter_.device() ? presenter_.device()->GetDeviceRemovedReason() : hr));
-            quit_ = true;
+            frame->copy(pass, ImGui::GetDrawData());
         }
     }
-    if (new_frame) {
-        ++new_frames_;
-        ++fps_frames_;
-    }
-    (void)ui_drawn;
+    overlay_ = std::move(frame);
+    ++overlay_generation_;
+    push_settings();
+    apply(changes);
+}
 
-    // What the menu changed, applied after its frame.
+// What the menu changed, applied after its frame.
+void Engine::apply(const MenuChanges &changes) {
     if (changes.volume) set_volume(*changes.volume, false);
     if (changes.mute) set_mute(*changes.mute, false);
     if (changes.boost) set_boost(*changes.boost, false);
@@ -930,7 +1083,7 @@ void Engine::render() {
     }
     if (changes.show_as) {
         static const char *const kModes[] = {"fullscreen", "borderless", "windowed"};
-        const int a = *changes.show_as;
+        const int a = std::clamp(*changes.show_as, 0, 2);
         if (a == 0) {
             restore_borderless_ = true;
             set_mode(true, true);
@@ -940,6 +1093,12 @@ void Engine::render() {
         save("window", "mode", kModes[a]);
     }
     if (changes.picture) set_picture(Picture(*changes.picture), true);
+    if (changes.scaling) set_scaling(*changes.scaling);
+    if (changes.sharpen) set_sharpen(*changes.sharpen);
+    if (changes.scale_to) set_scale_to(*changes.scale_to);
+    if (changes.enhance_first) set_enhance_first(*changes.enhance_first);
+    if (changes.framegen) set_framegen(*changes.framegen, false);
+    if (changes.multiplier) set_multiplier(*changes.multiplier);
     if (changes.close) open_menu(false);
     if (changes.quit) quit_ = true;
 }
@@ -957,19 +1116,21 @@ void Engine::periodic() {
         last_hdr_check_ = now;
         follow_picture();  // also when Windows HDR was switched (Win+Alt+B)
     }
-    if (now - fps_since_ >= 1.0) {
-        fps_ = fps_since_ > 0 ? fps_frames_ / (now - fps_since_) : 0;
-        fps_frames_ = 0;
-        fps_since_ = now;
+    rs_ = renderer_->status();
+    if (rs_.device_lost && !quit_) {
+        quit_ = true;
+    }
+    // Frame generation's state, as the render thread has it: logged when it changes.
+    const std::string fg = rs_.framegen + (rs_.framegen == "on" ? std::format(" {}x", rs_.framegen_now) : "") +
+                           (rs_.framegen_why.empty() ? "" : ": " + rs_.framegen_why);
+    if (fg != last_framegen_) {
+        if (!last_framegen_.empty() || rs_.framegen != "off") log(L"native: frame generation {}", widen(fg));
+        if (rs_.framegen == "unavailable" && framegen_ && !last_framegen_.empty())
+            toast("Frame generation cannot run here: " + rs_.framegen_why, 4.0);
+        last_framegen_ = fg;
     }
     if (now - last_periodic_ >= 0.5) {
         last_periodic_ = now;
-        if (nv_ok_) {
-            NvLowLatency::Status st;
-            const int g = nv_.status(presenter_.device(), st) ? (st.vrr ? 1 : 0) : -1;
-            if (g != gsync_ && g >= 0) log(L"native: G-SYNC {} for the window", g ? L"on" : L"off");
-            gsync_ = g;
-        }
         const std::string status = c_.audio_device.empty() ? "off" : audio_.status();
         if (status != audio_status_) {
             if (status.rfind("error:", 0) == 0) toast("Audio " + status, 8.0);
@@ -1012,6 +1173,12 @@ int Engine::run(std::wstring &error) {
     boost_ = std::clamp(c_.boost, 100, 400);
     delay_ = std::clamp(c_.audio_delay_ms, 0, audio::kMaxDelayMs);
     hud_ = c_.hud;
+    scaling_ = c_.scaling;
+    sharpen_ = std::clamp(c_.sharpen, 0, 3);
+    scale_to_ = std::max(0, c_.scale_to);
+    enhance_first_ = c_.enhance_first;
+    framegen_ = c_.framegen;
+    multiplier_ = std::clamp(c_.multiplier, 2, 4);
     if (!create_window(error)) return 1;
     std::wstring why;
     if (!presenter_.init(hwnd_, c_.layout, why)) {
@@ -1020,14 +1187,15 @@ int Engine::run(std::wstring &error) {
         return 1;
     }
     windows_hdr_ = window_hdr_state(hwnd_);
-    const bool out = presenter_.set_output(shown_hdr_, c_.hdr_peak_nits);
-    log(L"native: picture {} {}x{} @ {:.3f} from \"{}\", shown as {}; swap chain {} ({}); Windows HDR {}",
-        format_name(c_.layout.format), c_.layout.width, c_.layout.height, c_.fps, c_.source_name,
-        shown_hdr_ ? L"HDR" : L"SDR", out ? L"HDR10" : L"SDR", presenter_.color_space_name(),
+    static const char *const kSharpen[] = {"off", "low", "medium", "high"};
+    log(L"native: picture {} {}x{} @ {:.3f} from \"{}\", shown as {}; Windows HDR {}", format_name(c_.layout.format),
+        c_.layout.width, c_.layout.height, c_.fps, c_.source_name, shown_hdr_ ? L"HDR" : L"SDR",
         widen(display_hdr_name(windows_hdr_)));
-    log(L"native: stages: enhancer {}, upscaler {}, frame generation {} (phase 1: none of them changes the picture)",
-        widen(enhancer_.name()), widen(upscaler_.name()), widen(framegen_.name()));
-    nv_ok_ = nv_.load();
+    log(L"native: stages {}: scaling {}{}, Sharpen {}, Supersample {}; enhancer {}; frame generation {} ({}x)",
+        widen(stage_order_name(enhance_first_)), scaling_ == Scaling::Mpv ? L"Lanczos" : L"FSR 1",
+        int(scaling_) >= 2 ? L" (the classic engine's mode falls back to FSR 1 here)" : L"", widen(kSharpen[sharpen_]),
+        scale_to_ > 0 ? std::to_wstring(scale_to_) : std::wstring(L"off"),
+        c_.test_stage ? L"the test stage" : L"none", framegen_ ? L"on" : L"off", multiplier_);
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
@@ -1072,28 +1240,45 @@ int Engine::run(std::wstring &error) {
     };
     if (!c_.ipc_pipe.empty()) ipc_.start(c_.ipc_pipe, std::move(handler));
 
+    // The render thread: everything on the GPU from here on.
+    renderer_ = std::make_unique<Renderer>(presenter_, c_.layout, c_.test_stage);
+    renderer_->start(render_settings(), imgui_m_);
+
     // Frames: the FrameSlot into the upload ring.
     frames_ = std::thread([this] {
+        SetThreadDescription(GetCurrentThread(), L"Glasir frames");
         while (!stop_frames_) {
-            const std::vector<BYTE> *frame = c_.slot->take(100);
+            FrameSlot::TakeInfo info;
+            const std::vector<BYTE> *frame = c_.slot->take(100, &info);
             if (!frame) {
                 if (c_.slot->stopped()) return;
                 continue;
             }
-            presenter_.write_frame(frame->data(), frame->size());
+            presenter_.write_frame(frame->data(), frame->size(), info.is_new_frame, info.stamp);
         }
     });
 
-    // The loop: a frame, a message, an IPC command, or another Glasir.
-    double last_present = 0;
+    // The loop: a message, an IPC command, another Glasir, or the overlay's
+    // next frame.
     bool source_ended = false;
+    // The menu's and toasts' next frame on time (a plain wait rounds up to
+    // the system's 15.6 ms tick: about 32 frames a second).
+    HANDLE tick = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     while (!quit_) {
-        HANDLE handles[] = {presenter_.frame_event(), command_event_, c_.quit_event};
-        const DWORD count = c_.quit_event ? 3 : 2;
         const double now = now_seconds();
-        const bool animating = menu_open_ || now < toast_until_ + 0.05 || screenshot_asked_;
-        const DWORD timeout = animating ? 8 : 100;
-        const DWORD w = MsgWaitForMultipleObjectsEx(count, handles, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        const bool animating = menu_open_ || now < toast_until_ + 0.05;
+        HANDLE handles[3] = {command_event_};
+        DWORD count = 1, timeout = screenshot_asked_ ? 10 : 100;
+        if (c_.quit_event) handles[count++] = c_.quit_event;
+        if (animating && tick) {
+            LARGE_INTEGER due;
+            due.QuadPart = -LONGLONG(std::clamp(overlay_built_ + kOverlayTick - now, 0.0005, kOverlayTick) * 1e7);
+            SetWaitableTimer(tick, &due, 0, nullptr, nullptr, FALSE);
+            handles[count++] = tick;
+        } else if (animating) {
+            timeout = DWORD(kOverlayTick * 1000);
+        }
+        MsgWaitForMultipleObjectsEx(count, handles, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) quit_ = true;
@@ -1115,21 +1300,17 @@ int Engine::run(std::wstring &error) {
         }
         periodic();
         poll_screenshot();
-        // Present on a new frame; while the menu, a toast or a screenshot is
-        // on, at least every 16 ms (a still picture with dedup sends nothing);
-        // the HUD's numbers twice a second; otherwise nothing changes.
-        const bool frame = w == WAIT_OBJECT_0;
-        const double since = now_seconds() - last_present;
-        if (frame || resize_pending_ || (animating && since >= 0.016) || (hud_ && since >= 0.5) || last_present == 0) {
-            render();
-            last_present = now_seconds();
-        }
+        build_overlay(false);
         publish();
     }
+    if (tick) CloseHandle(tick);
 
-    // Closing: frames, IPC, sound, the menu's renderer, the presenter, the window.
+    // Closing: frames, the render thread, IPC, sound, the menu's renderer,
+    // the presenter, the window.
     stop_frames_ = true;
     if (frames_.joinable()) frames_.join();
+    rs_ = renderer_->status();
+    renderer_->stop();
     ipc_.stop();
     audio_.halt();
     g_audio_log.line(std::format("audio closed: {} underruns, {} samples dropped", audio_.underruns.load(),
@@ -1142,10 +1323,12 @@ int Engine::run(std::wstring &error) {
     ImGui_ImplWin32_Shutdown();
     ImGui::DestroyContext();
     r_.presented = presenter_.presented();
-    r_.new_frames = new_frames_;
-    log(L"native: {} frames presented, {} new frames shown, {} swap chain(s), {} window(s), {} dropped on upload",
-        presenter_.presented(), new_frames_, presenter_.swap_chains_created(), windows_made_,
-        presenter_.dropped_uploads());
+    r_.new_frames = rs_.new_frames;
+    r_.generated = rs_.generated;
+    log(L"native: {} frames presented, {} new frames shown, {} made in between, {} keepalives, {} swap chain(s), "
+        L"{} window(s), {} dropped on upload",
+        presenter_.presented(), rs_.new_frames, rs_.generated, rs_.keepalives, presenter_.swap_chains_created(),
+        windows_made_, presenter_.dropped_uploads());
     presenter_.shutdown();
     if (command_event_) CloseHandle(command_event_);
     command_event_ = nullptr;

@@ -93,16 +93,25 @@ struct Settings {
     bool mpv_log = false;
     // [engine] backend: what shows the picture. classic (the default): mpv
     // with ReShade's add-ons (DLSS 5, frame generation). native: Glasir's own
-    // Direct3D 12 presenter (src/native), a preview that shows the capture as
-    // it comes, without DLSS 5, frame generation or scaling yet. Not in the
-    // default file: --engine or a line in glasir.ini asks for it.
+    // Direct3D 12 presenter (src/native), a preview: Lanczos / FSR 1 scaling,
+    // Sharpen, Supersample and frame generation (fg_interp), without DLSS 5
+    // or NVIDIA's scaling and frame generation yet. Not in the default file:
+    // --engine or a line in glasir.ini asks for it.
     enum class Engine { Classic, Native };
     Engine engine = Engine::Classic;
+    // [video] enhance_before_upscale (native engine only, not in the default
+    // file): 1 runs the enhancer (DLSS 5, phase 3) on the capture before it
+    // is scaled to the window; 0 (the default) scales first.
+    bool enhance_before_upscale = false;
 };
 
 // Reads the file; a missing file is created with the defaults. Unknown keys
 // are logged and skipped. False with a message for a value that makes no sense.
 bool load_settings(const std::wstring &path, Settings &s, std::wstring &error);
+// Reads the file and these --set overrides (section.key=value) without
+// writing anything or logging unknown keys: for a look before setup (which
+// engine). Bad lines are skipped. False if the file cannot be parsed.
+bool peek_settings(const std::wstring &path, const std::vector<std::wstring> &overrides, Settings &s);
 
 // "mpv", "fsr", "vsr", "cnn", "anime4k", "nvidia": glasir.ini's and glasir_scaling.lua's names.
 const wchar_t *scaling_name(Settings::Scaling scaling);
