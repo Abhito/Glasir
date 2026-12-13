@@ -8,7 +8,7 @@ licence. Binaries never go in the repo; Glasir downloads them on the user's PC (
 |---|---|---|---|
 | `reshade/include/` | ReShade add-on API headers | crosire/reshade tag `v6.8.0` (commit `18deaa52de0c`), `include/` | BSD-3-Clause, `reshade/LICENSE.md` |
 | `mpv/include/mpv/` | mpv client API header (`client.h`) | mpv-player/mpv tag `v0.41.0` (commit `2c219aa822df`), `include/mpv/client.h` | ISC, text at the top of the file |
-| `imgui/` | Dear ImGui: core, DX11 and Win32 backends (the in-game menu, the launcher) | ocornut/imgui tag `v1.92.5` (commit `6d910d5487d1`), the root sources and `backends/imgui_impl_{dx11,win32}` | MIT, `imgui/LICENSE.txt` |
+| `imgui/` | Dear ImGui: core, DX11, DX12 and Win32 backends (the in-game menu, the launcher; DX12: the native engine's menu) | ocornut/imgui tag `v1.92.5` (commit `6d910d5487d1`), the root sources and `backends/imgui_impl_{dx11,dx12,win32}` | MIT, `imgui/LICENSE.txt` |
 | `artcnn/` | ArtCNN `C4F16` mpv shader (`video.scaling = cnn`), installed to `engine\portable_config\shaders` | Artoriuz/ArtCNN tag `v1.6.2` (commit `f606e1f0ba7e`), `GLSL/ArtCNN_C4F16.glsl`, `LICENSE` | MIT, `artcnn/LICENSE` |
 | `anime4k/` | Anime4K v4 mpv shaders, mode A (`video.scaling = anime4k`), installed to `engine\portable_config\shaders` | bloc97/Anime4K tag `v4.0.1` (commit `4029bf701eca`), `glsl/Restore/` and `glsl/Upscale/`, `LICENSE` | MIT, `anime4k/LICENSE` (the two AutoDownscalePre files: the Unlicense, text at their top) |
 
@@ -38,6 +38,8 @@ a985f5fa0ed97353d493b497961e9eef52082edcd045cf6954b69990ec9d0741  imgui/imstb_te
 88f0a25e27f5eefd6ec50c42fc5fe3026aa8170603efa08aa18d622db8660923  imgui/imstb_truetype.h
 b167fc1d43362fae5f4b6fe392b2a692dfd747cff76e1596ee1acba52c5538b7  imgui/backends/imgui_impl_dx11.cpp
 2f8c0eeff769d7829f8293e5e404743d91bd78d9336877961bc627d3a2831bb6  imgui/backends/imgui_impl_dx11.h
+723d9ba7286683707bbf47a615ababb71be635be77d7e3da24d4d34785364067  imgui/backends/imgui_impl_dx12.cpp
+886a1286f79f3eb85fe1b766091dbda3115979f70411bde3ae0f0053dafc0af1  imgui/backends/imgui_impl_dx12.h
 d01d3bc361682aad99f79d59fccdbf03d325b2b3e124d93dfd63168d362adf2c  imgui/backends/imgui_impl_win32.cpp
 7e720e7fc54e348152cf8b29145f3d291da5e9026176a36d08f5b46563f7f672  imgui/backends/imgui_impl_win32.h
 03d0b3d31cb82c898a94a46663021a3e8f02c5a21d69c5cfdf0208de4bfd453e  artcnn/ArtCNN_C4F16.glsl

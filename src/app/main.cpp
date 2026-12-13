@@ -9,7 +9,7 @@
 // input: every frame, no dedup, no frame generation.
 //
 // Usage:
-//   Glasir.exe [--play] [--settings FILE] [--set section.key=value ...] [--no-dialogs]
+//   Glasir.exe [--play] [--engine classic|native] [--settings FILE] [--set section.key=value ...] [--no-dialogs]
 //   Glasir.exe --input-raw FILE|- [--raw-format nv12|p010|yuy2|uyvy] --set capture.width=W ...
 //   Glasir.exe --list
 //   Glasir.exe --version
@@ -22,6 +22,12 @@
 // --input-raw reads tightly packed frames from a file or standard input
 // instead of the card (capture.width, capture.height and capture.fps must be
 // set), for testing the same path without one.
+//
+// --engine (or glasir.ini's [engine] backend) says what shows the picture:
+// classic, the default, is mpv with ReShade's add-ons; native is Glasir's own
+// Direct3D 12 presenter (src/native/native.h), a preview without DLSS 5,
+// frame generation or scaling yet. Both get the frames from the same capture
+// thread.
 //
 // Glasir.exe opens its window first (launcher.cpp) unless glasir.ini says
 // [launcher] show = 0 (Shift held at start shows it anyway), --play is given,
@@ -74,6 +80,7 @@
 #include "launcher.h"
 #include "log.h"
 #include "mpv_launch.h"
+#include "native.h"
 #include "gpu.h"
 #include "reshade_config.h"
 #include "settings.h"
@@ -97,6 +104,7 @@ struct Args {
     std::wstring raw_format;
     std::wstring components;  // --setup: what to download, comma-separated
     std::wstring update_from;  // --update-from: a release zip
+    std::wstring engine;       // --engine: classic or native (else glasir.ini's)
     bool list = false;
     bool version = false;
     bool setup = false;
@@ -188,6 +196,12 @@ bool parse_args(Args &a, std::wstring &error) {
             value(a.input_raw);
         } else if (arg == L"--raw-format") {
             value(a.raw_format);
+        } else if (arg == L"--engine") {
+            Settings::Engine e;
+            if (value(a.engine) && !parse_engine(a.engine, e)) {
+                error = L"Unknown --engine " + a.engine + L" (classic or native).";
+                ok = false;
+            }
         } else {
             error = L"Unknown argument " + arg + L".";
             ok = false;
@@ -634,8 +648,10 @@ enum class SetupResult { Play, Stop, Failed };
 
 // Downloads what Glasir runs on: when mpv or ReShade is missing, or with
 // --setup (which then ends Glasir). Play: go on (with what is there).
-SetupResult setup(const Args &args, const std::wstring &dir, const std::wstring &engine) {
-    const bool need = !component_installed(engine, Component::Mpv) || !component_installed(engine, Component::ReShade);
+SetupResult setup(const Args &args, const std::wstring &dir, const std::wstring &engine, bool native = false) {
+    // The native engine plays without mpv and ReShade: nothing is asked for unless --setup.
+    const bool need = !native && (!component_installed(engine, Component::Mpv) ||
+                                  !component_installed(engine, Component::ReShade));
     if (!args.setup && !need) return SetupResult::Play;
     const bool dlss5_default = component_installed(engine, Component::Dlss5) || dlss5_gpu(display_gpu());
     std::vector<Component> which;
@@ -835,6 +851,172 @@ private:
     std::thread thread_;
 };
 
+// What the capture thread uses, kept alive by the thread itself: if a driver
+// read never returns, the thread is left behind.
+struct Pump {
+    explicit Pump(size_t bytes) : slot(bytes) {}
+    FrameSlot slot;
+    std::atomic<UINT64> frames{0};
+    std::atomic<HRESULT> status{S_OK};
+    std::unique_ptr<RepeatFilter> repeats;
+    std::unique_ptr<SignalMonitor> signal;
+    FrameLayout layout;
+    ComPtr<IMFSourceReader> reader;
+    HANDLE raw_input = nullptr;
+};
+
+std::thread start_reader(const std::shared_ptr<Pump> &pump) {
+    return std::thread([pump] {
+        const FrameSinks sinks{pump->repeats.get(), pump->signal.get()};
+        if (pump->raw_input)
+            raw_loop(pump->raw_input, pump->layout, pump->slot, sinks, pump->frames, pump->status);
+        else
+            capture_loop(pump->reader.Get(), pump->layout, pump->slot, sinks, pump->frames, pump->status);
+    });
+}
+
+// Stop reading. A raw ReadFile is cancelled until the thread is out. A card
+// read is ended by flushing the reader (that returns a waiting ReadSample at
+// once; shutting the source down does not while frames flow). The flush runs
+// on its own thread so a driver that never answers cannot hold Glasir;
+// shutting the source down is the last try. stuck: the thread would not end
+// and was left behind (it holds what it uses); wWinMain ends the process.
+void stop_reader(std::thread &reader, Source &src, FrameSlot &slot, bool &stuck) {
+    slot.stop();
+    HANDLE thread = reader.native_handle();
+    if (src.raw_input) {
+        for (int i = 0; i < 60 && WaitForSingleObject(thread, 50) == WAIT_TIMEOUT; ++i)
+            CancelSynchronousIo(thread);
+    } else if (src.reader) {
+        std::thread([r = src.reader] {
+            const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            r->Flush(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS));
+            if (SUCCEEDED(com)) CoUninitialize();
+        }).detach();
+        if (WaitForSingleObject(thread, 3000) == WAIT_TIMEOUT && src.source) {
+            log(L"the capture thread did not stop after a flush: shutting the source down");
+            src.source->Shutdown();
+        }
+    }
+    if (WaitForSingleObject(thread, 2000) == WAIT_TIMEOUT) {
+        log(L"the capture thread did not end; Glasir ends without waiting for it");
+        reader.detach();
+        stuck = true;
+    } else {
+        reader.join();
+    }
+}
+
+// Whether this start plays with the native engine: --engine, else glasir.ini
+// with its --set overrides (read again by run(); this is for setup, which
+// comes first).
+bool native_wanted(const Args &args) {
+    Settings::Engine e = Settings::Engine::Classic;
+    if (!args.engine.empty()) return parse_engine(args.engine, e) && e == Settings::Engine::Native;
+    Settings s;
+    std::wstring error;
+    load_settings(args.settings_path.empty() ? app_dir() + L"\\glasir.ini" : args.settings_path, s, error);
+    for (const auto &o : args.overrides) apply_override(s, o, error);
+    return s.engine == Settings::Engine::Native;
+}
+
+// engine.backend = native: the native engine shows the frames (native.h).
+// The capture thread is the classic engine's; dedup without frame
+// generation's link. Returns the exit code; errors go to report().
+int play_native(const Settings &s, Source &src, const MpvPlan &plan, PictureMode mode, const std::wstring &dir,
+                const std::wstring &settings_path, HANDLE quit_event, bool &stuck, bool &restart) {
+    if (!src.raw) {
+        report(L"The native engine reads capture cards through Media Foundation, and \"" + src.device_name +
+               L"\" is offered through DirectShow only. Set [engine] backend = classic in glasir.ini.");
+        return 1;
+    }
+    const bool live = src.layout.format == PixelFormat::P010;
+    auto pump = std::make_shared<Pump>(src.layout.bytes());
+    pump->layout = src.layout;
+    pump->reader = src.reader;
+    pump->raw_input = src.raw_input;
+    if (s.dedup) {
+        pump->repeats = std::make_unique<RepeatFilter>(src.layout.format, src.layout.width, src.layout.height,
+                                                       s.dedup_threshold, s.dedup_keepalive_ms);
+        log(L"dedup on: threshold {}, keepalive {} ms", s.dedup_threshold, s.dedup_keepalive_ms);
+    }
+    if (live)
+        pump->signal = std::make_unique<SignalMonitor>(s.hdr ? Signal::Hdr : Signal::Sdr, src.layout.width,
+                                                       src.layout.height);
+    if (s.rtx_hdr && mode == PictureMode::Hdr)
+        log(L"RTX Video HDR for SDR is not in the native engine: everything is shown as HDR");
+
+    native::Config c;
+    c.slot = &pump->slot;
+    c.signal = pump->signal.get();
+    c.layout = src.layout;
+    c.fps = src.fps;
+    c.source_name = src.device_name;
+    c.capture_status = &pump->status;
+    c.settings_path = settings_path;
+    c.picture = mode == PictureMode::Auto ? native::Picture::Auto
+                : mode == PictureMode::Hdr ? native::Picture::Hdr
+                                           : native::Picture::Sdr;
+    c.start_hdr = s.hdr;
+    c.live = live;
+    c.hdr_available = src.hdr_available;
+    c.sdr_full_range = s.sdr_full_range;
+    c.hdr_peak_nits = s.hdr_peak_nits;
+    c.window = s.fullscreen ? native::WindowMode::Fullscreen
+               : s.borderless ? native::WindowMode::Borderless
+                              : native::WindowMode::Windowed;
+    c.hud = s.hud;
+    c.audio_device = plan.audio_device;
+    c.audio_missing = plan.audio_missing;
+    c.audio_min_period = s.audio_min_period;
+    c.volume = s.volume;
+    c.boost = s.boost;
+    c.audio_delay_ms = s.audio_delay_ms;
+    c.audio_log = plan.audio_log;
+    c.screenshot_dir = plan.screenshot_dir;
+    c.ipc_pipe = kIpcPipe;
+    c.quit_event = quit_event;
+    c.bug_report = [&dir, &settings_path] {
+        BugReportInput in;
+        in.app_dir = dir;
+        in.settings_path = settings_path;
+        in.how = L"F9 while playing (native engine)";
+        std::wstring zip, error;
+        if (!save_bug_report(in, zip, error)) {
+            log(L"bug report: {}", error);
+            return L"Could not save a bug report: " + error;
+        }
+        return std::wstring(L"Bug report saved in \"Bug reports\" (no frames: the native engine has no frame "
+                            L"generation yet)");
+    };
+
+    log(L"engine: native; showing {} {}x{} @ {:.3f} fps from \"{}\"", format_name(src.layout.format),
+        src.layout.width, src.layout.height, src.fps, src.device_name);
+    std::thread reader = start_reader(pump);
+    native::Result result;
+    std::wstring error;
+    int rc = native::run(c, result, error);
+    stop_reader(reader, src, pump->slot, stuck);
+    log(L"{} frames captured", pump->frames.load());
+    if (rc != 0) report(error);
+    const HRESULT ended = pump->status.load();
+    if (rc == 0 && !result.quit_by_other && ended != S_OK) {
+        if (src.raw_input) {
+            log(L"raw input finished");
+        } else {
+            rc = 1;
+            report(capture_end_error(ended, src.device_name));
+        }
+    }
+    if (result.found_hdr && *result.found_hdr != s.auto_found_hdr) {
+        g_found_hdr = result.found_hdr;
+        save_settings(settings_path, {{L"video", L"auto_found", *g_found_hdr ? L"hdr" : L"sdr"}});
+    }
+    restart = result.restart && !result.quit_by_other && rc == 0;
+    log(L"native engine closed (code {})", rc);
+    return rc;
+}
+
 // Plays until mpv closes. Returns the exit code; errors go to report().
 // Sets stuck if the capture thread would not end (see wWinMain), restart if
 // the menu asked to start again (again: this is such a start).
@@ -857,7 +1039,7 @@ int run(const Args &args, bool again, bool &stuck, bool &restart) {
     }
 
     const std::wstring engine = dir + L"\\engine";
-    switch (setup(args, dir, engine)) {
+    switch (setup(args, dir, engine, native_wanted(args))) {
     case SetupResult::Play: break;
     case SetupResult::Stop: return 0;
     case SetupResult::Failed: return 1;
@@ -880,6 +1062,8 @@ int run(const Args &args, bool again, bool &stuck, bool &restart) {
             report(error);
             return 2;
         }
+    if (!args.engine.empty()) parse_engine(args.engine, s.engine);
+    const bool native = s.engine == Settings::Engine::Native;
     if (g_found_hdr) s.auto_found_hdr = *g_found_hdr;
     // As glasir.ini says; open_source makes s.hdr what the frames are shown as.
     PictureMode mode = s.hdr_auto ? PictureMode::Auto : s.hdr ? PictureMode::Hdr : PictureMode::Sdr;
@@ -890,7 +1074,7 @@ int run(const Args &args, bool again, bool &stuck, bool &restart) {
     plan.screenshot_dir = dir + L"\\Screenshots";
     plan.ipc_pipe = kIpcPipe;
     if (s.mpv_log) plan.log_file = dir + L"\\logs\\mpv.log";
-    if (!file_exists(plan.mpv_exe)) {
+    if (!native && !file_exists(plan.mpv_exe)) {
         report(L"mpv.exe is missing from " + engine +
                L". Start Glasir without --no-dialogs, or run \"Glasir.exe --setup\", to download it.");
         return 1;
@@ -898,7 +1082,9 @@ int run(const Args &args, bool again, bool &stuck, bool &restart) {
     CreateDirectoryW(plan.screenshot_dir.c_str(), nullptr);
     const GpuInfo gpu = display_gpu();
     plan.vsr = vsr_kind(gpu);
-    if (reshade_installed(engine)) {
+    if (native) {
+        log(L"engine: native (Direct3D 12); DLSS 5, frame generation and the scaling modes are classic only for now");
+    } else if (reshade_installed(engine)) {
         // DLSS 5: auto runs it on an RTX 30, 40 or 50 GPU; on tries any GPU.
         const bool installed = dlss5_installed(engine);
         const bool loaded = installed && (s.dlss5 == Settings::Dlss5::On || dlss5_gpu(gpu));
@@ -934,6 +1120,7 @@ int run(const Args &args, bool again, bool &stuck, bool &restart) {
     plan.dshow_mode = src.dshow_mode;
     plan.audio_log = dir + L"\\logs\\audio.log";
     if (s.audio) choose_audio(s, src, plan);
+    if (native) return play_native(s, src, plan, mode, dir, settings_path, quit_event, stuck, restart);
 
     // A 10-bit capture carries SDR or HDR alike, so what it is shown as can
     // change while playing: with the console's signal, or in the menu.
@@ -1047,19 +1234,6 @@ int run(const Args &args, bool again, bool &stuck, bool &restart) {
             log(L"passing {} {}x{} @ {:.3f} fps from \"{}\" to mpv", format_name(src.layout.format),
                 src.layout.width, src.layout.height, src.fps, src.device_name);
 
-            // What the capture thread uses, kept alive by the thread itself:
-            // if a driver read never returns, the thread is left behind.
-            struct Pump {
-                explicit Pump(size_t bytes) : slot(bytes) {}
-                FrameSlot slot;
-                std::atomic<UINT64> frames{0};
-                std::atomic<HRESULT> status{S_OK};
-                std::unique_ptr<RepeatFilter> repeats;
-                std::unique_ptr<SignalMonitor> signal;
-                FrameLayout layout;
-                ComPtr<IMFSourceReader> reader;
-                HANDLE raw_input = nullptr;
-            };
             auto pump = std::make_shared<Pump>(frame_bytes);
             pump->layout = src.layout;
             pump->reader = src.reader;
@@ -1088,13 +1262,7 @@ int run(const Args &args, bool again, bool &stuck, bool &restart) {
                 log(L"picture: shown as {}{}", picture_text(shown),
                     follows() ? L" until the picture says otherwise" : L"");
             }
-            std::thread reader([pump] {
-                const FrameSinks sinks{pump->repeats.get(), pump->signal.get()};
-                if (pump->raw_input)
-                    raw_loop(pump->raw_input, pump->layout, pump->slot, sinks, pump->frames, pump->status);
-                else
-                    capture_loop(pump->reader.Get(), pump->layout, pump->slot, sinks, pump->frames, pump->status);
-            });
+            std::thread reader = start_reader(pump);
             FrameSlot &slot = pump->slot;
 
             UINT64 sent = 0;
@@ -1155,37 +1323,7 @@ int run(const Args &args, bool again, bool &stuck, bool &restart) {
             mpv.close_stdin();
             mpv.stop(plan.ipc_pipe, src.raw_input ? 1000 : 2000);
 
-            // Stop reading. A raw ReadFile is cancelled until the thread is
-            // out. A card read is ended by flushing the reader (that returns
-            // a waiting ReadSample at once; shutting the source down does
-            // not while frames flow). The flush runs on its own thread so a
-            // driver that never answers cannot hold Glasir; shutting the
-            // source down is the last try.
-            slot.stop();
-            HANDLE thread = reader.native_handle();
-            if (src.raw_input) {
-                for (int i = 0; i < 60 && WaitForSingleObject(thread, 50) == WAIT_TIMEOUT; ++i)
-                    CancelSynchronousIo(thread);
-            } else if (src.reader) {
-                std::thread([r = src.reader] {
-                    const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-                    r->Flush(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS));
-                    if (SUCCEEDED(com)) CoUninitialize();
-                }).detach();
-                if (WaitForSingleObject(thread, 3000) == WAIT_TIMEOUT && src.source) {
-                    log(L"the capture thread did not stop after a flush: shutting the source down");
-                    src.source->Shutdown();
-                }
-            }
-            if (WaitForSingleObject(thread, 2000) == WAIT_TIMEOUT) {
-                // The driver will not give the read back. Leave the thread
-                // (it holds what it uses); wWinMain ends the process.
-                log(L"the capture thread did not end; Glasir ends without waiting for it");
-                reader.detach();
-                stuck = true;
-            } else {
-                reader.join();
-            }
+            stop_reader(reader, src, slot, stuck);
             log(L"{} frames captured", pump->frames.load());
             if (link) {
                 log(L"frame generation link: {} new frames, {} dropped while mpv was busy",

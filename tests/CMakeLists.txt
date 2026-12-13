@@ -27,3 +27,11 @@ add_executable(test_vfg_auto test_vfg_auto.cpp)
 glasir_component(test_vfg_auto)
 target_include_directories(test_vfg_auto PRIVATE "${PROJECT_SOURCE_DIR}/src/framegen")
 add_test(NAME vfg_auto COMMAND test_vfg_auto)
+
+# The native engine's rules that need no GPU (src/native/native_util.h) and
+# glasir.ini's engine.backend.
+add_executable(test_native test_native.cpp)
+glasir_component(test_native)
+target_include_directories(test_native PRIVATE "${PROJECT_SOURCE_DIR}/src/native")
+target_link_libraries(test_native PRIVATE glasir_app_core)
+add_test(NAME native COMMAND test_native)

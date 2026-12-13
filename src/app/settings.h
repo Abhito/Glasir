@@ -91,6 +91,13 @@ struct Settings {
     bool update_check = true;  // the launcher looks for a newer Glasir
     // [debug]
     bool mpv_log = false;
+    // [engine] backend: what shows the picture. classic (the default): mpv
+    // with ReShade's add-ons (DLSS 5, frame generation). native: Glasir's own
+    // Direct3D 12 presenter (src/native), a preview that shows the capture as
+    // it comes, without DLSS 5, frame generation or scaling yet. Not in the
+    // default file: --engine or a line in glasir.ini asks for it.
+    enum class Engine { Classic, Native };
+    Engine engine = Engine::Classic;
 };
 
 // Reads the file; a missing file is created with the defaults. Unknown keys
@@ -107,6 +114,9 @@ const wchar_t *scaling_quality_name(int quality);
 std::wstring scale_to_name(int scale_to);
 // "off", "low", "medium", "high": glasir.ini's video.sharpen.
 const wchar_t *sharpen_name(int sharpen);
+// "classic" or "native": glasir.ini's engine.backend and the --engine argument.
+const wchar_t *engine_name(Settings::Engine engine);
+bool parse_engine(const std::wstring &name, Settings::Engine &engine);
 // "off", "on", "boost": glasir.ini's video.low_latency and the add-on's LowLatency.
 const wchar_t *low_latency_name(int low_latency);
 

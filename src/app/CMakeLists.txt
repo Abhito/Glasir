@@ -27,7 +27,7 @@ configure_file(glasir.rc.in "${CMAKE_CURRENT_BINARY_DIR}/glasir.rc" @ONLY)
 add_executable(glasir WIN32 main.cpp launcher.cpp setup_ui.cpp glasir.manifest "${CMAKE_CURRENT_BINARY_DIR}/glasir.rc")
 set_target_properties(glasir PROPERTIES OUTPUT_NAME Glasir)
 glasir_component(glasir)
-target_link_libraries(glasir PRIVATE glasir_app_core glasir_imgui shell32 user32 comctl32 dwmapi d3d11)
+target_link_libraries(glasir PRIVATE glasir_app_core glasir_native glasir_imgui shell32 user32 comctl32 dwmapi d3d11)
 
 install(TARGETS glasir RUNTIME DESTINATION .)
 install(FILES mpv_config/mpv.conf mpv_config/input.conf DESTINATION engine/portable_config)

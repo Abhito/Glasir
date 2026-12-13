@@ -59,6 +59,9 @@ add_library(glasir_imgui STATIC
 target_include_directories(glasir_imgui SYSTEM PUBLIC third_party/imgui third_party/imgui/backends)
 target_compile_definitions(glasir_imgui PUBLIC IMGUI_DISABLE_OBSOLETE_FUNCTIONS UNICODE)
 target_link_libraries(glasir_imgui PUBLIC d3d11 d3dcompiler dwmapi)
+# Its Direct3D 12 renderer: the native engine's menu (src/native).
+add_library(glasir_imgui_dx12 STATIC third_party/imgui/backends/imgui_impl_dx12.cpp)
+target_link_libraries(glasir_imgui_dx12 PUBLIC glasir_imgui d3d12 dxgi d3dcompiler)
 
 # Code shared by Glasir.exe and the add-ons (src/common).
 add_library(glasir_common STATIC src/common/ini_edit.cpp src/common/json.cpp)
@@ -66,7 +69,7 @@ glasir_component(glasir_common)
 target_include_directories(glasir_common PUBLIC src/common)
 
 # Components are added as they are ported (docs/PLAN.md, "Porting order").
-foreach(component IN ITEMS capture app audio overlay framegen)
+foreach(component IN ITEMS capture app audio native overlay framegen)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/${component}/CMakeLists.txt")
         add_subdirectory(src/${component})
     endif()

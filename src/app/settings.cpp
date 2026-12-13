@@ -224,6 +224,8 @@ bool apply(Settings &s, const std::wstring &section, const std::wstring &key, co
     } else if (name == L"debug.mpv_log") {
         if (!parse_bool(value, b)) return bad(L"1 or 0");
         s.mpv_log = b;
+    } else if (name == L"engine.backend") {
+        if (!parse_engine(value, s.engine)) return bad(L"classic or native");
     } else {
         log(L"glasir.ini: unknown setting {}, skipped", name);
     }
@@ -259,6 +261,18 @@ const wchar_t *sharpen_name(int sharpen) {
 
 const wchar_t *low_latency_name(int low_latency) {
     return low_latency >= 2 ? L"boost" : low_latency == 1 ? L"on" : L"off";
+}
+
+const wchar_t *engine_name(Settings::Engine engine) {
+    return engine == Settings::Engine::Native ? L"native" : L"classic";
+}
+
+bool parse_engine(const std::wstring &name, Settings::Engine &engine) {
+    const std::wstring l = lower(name);
+    if (l == L"classic" || l == L"mpv") engine = Settings::Engine::Classic;
+    else if (l == L"native") engine = Settings::Engine::Native;
+    else return false;
+    return true;
 }
 
 const char *default_settings_text() {

@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: MIT
+// The native engine (engine.backend = native, --engine native): Glasir shows
+// the capture itself, without mpv or ReShade.
+//
+// Glasir.exe opens the source and runs the capture thread as for the classic
+// engine (capture_loop or raw_loop, dedup, the signal watch); the frames come
+// to the native engine through the same FrameSlot they would have gone to
+// mpv's standard input from. The engine then owns everything until it ends:
+//
+// - its window (full screen, borderless over the monitor, or a window) and a
+//   Direct3D 12 presenter on it (presenter.h): a flip-model swap chain, the
+//   frame uploaded from system memory and converted in HLSL into the
+//   picture's rectangle, black bars around it. SDR and HDR10 switch while
+//   playing, with the signal (video.mode = auto) or the menu, without a new
+//   window or swap chain;
+// - the card's sound (src/audio/audio_engine.h) in Glasir's own process;
+// - the menu (Tab), toasts, the corner HUD (F7) and the screenshot (s);
+// - a small IPC server on Glasir's pipe (ipc_server.h) that speaks enough of
+//   mpv's JSON protocol for the tools.
+//
+// Phase 1 of the native renderer: DLSS 5, frame generation and scaling other
+// than bilinear are not there yet (seams.h is where they go); the menu says so.
+#pragma once
+#include <windows.h>
+
+#include <atomic>
+#include <functional>
+#include <optional>
+#include <string>
+
+#include "capture.h"
+
+namespace glasir::native {
+
+enum class Picture { Auto = 0, Sdr = 1, Hdr = 2 };
+enum class WindowMode { Fullscreen, Borderless, Windowed };
+
+struct Config {
+    // The source, as Glasir.exe opened it. slot gets every frame to show;
+    // signal (a 10-bit capture only) says whether it is SDR or HDR.
+    FrameSlot *slot = nullptr;
+    SignalMonitor *signal = nullptr;
+    FrameLayout layout;
+    double fps = 0;
+    std::wstring source_name;
+    std::atomic<HRESULT> *capture_status = nullptr;  // the capture thread's: S_OK while it runs
+
+    // glasir.ini (what the menu and the keys change is kept there), and what it says.
+    std::wstring settings_path;
+    Picture picture = Picture::Auto;
+    bool start_hdr = false;      // what the frames are shown as to start with
+    bool live = false;           // a 10-bit capture: SDR and HDR switch while playing
+    bool hdr_available = false;  // the card has an HDR mode
+    bool sdr_full_range = false;
+    int hdr_peak_nits = 1000;
+    WindowMode window = WindowMode::Borderless;
+    bool hud = false;
+
+    // Sound: the card's audio input (WASAPI endpoint ID), empty for none.
+    std::wstring audio_device;
+    bool audio_missing = false;  // the card's input was looked for and not found: say so
+    bool audio_min_period = true;
+    int volume = 100, boost = 100, audio_delay_ms = 0;
+    std::wstring audio_log;  // logs\audio.log
+
+    std::wstring screenshot_dir;
+    std::wstring ipc_pipe;  // \\.\pipe\glasir
+    HANDLE quit_event = nullptr;  // set by another Glasir starting: close
+
+    // F9: saves a bug report (no frames: frame generation is not in this
+    // engine) and returns what to say. Runs on a thread of its own.
+    std::function<std::wstring()> bug_report;
+};
+
+struct Result {
+    // What the signal turned out to be while the picture followed it.
+    std::optional<bool> found_hdr;
+    bool quit_by_other = false;  // another Glasir asked this one to close
+    bool restart = false;        // the menu chose a picture an 8-bit capture cannot show: open the card again
+    UINT64 presented = 0;        // frames presented
+    UINT64 new_frames = 0;       // new frames from the source shown
+};
+
+// Plays until quit (q, Esc, the window closed, IPC "quit", another Glasir,
+// or the source ending). Returns 0, or 1 after logging why it could not run
+// (error: what to tell the user).
+int run(const Config &config, Result &result, std::wstring &error);
+
+}  // namespace glasir::native
