@@ -53,8 +53,8 @@ enum class Action {
     AudioRestart,  // Ctrl+r
     Menu,          // Tab
     Hud,           // F7
-    Dlss5,         // F6 (not in the native engine yet)
-    FrameGen,      // F8 (not in the native engine yet)
+    Dlss5,         // F6
+    FrameGen,      // F8
     BugReport,     // F9
 };
 

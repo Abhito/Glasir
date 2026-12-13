@@ -11,9 +11,12 @@ namespace glasir::native {
 
 FgInterpStage::FgInterpStage() : interp_(std::make_unique<fg::Interpolator>()) {}
 
-FgInterpStage::~FgInterpStage() {
+FgInterpStage::~FgInterpStage() { shutdown(); }
+
+void FgInterpStage::shutdown() {
     release();
     island_.destroy();
+    ok_ = false;
 }
 
 bool FgInterpStage::init(ID3D12Device *device, std::string &why) {
@@ -79,15 +82,8 @@ FrameDesc FgInterpStage::record(const StageFrame &f) {
     if (!active() || !f.input) return f.input;
     if (f.input.width != w_ || f.input.height != h_ || f.input.format != format_) {
         if (f.input.width == failed_w_ && f.input.height == failed_h_) return f.input;
-        f.gpu->submit();
         // The textures it replaces may be in use: everything before is let finish.
-        const UINT64 v = f.gpu->next_fence_value() - 1;
-        if (f.gpu->fence()->GetCompletedValue() < v) {
-            HANDLE e = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-            f.gpu->fence()->SetEventOnCompletion(v, e);
-            WaitForSingleObject(e, 2000);
-            CloseHandle(e);
-        }
+        f.gpu->flush();
         if (!make(f.input.width, f.input.height, f.input.format)) return f.input;
     }
     encoding_ = f.input.encoding;

@@ -11,11 +11,13 @@
 //   frame in between k (t = k/m)        goes out at start + (k - 1) I/m
 //   frame n itself                      goes out at start + (m - 1) I/m
 //
-// start is when frame n came, plus the time the GPU takes for a frame in
-// between (it is made before it can go out), so the real frame keeps its
-// place one step after the last frame in between. Frame n is shown (m-1)/m
-// of an interval late: what frame generation costs in latency, as in the
-// classic engine's add-on.
+// start is when frame n came, plus the GPU time of the picture's stages
+// (scaling, DLSS 5: the frame in between needs their result) and of a frame
+// in between (it is made before it can go out), so the frames keep even
+// steps and the real frame its place one step after the last frame in
+// between. Frame n is shown (m-1)/m of an interval late, plus the stages'
+// time: what frame generation costs in latency, as in the classic engine's
+// add-on.
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -73,10 +75,20 @@ inline int display_fit(int wanted, double interval, double refresh_hz) {
     return 1;
 }
 
-// Whether a frame in between made in gen_seconds fits a step of the
-// interval at m (budget: the share of the step it may take).
-inline bool gpu_fits(int m, double interval, double gen_seconds, double budget = 0.8) {
-    return m <= 1 || gen_seconds <= 0 || gen_seconds <= budget * interval / m;
+// Whether the GPU keeps up at m: each frame in between (gen_seconds) fits
+// a step of the interval, and the stages run once for each frame from the
+// source (stage_seconds) with the m - 1 frames in between fit the interval
+// (budget: the share of it they may take).
+inline bool gpu_fits(int m, double interval, double gen_seconds, double stage_seconds = 0, double budget = 0.8) {
+    if (m <= 1) return true;
+    if (gen_seconds > 0 && gen_seconds > budget * interval / m) return false;
+    return stage_seconds + (m - 1) * std::max(0.0, gen_seconds) <= budget * interval;
+}
+
+// When the first frame in between of a new frame can go out: once the
+// stages and that frame in between are made.
+inline double schedule_start(double now, double stage_seconds, double gen_seconds) {
+    return now + std::max(0.0, stage_seconds) + std::max(0.0, gen_seconds);
 }
 
 // When sub-frame k (0 .. m-1; m-1 is the real frame) goes out.
@@ -100,6 +112,7 @@ public:
 
     void reset() {
         count_ = 0;
+        stage_count_ = 0;
         paused_until_ = -1;
     }
     void add_gen_time(double seconds) {
@@ -107,14 +120,16 @@ public:
         recent_[count_ % kRecent] = seconds;
         ++count_;
     }
-    double gen_time() const {
-        const int n = std::min(count_, kRecent);
-        if (n < 3) return 0;
-        double sorted[kRecent];
-        std::copy(recent_, recent_ + n, sorted);
-        std::nth_element(sorted, sorted + n / 2, sorted + n);
-        return sorted[n / 2];
+    double gen_time() const { return median(recent_, count_); }
+    // The GPU time of the picture's stages for one frame from the source.
+    void add_stage_time(double seconds) {
+        if (seconds < 0) return;
+        stage_recent_[stage_count_ % kRecent] = seconds;
+        ++stage_count_;
     }
+    double stage_time() const { return median(stage_recent_, stage_count_); }
+    // The stages changed (DLSS 5 on or off, the order, the size): measured again.
+    void forget_stage_time() { stage_count_ = 0; }
     int choose(int wanted, double interval, double refresh_hz, double now, Why &why) {
         why = Why::None;
         if (wanted <= 1) return 1;
@@ -133,8 +148,8 @@ public:
         int m = display_fit(wanted, interval, refresh_hz);
         if (m < wanted) why = Why::Display;
         if (m <= 1) return 1;
-        const double g = gen_time();
-        while (m > 1 && !gpu_fits(m, interval, g)) {
+        const double g = gen_time(), st = stage_time();
+        while (m > 1 && !gpu_fits(m, interval, g, st)) {
             --m;
             why = Why::Gpu;
         }
@@ -143,8 +158,18 @@ public:
     }
 
 private:
+    static double median(const double *values, int count) {
+        const int n = std::min(count, kRecent);
+        if (n < 3) return 0;
+        double sorted[kRecent];
+        std::copy(values, values + n, sorted);
+        std::nth_element(sorted, sorted + n / 2, sorted + n);
+        return sorted[n / 2];
+    }
     double recent_[kRecent] = {};
     int count_ = 0;
+    double stage_recent_[kRecent] = {};
+    int stage_count_ = 0;
     double paused_until_ = -1;
 };
 

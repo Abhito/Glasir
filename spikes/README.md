@@ -17,18 +17,19 @@ the sources are test patterns and the prototype's clips.
 ## Build
 
 ```
-cmake -S spikes -B build/spikes -G "Visual Studio 18 2026" -A x64 -DGLASIR_NGX_SDK_DIR=<NGX SDK>
+cmake -S spikes -B build/spikes -G "Visual Studio 18 2026" -A x64
 cmake --build build/spikes --config Release
 ```
 
-`GLASIR_NGX_SDK_DIR` is a folder outside the repo with NVIDIA's NGX SDK
-`include\nvsdk_ngx*.h` and `lib\Windows_x86_64\x64\nvsdk_ngx_d.lib`
-(NVIDIA/DLSS on GitHub; NVIDIA's, never committed). Without it spike_ngx is
-skipped. The spikes use the dynamic CRT (NVIDIA's library needs it).
+Since the native engine's DLSS 5 (2026-12-13) spike_ngx needs no NVIDIA SDK:
+it uses Glasir's own declarations (`src/native/ngx_abi.h`), its own
+parameter block instead of NGX's core, and the engine's relay
+(`src/native/ngx_relay.cpp`). The measurements below were made with the
+SDK's core and library, as it was on 2026-12-12.
 
 ## A. DLSS 5 neural rendering hosted directly (`spike_ngx`)
 
-`spike_ngx.exe [--size WxH] [--frames N] [--engine DIR] [--seq DIR] [--save DIR]`
+`spike_ngx.exe [--size WxH] [--frames N] [--engine DIR] [--seq DIR] [--format rgba8|rgb10a2|rgba16f] [--save DIR]`
 
 Starts NGX's core on its own D3D12 device, loads `nvngx_dlssnr.dll` from
 `out\Glasir\engine` (read only; NGX's own files go to
@@ -73,10 +74,20 @@ What stood in the way, and what got past it:
   `GetModuleFileNameW` to say so; ScreenNative names its executable
   `nvngx.dll`.
 - **What works without patching anything**: a small relay DLL whose file
-  is named `nvngx.dll` (`spike_ngx/ngx_relay.cpp`, built into
+  is named `nvngx.dll` (now `src/native/ngx_relay.cpp`, built into
   `ngxhost\nvngx.dll`, in a folder of its own since NGX's loader also looks
   for its core under that name beside the exe) makes the five calls. The
   same calls from the exe itself fail (`--relay none`).
+- **No core at all** (2026-12-13): `Init_Ext` with a null parameter block
+  and an owned one for `CreateFeature` / `EvaluateFeature` (a class with
+  NGX's parameter interface, `ngx_abi.h`; its virtual functions' order
+  checked against NVIDIA's header in a scratch build) works the same.
+- **What the runtime takes** (`--format`, 2560x1440, 120 frames, the same
+  clip): `DLSSNR.Color` and `DLSSNR.Output` as RGBA8, R10G10B10A2 or
+  RGBA16F all evaluate (median 3.63, 3.80 and 4.00 ms; the outputs differ
+  from RGBA8's by a mean of 0.78 and 0.51 of 255). The native engine gives
+  it its R10G10B10A2 picture as it is for SDR, and an sRGB proxy of HDR10
+  (`src/native/dlss5.hlsl`).
 
 ## B. The D3D12 presenter (`spike_presenter`)
 

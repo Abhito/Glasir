@@ -2,7 +2,8 @@
 // The native engine's rules that need no GPU (src/native/native_util.h):
 // where the picture goes in the window, what each key does, the audio
 // messages' "+N"/"-N"/"N"; the stages' order (seams.h), what the FrameSlot
-// says about a frame it hands over, frame generation's clock (pacing.h),
+// says about a frame it hands over, whether a frame follows the one before,
+// frame generation's clock with the stages' GPU time (pacing.h),
 // the scaler's steps (scaler_d3d12.h); and glasir.ini's engine.backend and
 // video.enhance_before_upscale.
 #include <windows.h>
@@ -111,6 +112,61 @@ void pacing_tests() {
     expect(gov.choose(2, I, 120, 2, why) == 1 && why == Why::Gpu, "governor: 30 ms a frame: paused");
     expect(gov.choose(2, I, 120, 4, why) == 1 && why == Why::Gpu, "governor: still paused 2 s later");
     expect(gov.choose(2, I, 120, 7.5, why) == 2, "governor: tries again after 5 s (measures anew)");
+
+    // The stages' GPU time (DLSS 5's above all) counts: they run once for each
+    // frame from the source, the frames in between m - 1 times.
+    expect(gpu_fits(2, I, 0.003, 0.020), "gpu: stages 20 ms + 3 ms in between fit 80 % of 33 ms");
+    expect(!gpu_fits(2, I, 0.003, 0.025), "gpu: stages 25 ms + 3 ms in between do not");
+    expect(gpu_fits(2, 1.0 / 60, 0.001, 0.003), "gpu: DLSS 5 at 3 ms + 1 ms fits 60 fps x2");
+    expect(!gpu_fits(4, 1.0 / 60, 0.001, 0.012), "gpu: 12 ms stages + 3 x 1 ms do not fit 60 fps x4");
+    expect(gpu_fits(3, 1.0 / 60, 0.001, 0.010), "gpu: 10 ms stages + 2 x 1 ms fit 60 fps x3");
+    expect(close_to(schedule_start(10, 0.003, 0.001), 10.004), "schedule: starts once the stages and one in between are made");
+    expect(close_to(schedule_start(10, -1, 0), 10), "schedule: no negative times");
+
+    FrameGenGovernor staged;
+    for (int i = 0; i < 9; ++i) staged.add_gen_time(0.001);
+    expect(staged.choose(4, 1.0 / 30, 120, 0, why) == 4, "governor: 1 ms in between, no stage time: 4x");
+    for (int i = 0; i < 2; ++i) staged.add_stage_time(0.030);
+    expect(close_to(staged.stage_time(), 0) && staged.choose(4, 1.0 / 30, 120, 0, why) == 4,
+           "governor: stage time counts from three measurements");
+    for (int i = 0; i < 7; ++i) staged.add_stage_time(0.020);
+    expect(close_to(staged.stage_time(), 0.020), "governor: the stages' median GPU time");
+    expect(staged.choose(4, 1.0 / 30, 120, 0, why) == 4 && why == Why::None,
+           "governor: 20 ms stages + 3 x 1 ms fit 4x of 30 fps");
+    for (int i = 0; i < 9; ++i) staged.add_stage_time(0.025);
+    expect(staged.choose(4, 1.0 / 30, 120, 0, why) == 2 && why == Why::Gpu,
+           "governor: 25 ms stages: 4x falls to 2x, the GPU");
+    for (int i = 0; i < 9; ++i) staged.add_stage_time(0.030);
+    expect(staged.choose(2, 1.0 / 30, 120, 1, why) == 1 && why == Why::Gpu, "governor: 30 ms stages: paused");
+    staged.forget_stage_time();
+    expect(close_to(staged.stage_time(), 0), "governor: forget_stage_time (DLSS 5 off, a new size) measures again");
+
+    // StageFrame::follows (seams.h, "Time").
+    IntervalMeter m2;
+    bool first = stage_follows(true, true, m2.push(0.0));
+    bool steady = true;
+    for (int i = 1; i <= 5; ++i) steady = stage_follows(true, true, m2.push(i / 30.0)) && steady;
+    const bool after_pause = stage_follows(true, true, m2.push(5 / 30.0 + 1.0));
+    expect(!first && steady && !after_pause, "follows: not the first frame, then each at the rate, not after a pause");
+    expect(stage_follows(true, false, false), "follows: a keepalive (the same picture) follows");
+    expect(!stage_follows(false, false, true), "follows: the same frame made again for a setting does not");
+}
+
+struct CountingStage : IStage {
+    int released = 0, forgotten = 0;
+    const char *name() const override { return "counting"; }
+    bool active() const override { return true; }
+    FrameDesc record(const StageFrame &f) override { return f.input; }
+    void release() override { ++released; }
+    void forget() override { ++forgotten; }
+};
+
+void stage_interface_tests() {
+    CountingStage stage;
+    IStage &s = stage;
+    s.forget();
+    s.shutdown();
+    expect(stage.forgotten == 1 && stage.released == 1, "IStage: forget() is the stage's; shutdown() releases by default");
 }
 
 void scale_tests() {
@@ -150,6 +206,7 @@ int main() {
     stage_tests();
     frame_slot_tests();
     pacing_tests();
+    stage_interface_tests();
     scale_tests();
 
     // 16:9 on an ultrawide: bars left and right (the owner's 3440x1440).

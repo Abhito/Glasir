@@ -22,7 +22,6 @@ State g_state;
 
 float column() { return ImGui::GetFontSize() * 4.4f; }
 
-constexpr const char *kNotYet = "Not in the native engine yet: engine.backend = classic has it.";
 const char *const kSharpenNames[] = {"", "Low", "Medium", "High"};
 
 }  // namespace
@@ -36,11 +35,16 @@ std::string picture_line(const MenuModel &m) {
     std::string out = text;
     std::string by = m.scaling_way;
     if (m.sharpen > 0) by += std::string(by.empty() ? "" : ", ") + "Sharpen " + kSharpenNames[std::min(m.sharpen, 3)];
+    // In the order it happens: DLSS 5 on the capture before the scaling, or
+    // on the scaled picture after it.
+    const bool dlss5 = m.dlss5 && m.dlss5_state == "on";
+    if (dlss5 && m.enhance_first) out += ", DLSS 5";
     if (m.place_w > 0 && (std::abs(m.place_w - m.video_w) > 2 || std::abs(m.place_h - m.video_h) > 2)) {
         std::snprintf(text, sizeof(text), " \xE2\x86\x92 %dx%d", m.place_w, m.place_h);
         out += text;
     }
     if (!by.empty()) out += " (" + by + ")";
+    if (dlss5 && !m.enhance_first) out += ", DLSS 5";
     return out;
 }
 
@@ -85,11 +89,15 @@ void draw_menu(const MenuModel &m, MenuChanges &c, float scale, bool opened) {
     ui::section("PICTURE");
     ui::begin_card("picture");
     {
-        ImGui::BeginDisabled();
-        bool off = false;
-        ui::toggle("DLSS 5", &off);
-        ImGui::EndDisabled();
-        ui::note(kNotYet);
+        bool on = m.dlss5;
+        if (ui::toggle("DLSS 5", &on,
+                       "NVIDIA's neural rendering on the picture: more detail and cleaner edges, for a few "
+                       "milliseconds of GPU time a frame. RTX 30, 40 and 50 series. F6 switches it for the session."))
+            c.dlss5 = on;
+        if (m.dlss5 && m.dlss5_state == "unavailable" && !m.dlss5_why.empty()) {
+            const std::string why = "Not running: " + m.dlss5_why + ".";
+            ui::note(why.c_str());
+        }
     }
     {
         if (!m.framegen_available) ImGui::BeginDisabled();
@@ -164,7 +172,7 @@ void draw_menu(const MenuModel &m, MenuChanges &c, float scale, bool opened) {
                        "Runs DLSS 5 on the capture at its own size, then scales it. Off: the picture is scaled "
                        "first and DLSS 5 runs at the screen's size, as in the classic engine."))
             c.enhance_first = first;
-        if (m.enhance_first) ui::note("Not used now: DLSS 5 is not in the native engine yet.");
+        if (m.enhance_first && !(m.dlss5 && m.dlss5_state == "on")) ui::note("Not used now: DLSS 5 is off.");
     }
     if (m.hdr && m.windows_hdr_off)
         ui::warn("Windows HDR is off on this display. Press Win+Alt+B or turn on Use HDR in Windows Display settings.");
@@ -214,7 +222,7 @@ void draw_menu(const MenuModel &m, MenuChanges &c, float scale, bool opened) {
     ImGui::SameLine();
     if (ImGui::Button("Quit Glasir", ImVec2(half, 0))) c.quit = true;
     ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 0.85f);
-    ui::note("Tab or Esc closes \xC2\xB7 F7 HUD \xC2\xB7 F8 frame generation \xC2\xB7 S screenshot \xC2\xB7 "
+    ui::note("Tab or Esc closes \xC2\xB7 F6 DLSS 5 \xC2\xB7 F7 HUD \xC2\xB7 F8 frame generation \xC2\xB7 S screenshot \xC2\xB7 "
              "F9 bug report");
     ImGui::PopFont();
     ImGui::End();

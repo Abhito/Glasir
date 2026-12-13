@@ -34,6 +34,7 @@ public:
     bool init(ID3D12Device *device, std::string &why) override;
     FrameDesc record(const StageFrame &f) override;
     void release() override;
+    void shutdown() override;
     int multiplier() const override { return multiplier_; }
     bool ready() const override { return active() && kept_ >= 2; }
     bool generate(Gpu &gpu, float t, int index, int multiplier, FrameDesc &out) override;

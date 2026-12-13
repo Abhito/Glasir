@@ -10,12 +10,16 @@
 // due. Then:
 //
 // - a new frame from the source (or a setting that changes the picture):
-//   converted (presenter.h), then the stages in their order (seams.h:
-//   Upscale -> Enhance, or Enhance -> Upscale), and the result kept. A
-//   redraw of the overlay presents the kept picture again: no stage runs;
+//   converted (presenter.h), whether it follows the one before (pacing.h's
+//   meter, before any stage runs: DLSS 5's history and frame generation's
+//   pair start again when not), then the stages in their order (seams.h:
+//   Upscale -> Enhance, or Enhance -> Upscale; the enhancer is DLSS 5,
+//   dlss5_stage.h), timed on the GPU, and the result kept. A redraw of the
+//   overlay presents the kept picture again: no stage runs;
 // - frame generation (fg_interp_stage.h) on: for each new frame that
 //   follows the one before at the source's rate, m - 1 frames in between
-//   and then the real frame, a step of interval / m apart (pacing.h). A
+//   and then the real frame, a step of interval / m apart (pacing.h), the
+//   first once the stages (scaling, DLSS 5) and it are made. A
 //   keepalive (dedup's repeat of a still picture) is the kept picture:
 //   nothing runs and nothing is drawn for it;
 // - present: with tearing (sync interval 0) only while the display runs
@@ -24,6 +28,10 @@
 // The window's thread builds the overlay (Dear ImGui) and hands over
 // copies of its draw lists; the render thread draws them into the overlay
 // textures once and puts them on every frame until the next.
+//
+// stop(): the thread ends, the GPU is flushed, then the stages' shutdown()
+// in a fixed order (frame generation, DLSS 5, the test stage, the scaling)
+// while the presenter's device and queues are alive.
 #pragma once
 #include <windows.h>
 
@@ -37,7 +45,9 @@
 
 #include <imgui.h>
 
+#include "dlss5_stage.h"
 #include "fg_interp_stage.h"
+#include "gpu_timer.h"
 #include "nv_low_latency.h"
 #include "pacing.h"
 #include "presenter.h"
@@ -75,6 +85,7 @@ struct RenderSettings {
     float paper_white = 203.0f;
     ScalerConfig scaler;
     bool enhance_first = false;  // [video] enhance_before_upscale
+    bool dlss5 = false;          // DLSS 5 switched on (F6, the menu, [dlss5] enabled)
     bool framegen = true;
     int multiplier = 2;
     bool framegen_fast = false;
@@ -99,6 +110,14 @@ struct RenderStatus {
     std::string framegen_why;           // why paused or fewer than asked (words)
     int framegen_now = 1;               // frames shown for each of the source's now
     std::string order;
+    std::string dlss5 = "off";          // off, on, unavailable
+    std::string dlss5_why;              // why unavailable (words)
+    std::string dlss5_way;              // "R10G10B10A2" or "PQ proxy"
+    UINT dlss5_w = 0, dlss5_h = 0;      // the size it runs at
+    UINT64 dlss5_evaluates = 0, dlss5_resets = 0;
+    // GPU time (ms, median of the last second's frames): DLSS 5 (all of it,
+    // its motion vectors, its evaluate), the scaling, and the stages together.
+    double dlss5_ms = 0, dlss5_motion_ms = 0, dlss5_evaluate_ms = 0, upscale_ms = 0, stages_ms = 0;
     UINT64 test_runs = 0;
     UINT test_w = 0, test_h = 0;
     UINT64 dropped_uploads = 0;
@@ -166,9 +185,21 @@ private:
     PassThroughEnhancer passthrough_;
     TestEnhancer test_;
     bool test_stage_ = false;
+    Dlss5Stage dlss5_;
     FgInterpStage framegen_;
-    bool scaler_ok_ = false, test_ok_ = false, fg_tried_ = false, fg_ok_ = false;
-    IEnhancer *enhancer_ = nullptr;
+    bool scaler_ok_ = false, test_ok_ = false, fg_tried_ = false, fg_ok_ = false, dlss5_tried_ = false;
+    IEnhancer *enhancer() { return test_ok_ ? static_cast<IEnhancer *>(&test_) : dlss5_.active() ? static_cast<IEnhancer *>(&dlss5_) : &passthrough_; }
+    void forget_all();
+    void take_times();
+    GpuTimer<3> stage_timer_;  // before the stages, after the first, after the second
+    bool stage_timer_ok_ = false;
+    std::vector<double> upscale_ms_, enhance_ms_, stages_ms_, dlss5_total_ms_, dlss5_motion_ms_, dlss5_eval_ms_;
+    double last_times_ = 0, last_dlss5_log_ = 0;
+    struct Medians {
+        double upscale = 0, stages = 0, dlss5 = 0, motion = 0, evaluate = 0;
+    } medians_;
+    UINT64 dlss5_logged_ = 0;
+    bool follows_ = false;    // the newest new frame follows the one before (meter_)
     FrameDesc picture_;       // the stages' result for the newest frame (kept)
     bool rerun_ = false;      // a setting changed: the stages again on the same frame
     bool redraw_ = true;      // the overlay changed: present the kept picture again

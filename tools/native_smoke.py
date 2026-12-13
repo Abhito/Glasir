@@ -10,7 +10,10 @@ PrintWindow, never a copy of the screen.
 
     python tools/native_smoke.py                  # all of them
     python tools/native_smoke.py play colours     # some: play, hdr, switch, overlay, colours,
-                                                  # seam, order, scaling, framegen
+                                                  # seam, order, scaling, framegen, heap, dlss5
+
+DLSS 5 is off in every check but dlss5 ([dlss5] enabled = auto would switch
+it on with an RTX GPU and change the pictures the others compare).
 
 play      NV12, YUY2, UYVY and P010 (SDR) play at the source's rate; clean exit
 hdr       P010 HDR10: shown as HDR, the swap chain HDR10 where Windows HDR is on
@@ -36,6 +39,17 @@ framegen  fg_interp 2x on a 30 fps source with dedup: about 60 frames shown a
           second, every other one made in between; F8 switches it off and on
           while playing; 3x and 4x (provided as is, not recommended: as many
           as hold, at least 2x); the time between presents; clean exit
+heap      the Direct3D 12 debug layer with GPU-based validation on
+          (GLASIR_D3D12_DEBUG=2, its messages in glasir.log): the menu open over a moving picture that FSR 1
+          scales, frame generation off (the overlay drawn into a list the
+          scaler's heap was bound on): no errors
+dlss5     DLSS 5 (needs an RTX GPU and engine\nvngx_dlssnr.dll): on a still
+          textured picture it changes it (against F6 off) without moving its
+          levels, SDR and P010 HDR10 (highlights kept); on a moving one it runs
+          once a frame with GPU time measured, F6 switches it off and on, both
+          orders (its size follows), with 2x frame generation on a 30 fps
+          source (~60 shown); the motion vectors of a pan (GLASIR_DLSS5_MV_LOG);
+          clean exit
 """
 import argparse
 import ctypes
@@ -109,7 +123,7 @@ class Run:
         command = [os.path.join(APP, 'Glasir.exe'), '--engine', 'native', '--no-dialogs', '--input-raw', '-',
                    '--raw-format', fmt, '--set', f'capture.width={self.width}', '--set',
                    f'capture.height={self.height}', '--set', f'capture.fps={fps:g}', '--set', 'window.mode=windowed',
-                   '--set', 'window.hud=0']
+                   '--set', 'window.hud=0', '--set', 'dlss5.enabled=off']
         for s in sets:
             command += ['--set', s]
         self.glasir = subprocess.Popen(command, stdin=self.ffmpeg.stdout, env=dict(os.environ, **(env or {})))
@@ -620,9 +634,183 @@ def check_framegen(_):
     return good
 
 
+def check_heap(_):
+    # A moving 640x360 picture that FSR 1 scales to 1280x720 (the scaler binds
+    # its own heap in the list the overlay is then drawn into), frame
+    # generation off (no submission in between), the menu open.
+    r = Run('nv12', size='640x360', sets=['video.mode=sdr', 'video.scaling=fsr', 'framegen.enabled=0'],
+            source='testsrc2=size=640x360:rate=30', env={'GLASIR_D3D12_DEBUG': '2'})
+    time.sleep(1.5)
+    r.ipc('set_property', 'geometry', '1280x720')
+    time.sleep(1.0)
+    way = r.ipc.user('scaling-way') or ''
+    runs0 = r.ipc.user('stage-runs') or 0
+    r.ipc('keypress', 'TAB')
+    time.sleep(3.0)
+    menu_frames, runs1 = r.ipc.user('menu-frames') or 0, r.ipc.user('stage-runs') or 0
+    hwnd = int(r.ipc.get('window-id'))
+    shot = print_window(hwnd)
+    r.ipc('keypress', 'TAB')
+    time.sleep(0.5)
+    errors = r.ipc.user('d3d12-errors')
+    code = r.finish()
+    debug_on = any('debug layer on' in line for line in log_lines())
+    msgs = [line for line in log_lines() if 'D3D12 ERROR' in line]
+    for line in msgs[:5]:
+        print('   log: ' + line)
+    menu_drawn = shot[:, int(shot.shape[1] * 0.75):].std() > 10
+    good = (debug_on and errors == 0 and way.startswith('FSR 1') and menu_frames > 100 and runs1 - runs0 > 60 and
+            menu_drawn and clean_exit(code))
+    print(f'  debug layer {"on" if debug_on else "NOT on"}; {way}, menu open 3 s: {menu_frames} menu frames, '
+          f'{runs1 - runs0} stage runs, menu {"drawn" if menu_drawn else "NOT drawn"}; D3D12 errors {errors}; '
+          f'exit {code}: {"ok" if good else "FAIL"}')
+    return good
+
+
+# A still, textured picture (for the motion vectors: block matching needs texture).
+TEXTURE = 'testsrc2=size={size}:rate=30,noise=alls=40,loop=loop=-1:size=1:start=0'
+
+
+def luma_levels(img, hdr):
+    y = img @ np.array([0.2627, 0.6780, 0.0593] if hdr else [0.2126, 0.7152, 0.0722])
+    return [float(np.percentile(y, q)) for q in (1, 50, 99, 99.9)]
+
+
+# The still for DLSS 5's levels: testsrc2 at a third of its saturation. The
+# model remakes pure primaries (testsrc2's green comes out (84, 210, 49)),
+# which a game never shows it; on this, as on game frames, it changes little.
+SOFT_STILL = 'testsrc2=size={size}:rate=30,hue=s=0.35,loop=loop=-1:size=1:start=0'
+# HDR: the same picture mastered as HDR10 (BT.2020, PQ) with its white at
+# 1000 nits, past the proxy's shoulder. Played as HDR10 without that, BT.709
+# numbers become BT.2020's widest primaries.
+HDR10_MASTER = ('format=gbrpf32le,zscale=tin=iec61966-2-1:pin=bt709:min=gbr:rin=full:t=smpte2084:p=bt2020:'
+                'm=bt2020nc:r=tv:npl=1000')
+
+
+def dlss5_still(kind):
+    """DLSS 5 against F6 off on a still picture: changed, its levels kept."""
+    fmt = 'nv12' if kind == 'sdr' else 'p010'
+    r = Run(fmt, size='1280x720', sets=['video.mode=' + kind, 'video.rtx_hdr=0', 'frames.dedup=0',
+                                        'framegen.enabled=0', 'dlss5.enabled=on'],
+            source=SOFT_STILL.format(size='1280x720'),
+            vf='scale=out_color_matrix=bt709:out_range=tv' if kind == 'sdr' else HDR10_MASTER)
+    time.sleep(1.5)
+    r.ipc('set_property', 'geometry', '1280x720')
+    on_state = wait_for(r, 'dlss5', 'on', 10)
+    time.sleep(2.0)  # the model's history settles
+    way, size = r.ipc.user('dlss5-input'), r.ipc.user('dlss5-size')
+    on = take_screenshot(r)
+    r.ipc('keypress', 'F6')
+    off_state = wait_for(r, 'dlss5', 'off')
+    time.sleep(2.5)  # past the toast
+    off = take_screenshot(r)
+    r.ipc('keypress', 'F6')
+    again = wait_for(r, 'dlss5', 'on')
+    e0 = r.ipc.user('dlss5-evaluates') or 0
+    time.sleep(1.5)
+    e1 = r.ipc.user('dlss5-evaluates') or 0
+    code = r.finish()
+    if on is None or off is None:
+        print(f'  {kind} still: no screenshot: FAIL')
+        return False
+    diff = np.abs(on - off).mean()
+    lon, loff = luma_levels(on, kind == 'hdr'), luma_levels(off, kind == 'hdr')
+    # The middle and the highlights where they were (HDR: not clipped or washed out by the proxy).
+    kept = all(abs(a - b) <= max(6.0, 0.05 * b) for a, b in zip(lon[1:], loff[1:])) and abs(on.mean() - off.mean()) < 4
+    good = (on_state and off_state and again and e1 - e0 > 20 and 0.5 < diff < 12 and on.std() > 20 and kept and
+            way == ('PQ proxy' if kind == 'hdr' else 'R10G10B10A2') and size == '1280x720' and clean_exit(code))
+    print(f'  {kind} still: input {way} at {size}; DLSS 5 vs F6 off: mean |diff| {diff:.2f} (8-bit, tone-mapped for '
+          f'HDR); luma p1/p50/p99/p99.9 on {[round(v, 1) for v in lon]} off {[round(v, 1) for v in loff]}; '
+          f'F6 off {off_state}, on again {again} ({e1 - e0} evaluates in 1.5 s); exit {code}: '
+          f'{"ok" if good else "FAIL"}')
+    return good
+
+
+def dlss5_moving(kind):
+    """A pan, both orders, F6, with 2x frame generation; timings and the motion vectors."""
+    fmt = 'nv12' if kind == 'sdr' else 'p010'
+    # 640x360 in a 1280x720 window: upscale first runs DLSS 5 at 1280x720, enhance first at 640x360.
+    # 2 px a frame to the left at 30 fps.
+    src = TEXTURE.format(size='640x360') + ',scroll=h=0.003125'
+    r = Run(fmt, size='640x360', fps=60, game_fps=30,
+            sets=['video.mode=' + kind, 'video.rtx_hdr=0', 'frames.dedup=1', 'framegen.enabled=1',
+                  'framegen.multiplier=2', 'dlss5.enabled=on', 'video.scaling=fsr'],
+            source=src, vf='scale=out_color_matrix=bt709:out_range=tv' if kind == 'sdr' else HDR10_MASTER,
+            env={'GLASIR_DLSS5_MV_LOG': '1'})
+    time.sleep(1.5)
+    r.ipc('set_property', 'geometry', '1280x720')
+    wait_for(r, 'dlss5', 'on', 10)
+    time.sleep(3.0)
+
+    def measure(seconds):
+        keys = ('presented', 'generated', 'dlss5-evaluates')
+        a = [r.ipc.user(k) or 0 for k in keys] + [r.ipc.get('estimated-frame-number') or 0, time.time()]
+        time.sleep(seconds)
+        b = [r.ipc.user(k) or 0 for k in keys] + [r.ipc.get('estimated-frame-number') or 0, time.time()]
+        dt = b[4] - a[4]
+        return {'shown': (b[0] - a[0]) / dt, 'between': (b[1] - a[1]) / dt, 'dlss5': (b[2] - a[2]) / dt,
+                'new': (b[3] - a[3]) / dt, 'iv': r.ipc.user('present-intervals') or {},
+                'ms': r.ipc.user('dlss5-ms') or 0, 'mv': r.ipc.user('dlss5-motion-ms') or 0,
+                'stages': r.ipc.user('stages-ms') or 0, 'size': r.ipc.user('dlss5-size'),
+                'fg': r.ipc.user('framegen'), 'now': r.ipc.user('framegen-now')}
+
+    up = measure(4)
+    r.ipc('script-message', 'glasir-order', 'enhance-first')
+    time.sleep(2.0)
+    first = measure(3)
+    r.ipc('script-message', 'glasir-order', 'upscale-first')
+    time.sleep(2.0)
+    back = measure(2)
+    r.ipc('keypress', 'F6')
+    wait_for(r, 'dlss5', 'off')
+    time.sleep(2.0)
+    off = measure(2)
+    r.ipc('keypress', 'F6')
+    wait_for(r, 'dlss5', 'on')
+    time.sleep(2.0)
+    again = measure(2)
+    resets = r.ipc.user('dlss5-resets')
+    code = r.finish()
+    mv = []
+    for line in log_lines():
+        if 'DLSS 5 motion vectors: median (' in line:
+            x, y = line.split('median (')[1].split(')')[0].split(',')
+            mv.append((float(x), float(y)))
+    for name, m in (('upscale first', up), ('enhance first', first), ('back', back), ('F6 off', off),
+                    ('F6 on again', again)):
+        iv = m['iv']
+        print(f'  {kind} {name}: DLSS 5 {m["dlss5"]:.1f}/s at {m["size"]}, GPU {m["ms"]:.2f} ms (motion vectors '
+              f'{m["mv"]:.2f}), stages {m["stages"]:.2f} ms; shown {m["shown"]:.1f}/s ({m["new"]:.1f} new, '
+              f'{m["between"]:.1f} in between, frame generation {m["fg"]} {m["now"]}x); between presents '
+              f'{iv.get("mean", 0):.2f} ms mean, {iv.get("sd", 0):.2f} sd, {iv.get("max", 0):.2f} max')
+    # The pan is 2 px a frame of the 640x360 capture: 4 px at 1280x720 (upscale first), 2 at 640x360.
+    mv_ok = len(mv) >= 3 and any(abs(x - 4) < 0.6 and abs(y) < 0.3 for x, y in mv) and \
+        any(abs(x - 2) < 0.4 and abs(y) < 0.3 for x, y in mv)
+    print(f'  {kind} motion vectors (median, every 2 s): {mv}; history resets {resets}')
+
+    # Steps about as even with DLSS 5 as without it. A window at a fixed
+    # refresh rate puts presents on its vblanks (60 a second on 165 Hz cannot
+    # be even): the spread is mostly the display's, 3.7-5 ms sd either way.
+    def fg_ok(m):
+        return (abs(m['shown'] - 60) < 7 and abs(m['between'] - 30) < 5 and
+                m['iv'].get('sd', 99) <= off['iv'].get('sd', 0) * 1.25 + 1.0)
+
+    good = (up['size'] == '1280x720' and first['size'] == '640x360' and back['size'] == '1280x720' and
+            abs(up['dlss5'] - 30) < 4 and abs(first['dlss5'] - 30) < 4 and off['dlss5'] < 0.5 and
+            abs(again['dlss5'] - 30) < 4 and up['ms'] > 0 and up['mv'] > 0 and up['stages'] >= up['ms'] * 0.9 and
+            fg_ok(up) and fg_ok(first) and fg_ok(off) and fg_ok(again) and mv_ok and clean_exit(code))
+    print(f'  {kind} moving: exit {code}: {"ok" if good else "FAIL"}')
+    return good
+
+
+def check_dlss5(_):
+    results = [dlss5_still('sdr'), dlss5_still('hdr'), dlss5_moving('sdr'), dlss5_moving('hdr')]
+    return all(results)
+
+
 CHECKS = {'play': check_play, 'hdr': check_hdr, 'switch': check_switch, 'colours': check_colours,
           'overlay': check_overlay, 'seam': check_seam, 'order': check_order, 'scaling': check_scaling,
-          'framegen': check_framegen}
+          'framegen': check_framegen, 'heap': check_heap, 'dlss5': check_dlss5}
 
 
 def main():

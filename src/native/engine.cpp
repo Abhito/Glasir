@@ -88,6 +88,10 @@ struct Status {
     UINT64 new_frames = 0, presented = 0, dropped = 0, generated = 0, keepalives = 0, stage_runs = 0;
     double shown_fps = 0, refresh_hz = 0;
     std::string upscaler, scaling_way, sharpen = "off", order, framegen = "off", framegen_why;
+    std::string dlss5 = "off", dlss5_why, dlss5_way;
+    UINT dlss5_w = 0, dlss5_h = 0;
+    UINT64 dlss5_evaluates = 0, dlss5_resets = 0;
+    double dlss5_ms = 0, dlss5_motion_ms = 0, dlss5_evaluate_ms = 0, upscale_ms = 0, stages_ms = 0;
     int scale_to = 0, multiplier = 2, framegen_now = 1;
     bool tearing_now = false;
     double interval_mean = 0, interval_sd = 0, interval_max = 0;
@@ -149,6 +153,7 @@ private:
     void build_overlay(bool force);
     void apply(const MenuChanges &changes);
     void set_framegen(bool on, bool say);
+    void set_dlss5(bool on, bool say, bool keep);
     void set_multiplier(int m);
     void set_scaling(int s);
     void set_sharpen(int s);
@@ -175,7 +180,7 @@ private:
     // The picture's stages, as the menu and the keys leave them.
     Scaling scaling_ = Scaling::Mpv;
     int sharpen_ = 0, scale_to_ = 0, multiplier_ = 2;
-    bool enhance_first_ = false, framegen_ = true;
+    bool enhance_first_ = false, framegen_ = true, dlss5_ = false;
     UINT64 output_check_ = 0;
     std::shared_ptr<OverlayFrame> overlay_;
     UINT64 overlay_generation_ = 0;
@@ -221,6 +226,7 @@ private:
     POINT last_mouse_{-1, -1};
     bool cursor_hidden_ = false;
     std::string last_framegen_;  // the render thread's state, as last logged
+    std::string last_dlss5_;     // ... DLSS 5's
 
     // IPC: commands for the engine's thread, and what it reads.
     std::mutex cmd_m_;
@@ -490,7 +496,7 @@ void Engine::act(Action a) {
         save("window", "hud", hud_ ? "1" : "0");
         toast(hud_ ? "HUD on" : "HUD off", 1.0);
         break;
-    case Action::Dlss5: toast("DLSS 5 is not in the native engine yet", 2.5); break;
+    case Action::Dlss5: set_dlss5(!dlss5_, true, false); break;  // F6: for the session, as in the classic engine
     case Action::FrameGen: set_framegen(!framegen_, true); break;
     case Action::BugReport: bug_report(); break;
     case Action::None: break;
@@ -550,6 +556,7 @@ RenderSettings Engine::render_settings() const {
     s.scaler.target_lines = scale_to_;
     s.scaler.sharpen = sharpen_;
     s.enhance_first = enhance_first_;
+    s.dlss5 = dlss5_;
     s.framegen = framegen_;
     s.multiplier = multiplier_;
     s.framegen_fast = c_.framegen_fast;
@@ -566,6 +573,18 @@ void Engine::set_framegen(bool on, bool say) {
     framegen_ = on;
     save("framegen", "enabled", on ? "1" : "0");
     if (say) toast(on ? "Frame generation: on" : "Frame generation: off");
+    push_settings();
+}
+
+// keep: saved to glasir.ini (the menu, as the classic menu does); F6 is for the session.
+void Engine::set_dlss5(bool on, bool say, bool keep) {
+    if (on && rs_.dlss5 == "unavailable" && dlss5_) {
+        if (say) toast("DLSS 5 cannot run here: " + rs_.dlss5_why, 4.0);
+        return;
+    }
+    dlss5_ = on;
+    if (keep) save("dlss5", "enabled", on ? "on" : "off");
+    if (say) toast(on ? "DLSS 5: on" : "DLSS 5: off");
     push_settings();
 }
 
@@ -790,6 +809,10 @@ void Engine::command(const std::vector<std::string> &w) {
         } else if (m == "glasir-framegen") {
             const bool on = a == "toggle" ? !framegen_ : yes(a);
             if (on != framegen_) set_framegen(on, arg(at + 2) != "quiet");
+        } else if (m == "glasir-dlss5") {
+            // As F6 (for the session); "quiet" without a toast.
+            const bool on = a == "toggle" ? !dlss5_ : yes(a);
+            if (on != dlss5_) set_dlss5(on, arg(at + 2) != "quiet", false);
         } else if (m == "glasir-multiplier") {
             set_multiplier(std::atoi(a.c_str()));
         }
@@ -881,6 +904,20 @@ std::optional<std::string> Engine::property(const std::string &name) {
     if (key == "framegen-why") return str(s.framegen_why);
     if (key == "framegen-now") return num(s.framegen_now);
     if (key == "multiplier") return num(s.multiplier);
+    if (key == "dlss5") return str(s.dlss5);
+    if (key == "dlss5-why") return str(s.dlss5_why);
+    if (key == "dlss5-input") return str(s.dlss5_way);
+    if (key == "dlss5-size") return str(s.dlss5_w ? std::format("{}x{}", s.dlss5_w, s.dlss5_h) : std::string());
+    if (key == "dlss5-evaluates") return num(double(s.dlss5_evaluates));
+    if (key == "dlss5-resets") return num(double(s.dlss5_resets));
+    // GPU time, ms (medians over a second): DLSS 5, its motion vectors, its
+    // evaluate; the scaling; the stages together (what frame generation counts in).
+    if (key == "dlss5-ms") return num(s.dlss5_ms);
+    if (key == "dlss5-motion-ms") return num(s.dlss5_motion_ms);
+    if (key == "dlss5-evaluate-ms") return num(s.dlss5_evaluate_ms);
+    if (key == "upscale-ms") return num(s.upscale_ms);
+    if (key == "stages-ms") return num(s.stages_ms);
+    if (key == "d3d12-errors") return num(double(Presenter::debug_errors()));
     if (key == "test-runs") return num(double(s.test_runs));
     if (key == "test-input") return str(s.test_input);
     if (key == "tearing-now") return flag(s.tearing_now);
@@ -916,6 +953,18 @@ void Engine::publish() {
     s.framegen_why = rs_.framegen_why;
     s.framegen_now = rs_.framegen_now;
     s.multiplier = multiplier_;
+    s.dlss5 = rs_.dlss5;
+    s.dlss5_why = rs_.dlss5_why;
+    s.dlss5_way = rs_.dlss5_way;
+    s.dlss5_w = rs_.dlss5_w;
+    s.dlss5_h = rs_.dlss5_h;
+    s.dlss5_evaluates = rs_.dlss5_evaluates;
+    s.dlss5_resets = rs_.dlss5_resets;
+    s.dlss5_ms = rs_.dlss5_ms;
+    s.dlss5_motion_ms = rs_.dlss5_motion_ms;
+    s.dlss5_evaluate_ms = rs_.dlss5_evaluate_ms;
+    s.upscale_ms = rs_.upscale_ms;
+    s.stages_ms = rs_.stages_ms;
     s.tearing_now = rs_.tearing_now;
     s.interval_mean = rs_.interval_mean;
     s.interval_sd = rs_.interval_sd;
@@ -993,6 +1042,9 @@ MenuModel Engine::model() const {
     m.scale_to = scale_to_;
     m.enhance_first = enhance_first_;
     m.scaling_way = rs_.scaling_way;
+    m.dlss5 = dlss5_;
+    m.dlss5_state = rs_.dlss5;
+    m.dlss5_why = rs_.dlss5_why;
     m.framegen = framegen_;
     m.framegen_available = rs_.framegen != "unavailable";
     m.framegen_state = rs_.framegen;
@@ -1097,6 +1149,7 @@ void Engine::apply(const MenuChanges &changes) {
     if (changes.sharpen) set_sharpen(*changes.sharpen);
     if (changes.scale_to) set_scale_to(*changes.scale_to);
     if (changes.enhance_first) set_enhance_first(*changes.enhance_first);
+    if (changes.dlss5) set_dlss5(*changes.dlss5, false, true);
     if (changes.framegen) set_framegen(*changes.framegen, false);
     if (changes.multiplier) set_multiplier(*changes.multiplier);
     if (changes.close) open_menu(false);
@@ -1128,6 +1181,14 @@ void Engine::periodic() {
         if (rs_.framegen == "unavailable" && framegen_ && !last_framegen_.empty())
             toast("Frame generation cannot run here: " + rs_.framegen_why, 4.0);
         last_framegen_ = fg;
+    }
+    // DLSS 5's, the same way.
+    const std::string d5 = rs_.dlss5 + (rs_.dlss5_why.empty() ? "" : ": " + rs_.dlss5_why);
+    if (d5 != last_dlss5_) {
+        if (!last_dlss5_.empty() || rs_.dlss5 != "off") log(L"native: DLSS 5 {}", widen(d5));
+        if (rs_.dlss5 == "unavailable" && dlss5_ && !last_dlss5_.empty())
+            toast("DLSS 5 cannot run here: " + rs_.dlss5_why, 4.0);
+        last_dlss5_ = d5;
     }
     if (now - last_periodic_ >= 0.5) {
         last_periodic_ = now;
@@ -1177,6 +1238,7 @@ int Engine::run(std::wstring &error) {
     sharpen_ = std::clamp(c_.sharpen, 0, 3);
     scale_to_ = std::max(0, c_.scale_to);
     enhance_first_ = c_.enhance_first;
+    dlss5_ = c_.dlss5;
     framegen_ = c_.framegen;
     multiplier_ = std::clamp(c_.multiplier, 2, 4);
     if (!create_window(error)) return 1;
@@ -1195,7 +1257,8 @@ int Engine::run(std::wstring &error) {
         widen(stage_order_name(enhance_first_)), scaling_ == Scaling::Mpv ? L"Lanczos" : L"FSR 1",
         int(scaling_) >= 2 ? L" (the classic engine's mode falls back to FSR 1 here)" : L"", widen(kSharpen[sharpen_]),
         scale_to_ > 0 ? std::to_wstring(scale_to_) : std::wstring(L"off"),
-        c_.test_stage ? L"the test stage" : L"none", framegen_ ? L"on" : L"off", multiplier_);
+        c_.test_stage ? L"the test stage" : dlss5_ ? L"DLSS 5" : L"none (DLSS 5 off)", framegen_ ? L"on" : L"off",
+        multiplier_);
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();

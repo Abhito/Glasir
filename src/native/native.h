@@ -20,12 +20,13 @@
 //   mpv's JSON protocol for the tools.
 //
 // What happens to the picture (seams.h, renderer.h): scaling (Lanczos, FSR 1,
-// RCAS, Supersample; scaler_d3d12.h) and frame generation (fg_interp on a
-// Direct3D 11 island; fg_interp_stage.h), on a render thread of its own.
-// Frame generation shows 2x by default; 3x and 4x are provided as is, not
-// recommended and never the default, as in the classic engine.
-// DLSS 5 (phase 3) and NVIDIA's scaling and frame generation (phase 4) are
-// not there yet; the menu says so.
+// RCAS, Supersample; scaler_d3d12.h), DLSS 5 (NVIDIA's neural rendering run
+// through NGX by Glasir itself; dlss5_stage.h) and frame generation
+// (fg_interp on a Direct3D 11 island; fg_interp_stage.h), on a render thread
+// of its own. Frame generation shows 2x by default; 3x and 4x are provided
+// as is, not recommended and never the default, as in the classic engine.
+// NVIDIA's scaling and frame generation (phase 4) are not there yet; the
+// menu says so.
 #pragma once
 #include <windows.h>
 
@@ -70,6 +71,7 @@ struct Config {
     int scale_to = 0;              // Supersample's height, 0 = the screen
     int sharpen = 0;               // 0 off .. 3 high
     bool enhance_first = false;    // [video] enhance_before_upscale: DLSS 5 before the scaling
+    bool dlss5 = false;            // [dlss5] enabled (auto: an RTX 30, 40 or 50 series GPU)
     bool framegen = true;
     int multiplier = 2;            // 2, 3 or 4 (3x and 4x: provided as is, not recommended)
     bool framegen_fast = false;

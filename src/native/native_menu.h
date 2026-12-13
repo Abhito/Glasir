@@ -6,9 +6,8 @@
 // one shows the native engine's state and returns what was changed, which
 // the engine applies and keeps in glasir.ini.
 //
-// What the native engine does not have yet (DLSS 5, NVIDIA's scaling and
-// frame generation) is in the menu, switched off or falling back, with a
-// note saying so.
+// What the native engine does not have yet (NVIDIA's scaling and frame
+// generation) is in the menu, falling back, with a note saying so.
 #pragma once
 #include <windows.h>
 
@@ -40,6 +39,9 @@ struct MenuModel {
     int scale_to = 0;              // Supersample's height, 0 off
     bool enhance_first = false;
     std::string scaling_way;       // what the scaling did to the last picture ("" nothing)
+    bool dlss5 = false;            // switched on
+    std::string dlss5_state;       // on, unavailable, off
+    std::string dlss5_why;         // why unavailable (words)
     bool framegen = false;         // switched on
     bool framegen_available = true;
     std::string framegen_state;    // on, paused, unavailable, off
@@ -56,7 +58,7 @@ struct MenuChanges {
     std::optional<int> scaling;  // 0 mpv (Lanczos), 1 fsr
     std::optional<int> sharpen;
     std::optional<int> scale_to;  // 0 off, else a height
-    std::optional<bool> enhance_first, framegen;
+    std::optional<bool> enhance_first, framegen, dlss5;
     std::optional<int> multiplier;
     bool close = false, quit = false;
 };

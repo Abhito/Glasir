@@ -25,9 +25,9 @@
 //
 // --engine (or glasir.ini's [engine] backend) says what shows the picture:
 // classic, the default, is mpv with ReShade's add-ons; native is Glasir's own
-// Direct3D 12 presenter (src/native/native.h), a preview without DLSS 5,
-// frame generation or scaling yet. Both get the frames from the same capture
-// thread.
+// Direct3D 12 presenter (src/native/native.h), a preview with its own
+// scaling, DLSS 5 and frame generation, without NVIDIA's scaling and frame
+// generation yet. Both get the frames from the same capture thread.
 //
 // Glasir.exe opens its window first (launcher.cpp) unless glasir.ini says
 // [launcher] show = 0 (Shift held at start shows it anyway), --play is given,
@@ -980,6 +980,17 @@ int play_native(const Settings &s, Source &src, const MpvPlan &plan, PictureMode
     c.scale_to = s.scale_to;
     c.sharpen = s.sharpen;
     c.enhance_first = s.enhance_before_upscale;
+    // DLSS 5 as in the classic engine: auto on an RTX 30, 40 or 50 series GPU,
+    // on tries any GPU. The stage says why when it cannot run (not
+    // downloaded, another GPU, refused).
+    {
+        const GpuInfo gpu = display_gpu();
+        c.dlss5 = s.dlss5 == Settings::Dlss5::On || (s.dlss5 == Settings::Dlss5::Auto && dlss5_gpu(gpu));
+        log(L"DLSS 5: {}{}; GPU: {}", c.dlss5 ? L"on" : L"off",
+            c.dlss5 ? L"" : s.dlss5 == Settings::Dlss5::Off ? L" (glasir.ini; F6 or the menu switches it on)"
+                                                            : L" (needs an RTX 30, 40 or 50 series GPU; [dlss5] enabled = on tries anyway)",
+            gpu.found ? gpu.name : L"unknown");
+    }
     // As in the classic engine: frame generation needs dedup's word on which
     // frames are new (without it every frame is, repeats included).
     c.framegen = s.framegen && s.dedup;
@@ -1101,7 +1112,7 @@ int run(const Args &args, bool again, bool &stuck, bool &restart) {
     const GpuInfo gpu = display_gpu();
     plan.vsr = vsr_kind(gpu);
     if (native) {
-        log(L"engine: native (Direct3D 12); DLSS 5 and NVIDIA's scaling and frame generation are classic only for now");
+        log(L"engine: native (Direct3D 12); NVIDIA's scaling and frame generation are classic only for now");
     } else if (reshade_installed(engine)) {
         // DLSS 5: auto runs it on an RTX 30, 40 or 50 GPU; on tries any GPU.
         const bool installed = dlss5_installed(engine);

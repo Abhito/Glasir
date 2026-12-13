@@ -3,7 +3,7 @@
 // spikes/README.md, B):
 //
 // - one device, on the GPU the window's monitor is connected to, with two
-//   queues: present (direct) and enhance (compute: DLSS 5 in phase 3), and
+//   queues: present (direct) and enhance (compute, not used yet), and
 //   one fence made with D3D12_FENCE_FLAG_SHARED. It is the stages' Gpu
 //   (seams.h): any number of submissions a frame, from a ring of command
 //   allocators, with GPU waits on other fences between them;
@@ -94,6 +94,7 @@ public:
     ID3D12CommandQueue *compute_queue() override { return enhance_queue_.Get(); }
     ID3D12Fence *fence() override { return fence_.Get(); }
     UINT64 next_fence_value() override { return fence_value_ + 1; }
+    void flush() override;
 
     // ------------------------------------------------ render thread
     // The swap chain at the window's new client size (no new swap chain).
@@ -176,6 +177,8 @@ public:
     UINT swap_chains_created() const { return swap_chains_created_; }
     UINT64 dropped_uploads() const { return dropped_uploads_.load(); }
     UINT64 submit_failures() const { return submit_failures_; }
+    // Errors the debug layer reported (GLASIR_D3D12_DEBUG=1; else 0).
+    static UINT64 debug_errors();
 
 private:
     struct UploadSlot {

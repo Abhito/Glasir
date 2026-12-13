@@ -94,13 +94,13 @@ struct Settings {
     // [engine] backend: what shows the picture. classic (the default): mpv
     // with ReShade's add-ons (DLSS 5, frame generation). native: Glasir's own
     // Direct3D 12 presenter (src/native), a preview: Lanczos / FSR 1 scaling,
-    // Sharpen, Supersample and frame generation (fg_interp), without DLSS 5
-    // or NVIDIA's scaling and frame generation yet. Not in the default file:
+    // Sharpen, Supersample, DLSS 5 and frame generation (fg_interp), without
+    // NVIDIA's scaling and frame generation yet. Not in the default file:
     // --engine or a line in glasir.ini asks for it.
     enum class Engine { Classic, Native };
     Engine engine = Engine::Classic;
     // [video] enhance_before_upscale (native engine only, not in the default
-    // file): 1 runs the enhancer (DLSS 5, phase 3) on the capture before it
+    // file): 1 runs the enhancer (DLSS 5) on the capture before it
     // is scaled to the window; 0 (the default) scales first.
     bool enhance_before_upscale = false;
 };

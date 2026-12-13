@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "presenter.h"
 
+#include <d3d12sdklayers.h>
 #include <d3dcompiler.h>
 
 #include <algorithm>
@@ -32,6 +33,19 @@ constexpr UINT kSrvCount = kImguiFirstSrv + 64;
 constexpr UINT kPictureRtv = Presenter::kBuffers + 2;  // after the back buffers and the UI textures
 
 UINT64 align_up(UINT64 v, UINT64 a) { return (v + a - 1) & ~(a - 1); }
+
+// GLASIR_D3D12_DEBUG=1: the debug layer's messages into glasir.log (the
+// first 50), errors and corruption counted (IPC user-data/glasir/d3d12-errors).
+std::atomic<UINT64> g_debug_errors{0};
+std::atomic<UINT> g_debug_logged{0};
+void CALLBACK debug_message(D3D12_MESSAGE_CATEGORY, D3D12_MESSAGE_SEVERITY severity, D3D12_MESSAGE_ID id,
+                            LPCSTR text, void *) {
+    if (severity > D3D12_MESSAGE_SEVERITY_WARNING) return;
+    const bool error = severity <= D3D12_MESSAGE_SEVERITY_ERROR;
+    if (error) ++g_debug_errors;
+    if (g_debug_logged++ < 50)
+        log(L"native: D3D12 {} #{}: {}", error ? L"ERROR" : L"warning", int(id), widen(text ? text : ""));
+}
 
 D3D12_HEAP_PROPERTIES heap(D3D12_HEAP_TYPE type) {
     D3D12_HEAP_PROPERTIES h{};
@@ -105,11 +119,16 @@ bool Presenter::init(HWND hwnd, const FrameLayout &layout, std::wstring &error) 
         return false;
     }
     wchar_t debug[8] = {};
-    if (GetEnvironmentVariableW(L"GLASIR_D3D12_DEBUG", debug, 8) && debug[0] == L'1') {
+    // GLASIR_D3D12_DEBUG=1: the debug layer; 2: with GPU-based validation too
+    // (what the GPU reads: descriptors against the heap bound, states).
+    if (GetEnvironmentVariableW(L"GLASIR_D3D12_DEBUG", debug, 8) && (debug[0] == L'1' || debug[0] == L'2')) {
         ComPtr<ID3D12Debug> d;
         if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&d)))) {
             d->EnableDebugLayer();
-            log(L"native: Direct3D 12 debug layer on (GLASIR_D3D12_DEBUG)");
+            ComPtr<ID3D12Debug1> d1;
+            const bool gbv = debug[0] == L'2' && SUCCEEDED(d.As(&d1));
+            if (gbv) d1->SetEnableGPUBasedValidation(TRUE);
+            log(L"native: Direct3D 12 debug layer on (GLASIR_D3D12_DEBUG){}", gbv ? L", with GPU-based validation" : L"");
         }
     }
     HRESULT hr = CreateDXGIFactory2(0, IID_PPV_ARGS(&factory_));
@@ -152,12 +171,19 @@ bool Presenter::init(HWND hwnd, const FrameLayout &layout, std::wstring &error) 
         error = L"Direct3D 12 could not start on " + adapter_name_ + L" (" + hresult_text(hr) + L")";
         return false;
     }
+    if (debug[0] == L'1' || debug[0] == L'2') {
+        ComPtr<ID3D12InfoQueue1> q;
+        DWORD cookie = 0;
+        if (SUCCEEDED(device_.As(&q)) &&
+            SUCCEEDED(q->RegisterMessageCallback(debug_message, D3D12_MESSAGE_CALLBACK_FLAG_NONE, nullptr, &cookie)))
+            log(L"native: the debug layer's messages go to this log");
+    }
     D3D12_COMMAND_QUEUE_DESC qd{};
     qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
     hr = device_->CreateCommandQueue(&qd, IID_PPV_ARGS(&present_queue_));
     if (SUCCEEDED(hr)) {
-        // For DLSS 5 and the like (phase 3): work that may overlap the
-        // present (spikes/README.md, B).
+        // For work that may overlap the present (spikes/README.md, B); not
+        // used yet: DLSS 5 records into the present list (dlss5_stage.h).
         D3D12_COMMAND_QUEUE_DESC cd{};
         cd.Type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
         hr = device_->CreateCommandQueue(&cd, IID_PPV_ARGS(&enhance_queue_));
@@ -502,6 +528,10 @@ bool Presenter::cpu_wait(UINT64 value, DWORD ms) {
         WaitForSingleObject(fence_event_, DWORD(std::min<ULONGLONG>(deadline - now, 1000)));
     }
 }
+
+void Presenter::flush() { wait_idle(); }
+
+UINT64 Presenter::debug_errors() { return g_debug_errors.load(); }
 
 void Presenter::wait_idle() {
     if (!present_queue_ || !fence_) return;
@@ -849,6 +879,9 @@ void Presenter::render_overlay(ImDrawData *menu, ImDrawData *hud, std::mutex &im
     cpu_wait(overlay_fences_[overlay_next_], 1000);
     ImDrawData *data[2] = {menu, hud};
     ID3D12GraphicsCommandList *l = list();
+    // The list may be open with a stage's heap bound (list() binds ours only
+    // when it opens one): Dear ImGui's font and textures are in ours.
+    bind_heap();
     for (UINT i = 0; i < 2; ++i) {
         ui_drawn_[i] = false;
         if (!data[i] || !ui_[i]) continue;

@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
 # The native engine (engine.backend = native): Glasir's own Direct3D 12
-# presenter, render thread, scaling, frame generation (fg_interp on a
-# Direct3D 11 island), menu, sound and IPC, in Glasir.exe (native.h).
+# presenter, render thread, scaling, DLSS 5 (NGX, no SDK), frame generation
+# (fg_interp on a Direct3D 11 island), menu, sound and IPC, in Glasir.exe
+# (native.h); and the NGX relay engine\ngxhost\nvngx.dll (ngx_relay.cpp).
 
 set(_shader_dir "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 file(MAKE_DIRECTORY "${_shader_dir}")
@@ -17,6 +18,12 @@ foreach(_item IN ITEMS
         "scale.hlsl|ps_5_0|PSLanczos|g_native_lanczos_ps|native_lanczos_ps.h"
         "scale.hlsl|ps_5_0|PSEasu|g_native_easu_ps|native_easu_ps.h"
         "scale.hlsl|ps_5_0|PSRcas|g_native_rcas_ps|native_rcas_ps.h"
+        "dlss5.hlsl|cs_5_0|CSEncode|g_native_dlss5_encode_cs|native_dlss5_encode_cs.h"
+        "dlss5.hlsl|cs_5_0|CSDecode|g_native_dlss5_decode_cs|native_dlss5_decode_cs.h"
+        "dlss5.hlsl|cs_5_0|CSLuma|g_native_dlss5_luma_cs|native_dlss5_luma_cs.h"
+        "dlss5.hlsl|cs_5_0|CSDown|g_native_dlss5_down_cs|native_dlss5_down_cs.h"
+        "dlss5.hlsl|cs_5_0|CSSearch|g_native_dlss5_search_cs|native_dlss5_search_cs.h"
+        "dlss5.hlsl|cs_5_0|CSMotion|g_native_dlss5_motion_cs|native_dlss5_motion_cs.h"
         "../overlay/composite.hlsl|vs_5_0|VSMain|g_native_composite_vs|native_composite_vs.h"
         "../overlay/composite.hlsl|ps_5_0|PSMain|g_native_composite_ps|native_composite_ps.h")
     string(REPLACE "|" ";" _s "${_item}")
@@ -39,6 +46,7 @@ add_custom_target(glasir_native_shaders DEPENDS ${_headers})
 
 add_library(glasir_native STATIC
     d3d11_island.cpp
+    dlss5_stage.cpp
     engine.cpp
     fg_interp_stage.cpp
     ipc_server.cpp
@@ -60,3 +68,12 @@ target_link_libraries(glasir_native
             # src/framegen/fg_interp.h (MPL-2.0) and its shaders, used as they are.
             glasir_framegen_interp
             d3d12 dxgi d3d11 avrt ole32 windowscodecs user32)
+
+# The NGX relay (ngx_relay.cpp says why its file must be named nvngx.dll):
+# engine\ngxhost\nvngx.dll, in a folder of its own (NGX's loader looks for
+# its core under that name beside the exe).
+add_library(glasir_ngx_relay SHARED ngx_relay.cpp)
+glasir_component(glasir_ngx_relay)
+set_target_properties(glasir_ngx_relay PROPERTIES OUTPUT_NAME nvngx)
+add_dependencies(glasir_native glasir_ngx_relay)
+install(TARGETS glasir_ngx_relay RUNTIME DESTINATION engine/ngxhost)

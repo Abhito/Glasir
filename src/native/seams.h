@@ -4,7 +4,7 @@
 //
 //   capture frame -> picture (RGB, the source's size, its own encoding)
 //                 -> IUpscaler       (Lanczos, FSR 1, RCAS, Supersample)  } either order:
-//                 -> IEnhancer       (DLSS 5 through NGX: phase 3)        } [video] enhance_before_upscale
+//                 -> IEnhancer       (DLSS 5 through NGX, dlss5_stage.h)  } [video] enhance_before_upscale
 //                 -> IFrameGenerator (fg_interp on the Direct3D 11 island)
 //                 -> back buffer (the output's encoding), overlay, present
 //
@@ -25,6 +25,14 @@
 //   D3D12_HEAP_FLAG_SHARED; FrameDesc::shared is then their NT handle.
 // - A stage binds its own descriptor heaps and pipeline state; the
 //   presenter binds its own again after the stages.
+// - Time: StageFrame::follows says whether the frame continues the one the
+//   stages saw before (false after a pause, a hitch, the first frame, a
+//   setting that made the picture again); forget() says the same between
+//   frames (a cut, a switch). A temporal stage (DLSS 5's history, frame
+//   generation's pair) starts again on either.
+// - Teardown (Renderer::stop): the GPU is flushed (Gpu::flush), then each
+//   stage's shutdown() in a fixed order, while the device and its queues
+//   are still alive; then the presenter goes.
 #pragma once
 #include <windows.h>
 #include <d3d12.h>
@@ -72,6 +80,8 @@ public:
     // The value the fence reaches once everything recorded so far is done
     // (a resource freed before then waits for it).
     virtual UINT64 next_fence_value() = 0;
+    // Submits what is open and waits on the CPU until the GPU has done all of it.
+    virtual void flush() = 0;
 };
 
 // What a stage sees of the frame it works on.
@@ -80,9 +90,18 @@ struct StageFrame {
     FrameDesc input;                 // the picture so far
     UINT out_width = 0, out_height = 0;  // the picture's rectangle on the screen
     UINT64 frame = 0;                // which new frame from the source this is (1, 2, ...)
-    bool is_new_frame = true;        // false: the same frame made again (a setting changed)
+    bool is_new_frame = true;        // false: the same frame made again (a setting changed), or a keepalive
+    bool follows = false;            // continues the frame the stages saw before (seams.h, "Time")
     double capture_time = 0;         // seconds (QPC) when the capture thread published it
 };
+
+// StageFrame::follows for a frame from the FrameSlot: a new frame when the
+// interval meter paired it with the one before (its rate, no pause or hitch),
+// a keepalive (the same picture again) always, the same frame made again for
+// a setting (nothing taken) never.
+inline bool stage_follows(bool taken, bool is_new_frame, bool meter_paired) {
+    return taken && (!is_new_frame || meter_paired);
+}
 
 class IStage {
 public:
@@ -100,9 +119,16 @@ public:
     // Records the stage's work for f; returns the picture with the result
     // (in kReadState), or f.input when it did nothing.
     virtual FrameDesc record(const StageFrame &f) = 0;
-    // The sizes or the encoding change, or the device goes: let go of what
-    // was made for them (init's work stays until the destructor).
+    // The sizes or the encoding change: let go of what was made for them
+    // (init's work stays). The renderer has flushed the GPU first.
     virtual void release() {}
+    // The pictures seen so far no longer lead to the next (a cut, a pause, a
+    // switch): temporal state starts again with the next frame.
+    virtual void forget() {}
+    // The end: let go of everything, init's work too (devices, runtimes),
+    // while the device and its queues are alive. The GPU is flushed first.
+    // init() may be called again after it.
+    virtual void shutdown() { release(); }
 };
 
 // DLSS 5 and the like: the size it is given in, the same size out.
@@ -120,8 +146,6 @@ public:
     virtual int multiplier() const = 0;
     virtual bool ready() const = 0;  // two pictures kept
     virtual bool generate(Gpu &gpu, float t, int index, int multiplier, FrameDesc &out) = 0;
-    // The pictures kept no longer follow each other (a cut, a pause, a setting).
-    virtual void forget() {}
 };
 
 // The order of the two picture stages. Frame generation is always last.

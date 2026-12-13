@@ -4,6 +4,7 @@
 #include <avrt.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <format>
 
@@ -62,7 +63,7 @@ void Renderer::start(const RenderSettings &s, std::mutex &imgui_m) {
         test_ok_ = test_.init(presenter_.device(), why);
         log(L"native: the test stage is on (GLASIR_NATIVE_TEST_STAGE): {}", test_ok_ ? L"an enhancer that marks the picture" : widen(why));
     }
-    enhancer_ = test_ok_ ? static_cast<IEnhancer *>(&test_) : &passthrough_;
+    stage_timer_ok_ = stage_timer_.init(presenter_.device(), presenter_.direct_queue());
     stop_ = false;
     thread_ = std::thread([this] { run(); });
 }
@@ -72,11 +73,17 @@ void Renderer::stop() {
     stop_ = true;
     wake();
     thread_.join();
+    // The fixed order of the end (seams.h): the GPU done with everything,
+    // then each stage lets go of what it made, devices and runtimes too,
+    // while the presenter's device and queues are alive.
     if (presenter_.drawn()) presenter_.present();
-    presenter_.wait_idle();
-    scaler_.release();
-    test_.release();
-    framegen_.release();
+    presenter_.flush();
+    framegen_.shutdown();
+    dlss5_.shutdown();
+    test_.shutdown();
+    scaler_.shutdown();
+    stage_timer_.release();
+    presenter_.flush();
     if (wake_) CloseHandle(wake_);
     if (timer_) CloseHandle(timer_);
     wake_ = timer_ = nullptr;
@@ -141,16 +148,20 @@ void Renderer::apply_settings(double now) {
     auto release_stages = [&] {
         // Everything made for the old sizes or encoding goes; the GPU first lets go of it.
         if (presenter_.drawn()) presenter_.present();
-        presenter_.wait_idle();
+        presenter_.flush();
         scaler_.release();
         test_.release();
+        dlss5_.release();
         framegen_.release();
+        governor_.forget_stage_time();
         schedule_.active = false;
+        picture_ = FrameDesc{};  // made again from the frame (rerun_), never drawn from what went
         rerun_ = true;
     };
     if (resized && rw > 0 && rh > 0) {
         const RECT before = picture_rect();
         presenter_.resize(rw, rh);
+        overlay_drawn_ = ~0ull;  // the overlay is drawn again at the new size
         const RECT after = picture_rect();
         if (after.right - after.left != before.right - before.left ||
             after.bottom - after.top != before.bottom - before.top)
@@ -173,10 +184,24 @@ void Renderer::apply_settings(double now) {
         redraw_ = true;
     }
     if (encoding && !first) release_stages();  // SDR <-> HDR: the stages start again in the new encoding
+    if (s_.dlss5 && !dlss5_tried_) {
+        // Loaded when first switched on (the runtime is large); once.
+        dlss5_tried_ = true;
+        std::string why;
+        if (!dlss5_.init(presenter_.device(), why)) log(L"native: DLSS 5 cannot run here ({})", widen(why));
+    }
+    if (first || s_.dlss5 != old.dlss5) {
+        dlss5_.set_enabled(s_.dlss5);
+        if (!first) {
+            log(L"native: DLSS 5 {}", s_.dlss5 ? (dlss5_.ok() ? L"on" : L"on, but it cannot run here") : L"off");
+            rerun_ = true;
+            forget_all();
+        }
+    }
     if (first || !(s_.scaler == old.scaler) || s_.enhance_first != old.enhance_first) {
         scaler_.configure(s_.scaler);
         rerun_ = true;
-        framegen_.forget();
+        forget_all();
         if (!first)
             log(L"native: scaling {}, Supersample {}, Sharpen {}; order {}", widen(scaler_.name()),
                 s_.scaler.target_lines > 0 ? std::to_wstring(s_.scaler.target_lines) : std::wstring(L"off"),
@@ -216,6 +241,7 @@ void Renderer::periodic(double now) {
     }
     double g = 0;
     while (framegen_.take_gen_time(g)) governor_.add_gen_time(g);
+    take_times();
     Readback rb;
     if (presenter_.take_readback(rb)) {
         std::lock_guard<std::mutex> lock(m_);
@@ -264,6 +290,24 @@ void Renderer::publish(double now) {
     st.upscaler = scaler_ok_ ? scaler_.name() : "bilinear";
     st.scaling_way = scaler_.way();
     st.order = stage_order_name(s_.enhance_first);
+    if (!s_.dlss5) {
+        st.dlss5 = "off";
+    } else if (!dlss5_.ok()) {
+        st.dlss5 = "unavailable";
+        st.dlss5_why = dlss5_.failure();
+    } else {
+        st.dlss5 = "on";
+    }
+    st.dlss5_way = dlss5_.input_way();
+    st.dlss5_w = dlss5_.width();
+    st.dlss5_h = dlss5_.height();
+    st.dlss5_evaluates = dlss5_.evaluates();
+    st.dlss5_resets = dlss5_.resets();
+    st.dlss5_ms = medians_.dlss5;
+    st.dlss5_motion_ms = medians_.motion;
+    st.dlss5_evaluate_ms = medians_.evaluate;
+    st.upscale_ms = medians_.upscale;
+    st.stages_ms = medians_.stages;
     if (!s_.framegen) {
         st.framegen = "off";
     } else if (!fg_ok_) {
@@ -305,14 +349,78 @@ void Renderer::publish(double now) {
     status_ = std::move(st);
 }
 
+// The pictures seen so far no longer lead to the next: every temporal stage starts again.
+void Renderer::forget_all() {
+    scaler_.forget();
+    dlss5_.forget();
+    test_.forget();
+    framegen_.forget();
+    governor_.forget_stage_time();
+}
+
+namespace {
+double median_of(std::vector<double> &v) {
+    if (v.empty()) return 0;
+    std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+    return v[v.size() / 2];
+}
+}  // namespace
+
+// The GPU times measured (each once): the stages' into frame generation's
+// schedule, and medians over a second for the menu, the HUD and IPC.
+void Renderer::take_times() {
+    std::array<double, 3> s{};
+    UINT used = 0;
+    while (stage_timer_.take(presenter_, s, used)) {
+        if (used < 3) continue;
+        const double first = s[1], second = s[2] - s[1];
+        const double up = s_.enhance_first ? second : first;
+        const double en = s_.enhance_first ? first : second;
+        governor_.add_stage_time(s[2]);
+        upscale_ms_.push_back(up * 1000);
+        enhance_ms_.push_back(en * 1000);
+        stages_ms_.push_back(s[2] * 1000);
+    }
+    float mx = 0, my = 0;
+    if (dlss5_.take_motion(presenter_, mx, my))
+        log(L"native: DLSS 5 motion vectors: median ({:.2f}, {:.2f}) px (to the frame before)", mx, my);
+    Dlss5Stage::Times t;
+    while (dlss5_.take_times(presenter_, t)) {
+        dlss5_total_ms_.push_back(t.total);
+        dlss5_motion_ms_.push_back(t.motion);
+        dlss5_eval_ms_.push_back(t.evaluate);
+    }
+    const double now = now_seconds();
+    if (now - last_times_ < 1.0) return;
+    last_times_ = now;
+    medians_.upscale = median_of(upscale_ms_);
+    medians_.stages = median_of(stages_ms_);
+    medians_.dlss5 = median_of(dlss5_total_ms_);
+    medians_.motion = median_of(dlss5_motion_ms_);
+    medians_.evaluate = median_of(dlss5_eval_ms_);
+    if (dlss5_.active() && dlss5_.evaluates() >= dlss5_logged_ + 600) {
+        dlss5_logged_ = dlss5_.evaluates();
+        log(L"native: DLSS 5: {} frames at {}x{} ({}); GPU per frame {:.2f} ms (motion vectors {:.2f}, evaluate "
+            L"{:.2f}); stages {:.2f} ms",
+            dlss5_.evaluates(), dlss5_.width(), dlss5_.height(), widen(dlss5_.input_way()), medians_.dlss5,
+            medians_.motion, medians_.evaluate, medians_.stages);
+    }
+    for (auto *v : {&upscale_ms_, &enhance_ms_, &stages_ms_, &dlss5_total_ms_, &dlss5_motion_ms_, &dlss5_eval_ms_})
+        v->clear();
+}
+
 // Converts the newest upload and runs the stages in their order; keeps the result.
 bool Renderer::process(Presenter::Upload &upload) {
     const FrameDesc source = presenter_.convert({s_.source_hdr, s_.full_range}, upload);
     if (!source) return false;
     const bool fresh = upload.taken && upload.is_new_frame;
+    const double captured = upload.stamp ? qpc_seconds(upload.stamp) : now_seconds();
+    // Whether this frame follows the one the stages saw before, known before
+    // any of them runs (seams.h, "Time", stage_follows).
     if (fresh) {
         ++frame_index_;
         ++fps_new_;
+        follows_ = meter_.push(captured);
     } else if (upload.taken) {
         ++keepalives_;
     }
@@ -324,12 +432,18 @@ bool Renderer::process(Presenter::Upload &upload) {
     f.out_height = UINT(rect.bottom - rect.top);
     f.frame = frame_index_;
     f.is_new_frame = fresh;
-    f.capture_time = upload.stamp ? qpc_seconds(upload.stamp) : now_seconds();
+    f.follows = stage_follows(upload.taken, upload.is_new_frame, follows_);
+    f.capture_time = captured;
+    const bool timed = stage_timer_ok_ && stage_timer_.begin(presenter_);
+    if (timed) stage_timer_.stamp(presenter_.list(), 0);
+    UINT index = 0;
     for (const StageKind kind : stage_order(s_.enhance_first)) {
         IStage *stage = kind == StageKind::Upscale ? (scaler_ok_ ? static_cast<IStage *>(&scaler_) : nullptr)
-                                                   : static_cast<IStage *>(enhancer_);
+                                                   : static_cast<IStage *>(enhancer());
         if (stage && stage->active()) f.input = stage->record(f);
+        if (timed) stage_timer_.stamp(presenter_.list(), ++index);
     }
+    if (timed) stage_timer_.end(presenter_);
     // Frame generation keeps new pictures; a picture made again for a
     // setting starts its pairs again; a keepalive is not one of them.
     if (framegen_.active()) {
@@ -387,10 +501,11 @@ void Renderer::present_now() {
 }
 
 void Renderer::start_schedule(double now, double interval, int m) {
-    // The frames in between need the GPU's time before the first can go
-    // out: the real frame keeps its place one step after the last of them.
+    // The stages and the frames in between need the GPU's time before the
+    // first can go out: the real frame keeps its place one step after the
+    // last of them.
     schedule_.active = true;
-    schedule_.start = now + governor_.gen_time();
+    schedule_.start = schedule_start(now, governor_.stage_time(), governor_.gen_time());
     schedule_.interval = interval;
     schedule_.m = m;
     schedule_.next = 0;
@@ -481,9 +596,8 @@ void Renderer::run() {
             if (process(upload)) {
                 const bool fresh = upload.taken && upload.is_new_frame;
                 int m = 1;
-                bool follows = false;
+                const bool follows = fresh && follows_;
                 if (fresh) {
-                    follows = meter_.push(upload.stamp ? qpc_seconds(upload.stamp) : now);
                     if (framegen_.active())
                         m = governor_.choose(framegen_.multiplier(), meter_.interval(), refresh_hz_, now, why_);
                     m_now_ = m;
