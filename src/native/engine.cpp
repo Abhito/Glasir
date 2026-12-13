@@ -183,7 +183,7 @@ private:
     Presenter presenter_;
     std::unique_ptr<Renderer> renderer_;
     RenderStatus rs_;  // the render thread's, as last read
-    std::mutex imgui_m_;  // Dear ImGui's state: built here, drawn on the render thread
+    std::recursive_mutex imgui_m_;  // Dear ImGui's state: recursive because Win32 SetCapture/ReleaseCapture re-enters WndProc
     IpcServer ipc_;
     audio::Engine audio_;
 
@@ -347,7 +347,7 @@ LRESULT Engine::on_message(UINT msg, WPARAM wp, LPARAM lp) {
         break;
     }
     if (menu_open_ && ImGui::GetCurrentContext()) {
-        std::lock_guard<std::mutex> lock(imgui_m_);
+        std::lock_guard<std::recursive_mutex> lock(imgui_m_);
         if (ImGui_ImplWin32_WndProcHandler(hwnd_, msg, wp, lp)) return TRUE;
     }
     return DefWindowProcW(hwnd_, msg, wp, lp);
@@ -469,7 +469,7 @@ void Engine::open_menu(bool open) {
     menu_open_ = open;
     menu_opened_ = open;
     {
-        std::lock_guard<std::mutex> lock(imgui_m_);
+        std::lock_guard<std::recursive_mutex> lock(imgui_m_);
         if (!open) ImGui::GetIO().ClearEventsQueue();
         ImGui::GetIO().ClearInputKeys();
     }
@@ -1218,7 +1218,7 @@ void Engine::build_overlay(bool force) {
     MenuChanges changes;
     auto frame = std::make_shared<OverlayFrame>();
     {
-        std::lock_guard<std::mutex> lock(imgui_m_);
+        std::lock_guard<std::recursive_mutex> lock(imgui_m_);
         ImGuiIO &io = ImGui::GetIO();
         for (int pass = 0; pass < 2; ++pass) {
             if (pass == 0 && !menu_or_toast) continue;

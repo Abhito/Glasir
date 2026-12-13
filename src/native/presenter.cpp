@@ -872,7 +872,7 @@ void Presenter::record_screenshot(const RECT &rect) {
     readback_recorded_ = true;
 }
 
-void Presenter::render_overlay(ImDrawData *menu, ImDrawData *hud, std::mutex &imgui_m) {
+void Presenter::render_overlay(ImDrawData *menu, ImDrawData *hud, std::recursive_mutex &imgui_m) {
     if (!imgui_ready_) return;
     // Dear ImGui's renderer reuses its buffers after NumFramesInFlight draws:
     // the overlay frame three before this one must be done with them.
@@ -892,7 +892,7 @@ void Presenter::render_overlay(ImDrawData *menu, ImDrawData *hud, std::mutex &im
         l->ClearRenderTargetView(ui_rtv, clear, 0, nullptr);
         l->OMSetRenderTargets(1, &ui_rtv, FALSE, nullptr);
         {
-            std::lock_guard<std::mutex> lock(imgui_m);
+            std::lock_guard<std::recursive_mutex> lock(imgui_m);
             ImGui_ImplDX12_RenderDrawData(data[i], l);
         }
         barrier(ui_[i].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);

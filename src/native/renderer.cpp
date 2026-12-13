@@ -45,7 +45,7 @@ void OverlayFrame::copy(int pass, const ImDrawData *src) {
 Renderer::Renderer(Presenter &presenter, const FrameLayout &layout, bool test_stage)
     : presenter_(presenter), layout_(layout), test_stage_(test_stage) {}
 
-void Renderer::start(const RenderSettings &s, std::mutex &imgui_m) {
+void Renderer::start(const RenderSettings &s, std::recursive_mutex &imgui_m) {
     imgui_m_ = &imgui_m;
     {
         std::lock_guard<std::mutex> lock(m_);

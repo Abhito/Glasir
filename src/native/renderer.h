@@ -168,7 +168,7 @@ public:
     ~Renderer() { stop(); }
 
     // Starts the render thread. imgui_m guards Dear ImGui's state.
-    void start(const RenderSettings &s, std::mutex &imgui_m);
+    void start(const RenderSettings &s, std::recursive_mutex &imgui_m);
     void stop();
 
     // ------------------------------------------------ window's thread
@@ -198,7 +198,7 @@ private:
 
     Presenter &presenter_;
     FrameLayout layout_;
-    std::mutex *imgui_m_ = nullptr;
+    std::recursive_mutex *imgui_m_ = nullptr;
     std::thread thread_;
     std::atomic<bool> stop_{false};
     HANDLE wake_ = nullptr, timer_ = nullptr;

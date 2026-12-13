@@ -156,7 +156,7 @@ public:
     // Draws an overlay frame into the overlay textures (menu and toasts in
     // one, the HUD in the other). Holds imgui_m while Dear ImGui's renderer
     // reads its state.
-    void render_overlay(ImDrawData *menu, ImDrawData *hud, std::mutex &imgui_m);
+    void render_overlay(ImDrawData *menu, ImDrawData *hud, std::recursive_mutex &imgui_m);
 
     // A screenshot's pixels, once the GPU has made them (else false).
     bool take_readback(Readback &out);
