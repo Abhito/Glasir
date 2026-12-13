@@ -24,6 +24,7 @@ public:
     bool init(ID3D12Device *device, std::string &why) override;
     FrameDesc record(const StageFrame &f) override;
     void release() override;
+    void shutdown() override;
 
     UINT64 runs() const { return runs_.load(); }
     UINT input_width() const { return in_w_.load(); }

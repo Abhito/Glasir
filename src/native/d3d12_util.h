@@ -3,6 +3,7 @@
 #pragma once
 #include <windows.h>
 #include <d3d12.h>
+#include <dxgi1_4.h>
 #include <wrl/client.h>
 
 #include <string>
@@ -95,6 +96,18 @@ inline bool fullscreen_pso(ID3D12Device *device, ID3D12RootSignature *rs, const 
         return false;
     }
     return true;
+}
+
+// The PCI vendor of the device's GPU (0x10DE NVIDIA, 0x1002 AMD, 0x8086 Intel); 0 if not known.
+inline UINT adapter_vendor(ID3D12Device *device) {
+    ComPtr<IDXGIFactory4> factory;
+    ComPtr<IDXGIAdapter1> adapter;
+    DXGI_ADAPTER_DESC1 desc{};
+    if (!device || FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory))) ||
+        FAILED(factory->EnumAdapterByLuid(device->GetAdapterLuid(), IID_PPV_ARGS(&adapter))) ||
+        FAILED(adapter->GetDesc1(&desc)))
+        return 0;
+    return desc.VendorId;
 }
 
 }  // namespace glasir::native::d3d12

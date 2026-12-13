@@ -23,15 +23,28 @@
 //   keepalive (dedup's repeat of a still picture) is the kept picture:
 //   nothing runs and nothing is drawn for it;
 // - present: with tearing (sync interval 0) only while the display runs
-//   variable refresh, as NVIDIA's driver reports every half second.
+//   variable refresh, as NVIDIA's driver reports every half second. With
+//   NVIDIA Reflex on ([video] low_latency), each present is marked for the
+//   driver (its frame starts at the draw) and the driver's sleep follows
+//   the last present of each new frame, as the add-on does for mpv.
+//
+// NVIDIA's scaling (VSR, NVIDIA SR) and RTX Video HDR run in the scaling's
+// place before the D3D12 scaler (island_scaler.h), on an island of their
+// own: never on the presenter's device. Where NVIDIA's software ran,
+// the scaling's and the stages' times are kept out of the log and IPC
+// (NVIDIA's licences); pacing.h still has them.
 //
 // The window's thread builds the overlay (Dear ImGui) and hands over
 // copies of its draw lists; the render thread draws them into the overlay
 // textures once and puts them on every frame until the next.
 //
 // stop(): the thread ends, the GPU is flushed, then the stages' shutdown()
-// in a fixed order (frame generation, DLSS 5, the test stage, the scaling)
-// while the presenter's device and queues are alive.
+// in a fixed order (frame generation, DLSS 5, the test stage, NVIDIA's
+// scaling, the scaling) while the presenter's device and queues are alive.
+// Once NVIDIA's Video Effects SDK has started (NVIDIA SR, NVIDIA Video Frame
+// Generation), the presenter's device is held to the end of the process, as
+// the add-on's KeptDevices: NGX, shared with DLSS 5, released such a device
+// once too often at exit in 0.4.0.
 #pragma once
 #include <windows.h>
 
@@ -48,6 +61,7 @@
 #include "dlss5_stage.h"
 #include "fg_interp_stage.h"
 #include "gpu_timer.h"
+#include "island_scaler.h"
 #include "nv_low_latency.h"
 #include "pacing.h"
 #include "presenter.h"
@@ -84,6 +98,13 @@ struct RenderSettings {
     UINT64 output_check = 0;  // changed: ask the display about HDR again (Windows HDR may have been switched)
     float paper_white = 203.0f;
     ScalerConfig scaler;
+    // NVIDIA's scaling (video.scaling = vsr | nvidia) and RTX Video HDR (SDR
+    // frames shown as HDR10: Picture = HDR, video.rtx_hdr, the signal SDR).
+    // The swap chain is HDR10 for source_hdr or island.rtx_hdr.
+    IslandConfig island;
+    int low_latency = 0;           // NVIDIA Reflex: 0 off, 1 on, 2 boost
+    bool framegen_nvidia = false;  // [framegen] method = nvidia
+    int nvidia_quality = 3;        // its model: 0 low, 1 medium, 2 high, 3 auto
     bool enhance_first = false;  // [video] enhance_before_upscale
     bool dlss5 = false;          // DLSS 5 switched on (F6, the menu, [dlss5] enabled)
     bool framegen = true;
@@ -105,7 +126,20 @@ struct RenderStatus {
     int gsync = -1;              // 1 on, 0 off, -1 not known
     bool tearing_now = false;    // presents with sync interval 0
     double refresh_hz = 0;
-    std::string upscaler, scaling_way;  // "lanczos" / "fsr1"; what it did to the last picture
+    std::string upscaler, scaling_way;  // "lanczos" / "fsr1"; what the scaling did to the last picture
+    // NVIDIA's scaling: whether each can run here, why not (words).
+    bool vsr_ok = false, sr_ok = false;
+    std::string vsr_why, sr_why;
+    std::string rtx_hdr = "off";        // RTX Video HDR: off, on (it made the last picture), unavailable
+    std::string rtx_hdr_why;
+    // NVIDIA Video Frame Generation: off (not chosen), on (it made the last
+    // frame in between), starting, unavailable (fg_interp makes them; why).
+    std::string vfg = "off", vfg_why;
+    int vfg_mode = 1;                   // its model now: 0 low, 1 medium, 2 high
+    bool vfg_offered = false;           // downloaded, on an NVIDIA GPU
+    // NVIDIA Reflex: the driver has it for the device; the mode asked; the driver's word (-1 not known).
+    bool reflex = false;
+    int low_latency = 0, low_latency_driver = -1;
     std::string framegen = "off";       // off, on, paused, unavailable
     std::string framegen_why;           // why paused or fewer than asked (words)
     int framegen_now = 1;               // frames shown for each of the source's now
@@ -116,7 +150,8 @@ struct RenderStatus {
     UINT dlss5_w = 0, dlss5_h = 0;      // the size it runs at
     UINT64 dlss5_evaluates = 0, dlss5_resets = 0;
     // GPU time (ms, median of the last second's frames): DLSS 5 (all of it,
-    // its motion vectors, its evaluate), the scaling, and the stages together.
+    // its motion vectors, its evaluate), the scaling, and the stages together
+    // (-1 for the last two while NVIDIA's scaling or RTX Video HDR runs).
     double dlss5_ms = 0, dlss5_motion_ms = 0, dlss5_evaluate_ms = 0, upscale_ms = 0, stages_ms = 0;
     UINT64 test_runs = 0;
     UINT test_w = 0, test_h = 0;
@@ -157,6 +192,8 @@ private:
     void wait_until(double t, bool idle);
     void periodic(double now);
     void publish(double now);
+    void apply_low_latency(bool first);
+    void keep_device();
     RECT picture_rect() const;
 
     Presenter &presenter_;
@@ -182,6 +219,10 @@ private:
     RenderSettings s_;
     UINT64 output_check_ = ~0ull;
     D3D12Scaler scaler_;
+    IslandScaler island_;
+    bool island_tried_ = false, island_ok_ = false;
+    std::string island_way_;  // what NVIDIA's scaling did to the last picture
+    bool kept_ = false;       // the presenter's device is held (keep_device)
     PassThroughEnhancer passthrough_;
     TestEnhancer test_;
     bool test_stage_ = false;
@@ -227,6 +268,11 @@ private:
     std::string present_error_;
     NvLowLatency nv_;
     bool nv_ok_ = false;
+    bool reflex_ = false;          // the driver has low latency mode for the presenter's device
+    bool ll_active_ = false;       // asked for and taken
+    int ll_driver_ = -1;           // the driver says it is on (1) or off (0)
+    UINT64 ll_frame_ = 0;          // the frame number the driver is told
+    int ll_stage_ = 0;             // 1: the frame's draw is marked, 2: its present started
 };
 
 }  // namespace glasir::native

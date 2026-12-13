@@ -71,6 +71,19 @@ void D3D12Scaler::release() {
     way_.clear();
 }
 
+void D3D12Scaler::shutdown() {
+    release();
+    lanczos_mid_pso_.Reset();
+    lanczos_pso_.Reset();
+    easu_pso_.Reset();
+    rcas_pso_.Reset();
+    rs_.Reset();
+    srv_heap_.Reset();
+    rtv_heap_.Reset();
+    device_.Reset();
+    srv_next_ = 0;
+}
+
 bool D3D12Scaler::ensure(Target &t, UINT w, UINT h, DXGI_FORMAT format, Gpu &gpu) {
     if (t.tex && t.w == w && t.h == h && t.format == format) return true;
     // The texture it replaces may still be read by frames in flight.

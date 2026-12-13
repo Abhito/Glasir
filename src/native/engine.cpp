@@ -93,6 +93,11 @@ struct Status {
     UINT64 dlss5_evaluates = 0, dlss5_resets = 0;
     double dlss5_ms = 0, dlss5_motion_ms = 0, dlss5_evaluate_ms = 0, upscale_ms = 0, stages_ms = 0;
     int scale_to = 0, multiplier = 2, framegen_now = 1;
+    std::string scaling = "mpv", scaling_quality = "medium", vsr = "unavailable", sr = "unavailable", vsr_why, sr_why;
+    std::string rtx_hdr = "off", rtx_hdr_setting = "0", framegen_method = "glasir", vfg = "off", vfg_why;
+    std::string vfg_quality = "auto", vfg_mode = "medium";
+    std::string low_latency = "off", low_latency_driver = "unknown";
+    bool reflex = false;
     bool tearing_now = false;
     double interval_mean = 0, interval_sd = 0, interval_max = 0;
     UINT64 test_runs = 0;
@@ -155,10 +160,15 @@ private:
     void set_framegen(bool on, bool say);
     void set_dlss5(bool on, bool say, bool keep);
     void set_multiplier(int m);
-    void set_scaling(int s);
+    void set_scaling(Scaling s);
     void set_sharpen(int s);
     void set_scale_to(int lines);
     void set_enhance_first(bool on);
+    void set_scaling_quality(int q);
+    void set_rtx_hdr(bool on);
+    void set_low_latency(int mode);
+    void set_framegen_nvidia(bool on);
+    void set_nvidia_quality(int q);
     RenderSettings render_settings() const;
     void push_settings() { renderer_->update(render_settings()); }
     MenuModel model() const;
@@ -181,6 +191,14 @@ private:
     Scaling scaling_ = Scaling::Mpv;
     int sharpen_ = 0, scale_to_ = 0, multiplier_ = 2;
     bool enhance_first_ = false, framegen_ = true, dlss5_ = false;
+    int scaling_quality_ = 1;       // NVIDIA SR's: 0 low .. 3 ultra
+    int low_latency_ = 0;           // NVIDIA Reflex: 0 off, 1 on, 2 boost
+    bool framegen_nvidia_ = false;  // [framegen] method = nvidia
+    int nvidia_quality_ = 3;        // its model: 0 low, 1 medium, 2 high, 3 auto
+    bool rtx_hdr_ = false;          // [video] rtx_hdr: SDR through RTX Video HDR while Picture = HDR
+    bool rtx_now_ = false;          // ... doing so now (the signal is SDR)
+    bool nvidia_gpu_ = false;       // the presenter's GPU is NVIDIA's
+    std::string last_vfg_, last_rtx_;  // the render thread's states, as last logged
     UINT64 output_check_ = 0;
     std::shared_ptr<OverlayFrame> overlay_;
     UINT64 overlay_generation_ = 0;
@@ -509,34 +527,37 @@ void Engine::act(Action a) {
 // as the signal turns out to be), anything else SDR. Switched between two
 // presents: the shader's colour maths, the swap chain's colour space and its
 // HDR10 metadata; the window and the swap chain stay.
+//
+// Picture = HDR with video.rtx_hdr on an NVIDIA GPU: the signal is watched
+// there too, and SDR frames stay SDR, made HDR10 by RTX Video HDR
+// (island_scaler.h); the screen stays in HDR (choose_picture).
 void Engine::follow_picture() {
-    bool want = false;
-    if (c_.live) {
-        if (picture_ == Picture::Auto) {
-            want = shown_hdr_;
-            if (c_.signal) {
-                const Signal found = c_.signal->found.load();
-                if (found != Signal::Unknown) {
-                    want = found == Signal::Hdr;
-                    r_.found_hdr = want;
-                }
-            }
-        } else {
-            want = picture_ == Picture::Hdr;
-        }
+    int signal = -1;
+    if (c_.live && c_.signal) {
+        const Signal found = c_.signal->found.load();
+        if (found != Signal::Unknown) signal = found == Signal::Hdr ? 1 : 0;
     }
+    if (c_.live && picture_ == Picture::Auto && signal >= 0) r_.found_hdr = signal == 1;
+    const PictureChoice pc = choose_picture(int(picture_), c_.live, signal, shown_hdr_, rtx_hdr_, nvidia_gpu_);
+    const bool want = pc.frames_hdr;
     const DisplayHdrState state = window_hdr_state(hwnd_);
     const bool display_changed = state != windows_hdr_;
-    if (want == shown_hdr_ && !display_changed) return;
+    if (want == shown_hdr_ && pc.rtx_hdr == rtx_now_ && !display_changed) return;
     windows_hdr_ = state;
+    if (pc.rtx_hdr != rtx_now_) {
+        if (!picture_by_menu_ && pc.rtx_hdr) toast("SDR signal: shown in HDR by RTX Video HDR", 4.0);
+        log(L"picture: RTX Video HDR {} ({})", pc.rtx_hdr ? L"on" : L"off",
+            picture_by_menu_ ? L"the menu" : pc.rtx_hdr ? L"the signal is SDR" : L"the signal is HDR");
+    }
     if (want != shown_hdr_) {
-        if (!picture_by_menu_)
+        if (!picture_by_menu_ && !pc.rtx_hdr && !(rtx_now_ && want))
             toast(want ? "HDR signal: showing HDR" : "SDR signal: showing SDR", 4.0);
         log(L"picture: {} now ({})", want ? L"HDR" : L"SDR",
             picture_by_menu_ ? L"the menu" : want ? L"the signal is HDR" : L"the signal is SDR");
     }
     picture_by_menu_ = false;
     shown_hdr_ = want;
+    rtx_now_ = pc.rtx_hdr;
     if (display_changed) ++output_check_;  // the render thread asks the display again
     // The swap chain follows on the render thread, between two presents
     // (it logs what it became).
@@ -552,9 +573,16 @@ RenderSettings Engine::render_settings() const {
     s.peak_nits = c_.hdr_peak_nits;
     s.output_check = output_check_;
     s.paper_white = kPaperNits;
-    s.scaler.mode = scaling_ == Scaling::Mpv ? ScaleMode::Lanczos : ScaleMode::Fsr;
+    s.scaler.mode = scaling_ == Scaling::Mpv ? ScaleMode::Lanczos : ScaleMode::Fsr;  // FSR 1: also where NVIDIA's cannot
     s.scaler.target_lines = scale_to_;
     s.scaler.sharpen = sharpen_;
+    s.island.mode = scaling_ == Scaling::Vsr ? IslandMode::Vsr : scaling_ == Scaling::Nvidia ? IslandMode::Sr : IslandMode::None;
+    s.island.sr_level = scaling_quality_;
+    s.island.target_lines = scale_to_;
+    s.island.rtx_hdr = rtx_now_;
+    s.low_latency = low_latency_;
+    s.framegen_nvidia = framegen_nvidia_;
+    s.nvidia_quality = nvidia_quality_;
     s.enhance_first = enhance_first_;
     s.dlss5 = dlss5_;
     s.framegen = framegen_;
@@ -594,9 +622,43 @@ void Engine::set_multiplier(int m) {
     push_settings();
 }
 
-void Engine::set_scaling(int s) {
-    scaling_ = s == 0 ? Scaling::Mpv : Scaling::Fsr;
-    save("video", "scaling", s == 0 ? "mpv" : "fsr");
+void Engine::set_scaling(Scaling s) {
+    scaling_ = s;
+    save("video", "scaling", scaling_word(int(s)));
+    push_settings();
+}
+
+void Engine::set_scaling_quality(int q) {
+    scaling_quality_ = std::clamp(q, 0, 3);
+    save("video", "scaling_quality", scaling_quality_word(scaling_quality_));
+    push_settings();
+}
+
+// Picture = HDR: an SDR signal through RTX Video HDR (on), or everything as HDR (off).
+void Engine::set_rtx_hdr(bool on) {
+    rtx_hdr_ = on;
+    save("video", "rtx_hdr", on ? "1" : "0");
+    picture_by_menu_ = true;
+    follow_picture();
+    picture_by_menu_ = false;
+    push_settings();
+}
+
+void Engine::set_low_latency(int mode) {
+    low_latency_ = std::clamp(mode, 0, 2);
+    save("video", "low_latency", low_latency_word(low_latency_));
+    push_settings();
+}
+
+void Engine::set_framegen_nvidia(bool on) {
+    framegen_nvidia_ = on;
+    save("framegen", "method", on ? "nvidia" : "glasir");
+    push_settings();
+}
+
+void Engine::set_nvidia_quality(int q) {
+    nvidia_quality_ = std::clamp(q, 0, 3);
+    save("framegen", "nvidia_quality", nvidia_quality_word(nvidia_quality_));
     push_settings();
 }
 
@@ -798,8 +860,24 @@ void Engine::command(const std::vector<std::string> &w) {
         } else if (m == "glasir-audio-restart") {
             act(Action::AudioRestart);
         } else if (m == "glasir-scaling") {
-            // As glasir.ini's video.scaling: mpv (Lanczos here) or fsr.
-            set_scaling(a == "fsr" ? 1 : 0);
+            // As glasir.ini's video.scaling: mpv (Lanczos here), fsr, vsr, nvidia (cnn and anime4k: FSR 1 here).
+            const int sc = scaling_from(a);
+            if (sc >= 0) set_scaling(Scaling(sc));
+        } else if (m == "glasir-sr" || m == "glasir-scaling-quality") {
+            // NVIDIA SR's quality: low, medium, high, ultra (or 0-3).
+            const int q = a.size() == 1 && a[0] >= '0' && a[0] <= '3' ? a[0] - '0' : scaling_quality_from(a);
+            if (q >= 0) set_scaling_quality(q);
+        } else if (m == "glasir-rtx-hdr") {
+            const bool on = a == "toggle" ? !rtx_hdr_ : yes(a);
+            if (on != rtx_hdr_) set_rtx_hdr(on);
+        } else if (m == "glasir-low-latency") {
+            const int mode = low_latency_from(a);
+            if (mode >= 0) set_low_latency(mode);
+        } else if (m == "glasir-framegen-method") {
+            set_framegen_nvidia(a == "nvidia" || a == "vfg");
+        } else if (m == "glasir-nvidia-quality") {
+            const int q = nvidia_quality_from(a);
+            if (q >= 0) set_nvidia_quality(q);
         } else if (m == "glasir-sharpen") {
             set_sharpen(std::atoi(a.c_str()));  // 0 off .. 3 high, as glasir_scaling.lua takes it
         } else if (m == "glasir-target") {
@@ -899,6 +977,22 @@ std::optional<std::string> Engine::property(const std::string &name) {
     if (key == "scaling-way") return str(s.scaling_way);
     if (key == "sharpen") return str(s.sharpen);
     if (key == "scale-to") return num(s.scale_to);
+    if (key == "scaling") return str(s.scaling);
+    if (key == "scaling-quality") return str(s.scaling_quality);
+    if (key == "vsr") return str(s.vsr);  // RTX VSR: available, on, unavailable
+    if (key == "vsr-why") return str(s.vsr_why);
+    if (key == "sr") return str(s.sr);  // NVIDIA SR: available, on, unavailable
+    if (key == "sr-why") return str(s.sr_why);
+    if (key == "rtx-hdr") return str(s.rtx_hdr);  // off, on, unavailable
+    if (key == "rtx-hdr-setting") return str(s.rtx_hdr_setting);
+    if (key == "framegen-method") return str(s.framegen_method);
+    if (key == "vfg") return str(s.vfg);  // off, starting, on, unavailable
+    if (key == "vfg-why") return str(s.vfg_why);
+    if (key == "vfg-quality") return str(s.vfg_quality);
+    if (key == "vfg-mode") return str(s.vfg_mode);
+    if (key == "reflex") return flag(s.reflex);
+    if (key == "low-latency") return str(s.low_latency);
+    if (key == "low-latency-driver") return str(s.low_latency_driver);
     if (key == "order") return str(s.order);
     if (key == "framegen") return str(s.framegen);
     if (key == "framegen-why") return str(s.framegen_why);
@@ -948,6 +1042,26 @@ void Engine::publish() {
     s.scaling_way = rs_.scaling_way;
     s.sharpen = kSharpen[std::clamp(sharpen_, 0, 3)];
     s.scale_to = scale_to_;
+    s.scaling = scaling_word(int(scaling_));
+    s.scaling_quality = scaling_quality_word(scaling_quality_);
+    {
+        const bool vsr_now = rs_.scaling_way.find("RTX VSR") != std::string::npos;
+        const bool sr_now = rs_.scaling_way.find("NVIDIA SR") != std::string::npos;
+        s.vsr = vsr_now ? "on" : rs_.vsr_ok ? "available" : "unavailable";
+        s.sr = sr_now ? "on" : rs_.sr_ok ? "available" : "unavailable";
+        s.vsr_why = rs_.vsr_why;
+        s.sr_why = rs_.sr_why;
+    }
+    s.rtx_hdr = rs_.rtx_hdr;
+    s.rtx_hdr_setting = rtx_hdr_ ? "1" : "0";
+    s.framegen_method = framegen_nvidia_ ? "nvidia" : "glasir";
+    s.vfg = rs_.vfg;
+    s.vfg_why = rs_.vfg_why;
+    s.vfg_quality = nvidia_quality_word(nvidia_quality_);
+    s.vfg_mode = nvidia_quality_word(std::clamp(rs_.vfg_mode, 0, 2));
+    s.reflex = rs_.reflex;
+    s.low_latency = low_latency_word(low_latency_);
+    s.low_latency_driver = rs_.low_latency_driver < 0 ? "unknown" : rs_.low_latency_driver ? "on" : "off";
     s.order = rs_.order;
     s.framegen = rs_.framegen;
     s.framegen_why = rs_.framegen_why;
@@ -1037,7 +1151,25 @@ MenuModel Engine::model() const {
     m.delay = delay_;
     m.mute = mute_;
     m.hud = hud_;
-    m.scaling = int(scaling_);  // 2 and up: classic's modes, FSR 1 here (the menu says so)
+    m.scaling = int(scaling_);  // Cnn, Anime4k: classic's modes, FSR 1 here (the menu says so)
+    m.scaling_quality = scaling_quality_;
+    m.nvidia_gpu = nvidia_gpu_;
+    m.vsr_ok = rs_.vsr_ok;
+    m.sr_ok = rs_.sr_ok;
+    m.vsr_why = rs_.vsr_why;
+    m.sr_why = rs_.sr_why;
+    m.rtx_hdr = rtx_hdr_;
+    m.rtx_now = rtx_now_;
+    m.rtx_state = rs_.rtx_hdr;
+    m.rtx_why = rs_.rtx_hdr_why;
+    m.framegen_nvidia = framegen_nvidia_;
+    m.vfg_offered = rs_.vfg_offered;
+    m.vfg_state = rs_.vfg;
+    m.vfg_why = rs_.vfg_why;
+    m.nvidia_quality = nvidia_quality_;
+    m.vfg_mode = rs_.vfg_mode;
+    m.reflex = rs_.reflex;
+    m.low_latency = low_latency_;
     m.sharpen = sharpen_;
     m.scale_to = scale_to_;
     m.enhance_first = enhance_first_;
@@ -1145,7 +1277,12 @@ void Engine::apply(const MenuChanges &changes) {
         save("window", "mode", kModes[a]);
     }
     if (changes.picture) set_picture(Picture(*changes.picture), true);
-    if (changes.scaling) set_scaling(*changes.scaling);
+    if (changes.scaling) set_scaling(Scaling(*changes.scaling));
+    if (changes.scaling_quality) set_scaling_quality(*changes.scaling_quality);
+    if (changes.rtx_hdr) set_rtx_hdr(*changes.rtx_hdr);
+    if (changes.low_latency) set_low_latency(*changes.low_latency);
+    if (changes.framegen_nvidia) set_framegen_nvidia(*changes.framegen_nvidia);
+    if (changes.nvidia_quality) set_nvidia_quality(*changes.nvidia_quality);
     if (changes.sharpen) set_sharpen(*changes.sharpen);
     if (changes.scale_to) set_scale_to(*changes.scale_to);
     if (changes.enhance_first) set_enhance_first(*changes.enhance_first);
@@ -1161,7 +1298,8 @@ void Engine::periodic() {
     // The signal's verdict at once (an atomic), Windows HDR's state (a query
     // of the display) every 2 s.
     bool signal_moved = false;
-    if (c_.live && c_.signal && picture_ == Picture::Auto) {
+    const bool watched = picture_ == Picture::Auto || (picture_ == Picture::Hdr && rtx_hdr_ && nvidia_gpu_);
+    if (c_.live && c_.signal && watched) {
         const Signal found = c_.signal->found.load();
         signal_moved = found != Signal::Unknown && (found == Signal::Hdr) != shown_hdr_;
     }
@@ -1189,6 +1327,19 @@ void Engine::periodic() {
         if (rs_.dlss5 == "unavailable" && dlss5_ && !last_dlss5_.empty())
             toast("DLSS 5 cannot run here: " + rs_.dlss5_why, 4.0);
         last_dlss5_ = d5;
+    }
+    // NVIDIA Video Frame Generation's and RTX Video HDR's, the same way (states and reasons, never timings).
+    const std::string vfg = rs_.vfg + (rs_.vfg_why.empty() ? "" : ": " + rs_.vfg_why);
+    if (vfg != last_vfg_) {
+        if (!last_vfg_.empty() || rs_.vfg != "off") log(L"native: NVIDIA Video Frame Generation {}", widen(vfg));
+        if (rs_.vfg == "unavailable" && framegen_ && framegen_nvidia_ && !last_vfg_.empty())
+            toast("NVIDIA Video Frame Generation cannot run here: Glasir's own makes the frames", 4.0);
+        last_vfg_ = vfg;
+    }
+    const std::string rtx = rs_.rtx_hdr + (rs_.rtx_hdr_why.empty() ? "" : ": " + rs_.rtx_hdr_why);
+    if (rtx != last_rtx_) {
+        if (!last_rtx_.empty() || rs_.rtx_hdr != "off") log(L"native: RTX Video HDR {}", widen(rtx));
+        last_rtx_ = rtx;
     }
     if (now - last_periodic_ >= 0.5) {
         last_periodic_ = now;
@@ -1241,6 +1392,11 @@ int Engine::run(std::wstring &error) {
     dlss5_ = c_.dlss5;
     framegen_ = c_.framegen;
     multiplier_ = std::clamp(c_.multiplier, 2, 4);
+    scaling_quality_ = std::clamp(c_.scaling_quality, 0, 3);
+    low_latency_ = std::clamp(c_.low_latency, 0, 2);
+    framegen_nvidia_ = c_.framegen_nvidia;
+    nvidia_quality_ = std::clamp(c_.nvidia_quality, 0, 3);
+    rtx_hdr_ = c_.rtx_hdr;
     if (!create_window(error)) return 1;
     std::wstring why;
     if (!presenter_.init(hwnd_, c_.layout, why)) {
@@ -1249,16 +1405,34 @@ int Engine::run(std::wstring &error) {
         return 1;
     }
     windows_hdr_ = window_hdr_state(hwnd_);
+    {
+        DXGI_ADAPTER_DESC1 desc{};
+        nvidia_gpu_ = presenter_.adapter() && SUCCEEDED(presenter_.adapter()->GetDesc1(&desc)) && desc.VendorId == 0x10DE;
+    }
+    if (c_.live && picture_ == Picture::Hdr && rtx_hdr_ && nvidia_gpu_) {
+        // RTX Video HDR for SDR: the frames start as SDR unless the signal is known to be HDR.
+        const PictureChoice pc = choose_picture(int(picture_), c_.live, c_.start_hdr ? 1 : -1, false, rtx_hdr_, nvidia_gpu_);
+        shown_hdr_ = pc.frames_hdr;
+        rtx_now_ = pc.rtx_hdr;
+    }
     static const char *const kSharpen[] = {"off", "low", "medium", "high"};
     log(L"native: picture {} {}x{} @ {:.3f} from \"{}\", shown as {}; Windows HDR {}", format_name(c_.layout.format),
-        c_.layout.width, c_.layout.height, c_.fps, c_.source_name, shown_hdr_ ? L"HDR" : L"SDR",
+        c_.layout.width, c_.layout.height, c_.fps, c_.source_name,
+        rtx_now_ ? L"HDR (SDR frames through RTX Video HDR)" : shown_hdr_ ? L"HDR" : L"SDR",
         widen(display_hdr_name(windows_hdr_)));
-    log(L"native: stages {}: scaling {}{}, Sharpen {}, Supersample {}; enhancer {}; frame generation {} ({}x)",
-        widen(stage_order_name(enhance_first_)), scaling_ == Scaling::Mpv ? L"Lanczos" : L"FSR 1",
-        int(scaling_) >= 2 ? L" (the classic engine's mode falls back to FSR 1 here)" : L"", widen(kSharpen[sharpen_]),
-        scale_to_ > 0 ? std::to_wstring(scale_to_) : std::wstring(L"off"),
+    static const wchar_t *const kScaling[] = {L"Lanczos", L"FSR 1", L"RTX VSR", L"FSR 1 (ArtCNN is classic only)",
+                                              L"FSR 1 (Anime4K is classic only)", L"NVIDIA SR"};
+    log(L"native: stages {}: scaling {}{}, Sharpen {}, Supersample {}; enhancer {}; frame generation {} ({}x{}); "
+        L"NVIDIA Reflex {}",
+        widen(stage_order_name(enhance_first_)), kScaling[std::clamp(int(scaling_), 0, 5)],
+        scaling_ == Scaling::Nvidia ? std::format(L" (quality {})", widen(scaling_quality_word(scaling_quality_)))
+                                    : std::wstring(),
+        widen(kSharpen[sharpen_]), scale_to_ > 0 ? std::to_wstring(scale_to_) : std::wstring(L"off"),
         c_.test_stage ? L"the test stage" : dlss5_ ? L"DLSS 5" : L"none (DLSS 5 off)", framegen_ ? L"on" : L"off",
-        multiplier_);
+        multiplier_,
+        framegen_nvidia_ ? std::format(L", made by NVIDIA, quality {}", widen(nvidia_quality_word(nvidia_quality_)))
+                         : std::wstring(),
+        widen(low_latency_word(low_latency_)));
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();

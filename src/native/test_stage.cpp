@@ -21,6 +21,12 @@ void TestEnhancer::release() {
     w_ = h_ = 0;
 }
 
+void TestEnhancer::shutdown() {
+    release();
+    rtv_heap_.Reset();
+    device_.Reset();
+}
+
 FrameDesc TestEnhancer::record(const StageFrame &f) {
     if (!f.input) return f.input;
     Gpu &gpu = *f.gpu;

@@ -50,6 +50,7 @@ add_library(glasir_native STATIC
     engine.cpp
     fg_interp_stage.cpp
     ipc_server.cpp
+    island_scaler.cpp
     native_menu.cpp
     presenter.cpp
     renderer.cpp

@@ -26,10 +26,14 @@
 // - A stage binds its own descriptor heaps and pipeline state; the
 //   presenter binds its own again after the stages.
 // - Time: StageFrame::follows says whether the frame continues the one the
-//   stages saw before (false after a pause, a hitch, the first frame, a
-//   setting that made the picture again); forget() says the same between
-//   frames (a cut, a switch). A temporal stage (DLSS 5's history, frame
-//   generation's pair) starts again on either.
+//   stages saw before at the source's rate (false after a pause, a hitch,
+//   the first frame, a setting that made the picture again): frame
+//   generation's pair starts again when it does not.
+//   StageFrame::enhancer_follows is the enhancer's (DLSS 5's history): a
+//   pause of the source (dedup's still picture, a hitch) does not break it,
+//   only a picture made again for a setting does. Sizes, the encoding and
+//   switching the stage are its own to notice. forget() says it between
+//   frames (a cut, a switch): every temporal stage starts again.
 // - Teardown (Renderer::stop): the GPU is flushed (Gpu::flush), then each
 //   stage's shutdown() in a fixed order, while the device and its queues
 //   are still alive; then the presenter goes.
@@ -91,7 +95,8 @@ struct StageFrame {
     UINT out_width = 0, out_height = 0;  // the picture's rectangle on the screen
     UINT64 frame = 0;                // which new frame from the source this is (1, 2, ...)
     bool is_new_frame = true;        // false: the same frame made again (a setting changed), or a keepalive
-    bool follows = false;            // continues the frame the stages saw before (seams.h, "Time")
+    bool follows = false;            // continues the frame the stages saw before at the source's rate ("Time")
+    bool enhancer_follows = false;   // ... as far as the enhancer's history goes ("Time")
     double capture_time = 0;         // seconds (QPC) when the capture thread published it
 };
 
@@ -102,6 +107,11 @@ struct StageFrame {
 inline bool stage_follows(bool taken, bool is_new_frame, bool meter_paired) {
     return taken && (!is_new_frame || meter_paired);
 }
+
+// StageFrame::enhancer_follows: any frame from the FrameSlot, after a pause
+// too (a still picture's new frame is the same scene); never the same frame
+// made again for a setting.
+inline bool enhancer_follows(bool taken) { return taken; }
 
 class IStage {
 public:

@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: MIT
 // The Direct3D 11 island beside the native engine's Direct3D 12 presenter
 // (spikes/README.md, C: zero-copy, +0.22 ms a round trip): a Direct3D 11
-// device on the same GPU, for the code that is Direct3D 11 for now
-// (fg_interp.h's frame generation; later NVIDIA's Video Effects SDK).
+// device on the same GPU, for the code that is Direct3D 11 for now:
+// fg_interp.h's frame generation and NVIDIA Video Frame Generation
+// (fg_interp_stage.h), NVIDIA Super Resolution and the GPU's video
+// processor (island_scaler.h). Each stage has an island of its own. Work
+// on an island never touches the presenter's device: the driver keeps
+// G-SYNC for the presenter while the video processor runs RTX VSR here
+// (spikes/README.md, C).
 //
 // Textures are made on the Direct3D 12 device with D3D12_HEAP_FLAG_SHARED
 // and opened on the island by NT handle (OpenSharedResource1). Two fences,
@@ -68,6 +73,7 @@ public:
 
     ID3D11Device *device() const { return device_.Get(); }
     ID3D11DeviceContext *context() const { return context_.Get(); }
+    ID3D12Device *device12() const { return device12_.Get(); }
     ID3D12Fence *from_fence() const { return from12_.Get(); }
 
     // GPU time on the island, by timestamp queries read a few frames later

@@ -10,7 +10,8 @@ PrintWindow, never a copy of the screen.
 
     python tools/native_smoke.py                  # all of them
     python tools/native_smoke.py play colours     # some: play, hdr, switch, overlay, colours,
-                                                  # seam, order, scaling, framegen, heap, dlss5
+                                                  # seam, order, scaling, framegen, heap, dlss5,
+                                                  # reflex, vsr, rtx, nvsr, vfg, nvidia_dlss5
 
 DLSS 5 is off in every check but dlss5 ([dlss5] enabled = auto would switch
 it on with an RTX GPU and change the pictures the others compare).
@@ -49,7 +50,29 @@ dlss5     DLSS 5 (needs an RTX GPU and engine\nvngx_dlssnr.dll): on a still
           once a frame with GPU time measured, F6 switches it off and on, both
           orders (its size follows), with 2x frame generation on a 30 fps
           source (~60 shown); the motion vectors of a pan (GLASIR_DLSS5_MV_LOG);
-          clean exit
+          the SDR pan with the Direct3D 12 debug layer on (GLASIR_D3D12_DEBUG=1):
+          no errors; clean exit
+reflex    NVIDIA Reflex (an NVIDIA GPU; skipped elsewhere): started as boost,
+          then off, on, boost and off again over IPC while 2x frame generation
+          runs; the driver's word follows; still ~60 shown; clean exit
+vsr       RTX VSR (video.scaling = vsr, an NVIDIA RTX GPU) on a still 640x360
+          picture in a 1280x720 window, SDR and P010 HDR10: it scales (sharper
+          than bilinear), with Supersample (then Lanczos down), and falls back
+          to FSR 1 when switched away; one swap chain; clean exit
+rtx       RTX Video HDR for SDR (Picture = HDR, video.rtx_hdr = 1): a P010
+          pattern that looks SDR, then HDR, then SDR: SDR goes through RTX
+          Video HDR on an HDR10 swap chain, HDR as it is; switched off and on
+          over IPC; with VSR in the same pass; clean exit
+nvsr      NVIDIA SR (video.scaling = nvidia; needs engine\nvidia-vfg): SDR and
+          P010 HDR10, quality switched live, Supersample (Catmull-Rom to the
+          window), its timings kept out of IPC; clean exit
+vfg       NVIDIA Video Frame Generation (framegen.method = nvidia; needs
+          engine\nvidia-vfg and an RTX 40/50): ~60 shown from 30, quality
+          switched (auto picks), method switched live; clean exit
+nvidia_dlss5
+          DLSS 5 with NVIDIA Video Frame Generation, then DLSS 5 with NVIDIA SR:
+          both run, and Glasir ends with exit code 0 (0.4.0 crashed at exit
+          where NGX was shared)
 """
 import argparse
 import ctypes
@@ -110,6 +133,11 @@ class Ipc:
             pass
 
 
+BASELINE = ['video.scaling=mpv', 'video.scaling_quality=medium', 'video.sharpen=off', 'video.scale_to=screen',
+            'video.rtx_hdr=0', 'video.low_latency=off', 'framegen.method=glasir', 'framegen.nvidia_quality=auto',
+            'video.enhance_before_upscale=0']
+
+
 class Run:
     """Glasir.exe --engine native on an ffmpeg pattern."""
 
@@ -124,7 +152,8 @@ class Run:
                    '--raw-format', fmt, '--set', f'capture.width={self.width}', '--set',
                    f'capture.height={self.height}', '--set', f'capture.fps={fps:g}', '--set', 'window.mode=windowed',
                    '--set', 'window.hud=0', '--set', 'dlss5.enabled=off']
-        for s in sets:
+        # What the checks switch over IPC is kept in glasir.ini: each run starts from the same settings.
+        for s in BASELINE + list(sets):
             command += ['--set', s]
         self.glasir = subprocess.Popen(command, stdin=self.ffmpeg.stdout, env=dict(os.environ, **(env or {})))
         self.ffmpeg.stdout.close()
@@ -726,8 +755,9 @@ def dlss5_still(kind):
     return good
 
 
-def dlss5_moving(kind):
-    """A pan, both orders, F6, with 2x frame generation; timings and the motion vectors."""
+def dlss5_moving(kind, debug=False):
+    """A pan, both orders, F6, with 2x frame generation; timings and the motion vectors.
+    debug: the Direct3D 12 debug layer on (GLASIR_D3D12_DEBUG=1): no errors."""
     fmt = 'nv12' if kind == 'sdr' else 'p010'
     # 640x360 in a 1280x720 window: upscale first runs DLSS 5 at 1280x720, enhance first at 640x360.
     # 2 px a frame to the left at 30 fps.
@@ -736,7 +766,7 @@ def dlss5_moving(kind):
             sets=['video.mode=' + kind, 'video.rtx_hdr=0', 'frames.dedup=1', 'framegen.enabled=1',
                   'framegen.multiplier=2', 'dlss5.enabled=on', 'video.scaling=fsr'],
             source=src, vf='scale=out_color_matrix=bt709:out_range=tv' if kind == 'sdr' else HDR10_MASTER,
-            env={'GLASIR_DLSS5_MV_LOG': '1'})
+            env=dict({'GLASIR_DLSS5_MV_LOG': '1'}, **({'GLASIR_D3D12_DEBUG': '1'} if debug else {})))
     time.sleep(1.5)
     r.ipc('set_property', 'geometry', '1280x720')
     wait_for(r, 'dlss5', 'on', 10)
@@ -770,7 +800,15 @@ def dlss5_moving(kind):
     time.sleep(2.0)
     again = measure(2)
     resets = r.ipc.user('dlss5-resets')
+    errors = r.ipc.user('d3d12-errors')
     code = r.finish()
+    debug_ok = True
+    if debug:
+        debug_on = any('debug layer on' in line for line in log_lines())
+        for line in [line for line in log_lines() if 'D3D12 ERROR' in line][:5]:
+            print('   log: ' + line)
+        debug_ok = debug_on and errors == 0
+        print(f'  {kind} debug layer {"on" if debug_on else "NOT on"}: D3D12 errors {errors}')
     mv = []
     for line in log_lines():
         if 'DLSS 5 motion vectors: median (' in line:
@@ -798,19 +836,302 @@ def dlss5_moving(kind):
     good = (up['size'] == '1280x720' and first['size'] == '640x360' and back['size'] == '1280x720' and
             abs(up['dlss5'] - 30) < 4 and abs(first['dlss5'] - 30) < 4 and off['dlss5'] < 0.5 and
             abs(again['dlss5'] - 30) < 4 and up['ms'] > 0 and up['mv'] > 0 and up['stages'] >= up['ms'] * 0.9 and
-            fg_ok(up) and fg_ok(first) and fg_ok(off) and fg_ok(again) and mv_ok and clean_exit(code))
+            fg_ok(up) and fg_ok(first) and fg_ok(off) and fg_ok(again) and mv_ok and debug_ok and clean_exit(code))
     print(f'  {kind} moving: exit {code}: {"ok" if good else "FAIL"}')
     return good
 
 
 def check_dlss5(_):
-    results = [dlss5_still('sdr'), dlss5_still('hdr'), dlss5_moving('sdr'), dlss5_moving('hdr')]
+    results = [dlss5_still('sdr'), dlss5_still('hdr'), dlss5_moving('sdr', debug=True), dlss5_moving('hdr')]
     return all(results)
+
+
+def shown_per_second(r, seconds):
+    a = (r.ipc.user('presented') or 0, r.ipc.user('generated') or 0, r.ipc.get('estimated-frame-number') or 0,
+         time.time())
+    time.sleep(seconds)
+    b = (r.ipc.user('presented') or 0, r.ipc.user('generated') or 0, r.ipc.get('estimated-frame-number') or 0,
+         time.time())
+    dt = b[3] - a[3]
+    return (b[0] - a[0]) / dt, (b[1] - a[1]) / dt, (b[2] - a[2]) / dt
+
+
+def nvidia_gpu():
+    try:
+        out = subprocess.run(['nvidia-smi', '-L'], capture_output=True, text=True, timeout=10).stdout
+        return 'GPU' in out
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def vfg_downloaded():
+    return os.path.exists(os.path.join(APP, 'engine', 'nvidia-vfg', 'NVVideoEffects.dll'))
+
+
+def check_reflex(_):
+    if not nvidia_gpu():
+        print('  no NVIDIA GPU: skipped')
+        return True
+    r = Run('nv12', fps=60, game_fps=30, sets=['video.mode=sdr', 'frames.dedup=1', 'framegen.enabled=1',
+                                               'framegen.multiplier=2', 'video.low_latency=boost'])
+    time.sleep(2.5)
+    steps = [('boost (from the start)', None)]
+    seen = []
+    ok = True
+    for name, mode in steps + [('off', 'off'), ('on', 'on'), ('boost', 'boost'), ('off again', 'off')]:
+        if mode:
+            r.ipc('script-message', 'glasir-low-latency', mode)
+            time.sleep(1.5)  # the driver's word is read every half second
+        want = (mode or 'boost')
+        got, driver, offered = r.ipc.user('low-latency'), r.ipc.user('low-latency-driver'), r.ipc.user('reflex')
+        shown = shown_per_second(r, 2)
+        good = offered is True and got == want and driver == ('off' if want == 'off' else 'on') and abs(shown[0] - 60) < 7
+        seen.append(good)
+        print(f'  {name}: asked {got}, the driver says {driver}; {shown[0]:.1f} shown a second ({shown[2]:.1f} new): '
+              f'{"ok" if good else "FAIL"}')
+        ok = ok and good
+    code = r.finish()
+    taken = sum(1 for line in log_lines() if 'NVIDIA Reflex: low latency mode' in line)
+    good = ok and taken >= 5 and clean_exit(code)
+    print(f'  {taken} modes taken by the driver (glasir.log); exit {code}: {"ok" if good else "FAIL"}')
+    return good
+
+
+def block_means(img, n=16):
+    """The picture's colours without its detail: the means of n x n blocks."""
+    h, w = img.shape[0] // n * n, img.shape[1] // n * n
+    return img[:h, :w].reshape(h // n, n, w // n, n, 3).mean(axis=(1, 3))
+
+
+def same_colours(a, b):
+    """Mean |difference| of the block means (8-bit): a scaling must not move colours."""
+    return float(np.abs(block_means(a) - block_means(b)).mean()) if a is not None and b is not None else 99.0
+
+
+def scaled_still(kind, sets, steps, env=None):
+    """A still 640x360 picture in a 1280x720 window: each step's IPC messages, then its way, a screenshot and
+    what IPC says. Returns (results, exit code, swap chains)."""
+    size = '640x360'
+    fmt = 'nv12' if kind == 'sdr' else 'p010'
+    r = Run(fmt, size=size, sets=['video.mode=' + kind, 'video.rtx_hdr=0', 'video.sharpen=off',
+                                  'video.scale_to=screen', 'framegen.enabled=0'] + sets,
+            source=STILL.format(size=size),
+            vf='scale=out_color_matrix=bt709:out_range=tv' if kind == 'sdr' else HDR10_MASTER, env=env)
+    time.sleep(1.5)
+    r.ipc('set_property', 'geometry', '1280x720')
+    time.sleep(2.5)
+    results = []
+    for name, messages, keys in steps:
+        for m, v in messages:
+            r.ipc('script-message', m, v)
+        time.sleep(1.5)
+        shot = take_screenshot(r)
+        info = {k: r.ipc.user(k) for k in ('scaling-way',) + tuple(keys)}
+        results.append((name, shot, info))
+    chains = r.ipc.user('swapchains')
+    code = r.finish()
+    return results, code, chains
+
+
+def check_vsr(_):
+    if not nvidia_gpu():
+        print('  no NVIDIA GPU: skipped')
+        return True
+    ok = True
+    for kind in ('sdr', 'hdr'):
+        steps = [('VSR', [], ('vsr', 'upscale-ms')),
+                 ('VSR + Supersample 4K', [('glasir-target', '2160')], ('vsr',)),
+                 ('FSR 1', [('glasir-target', 'screen'), ('glasir-scaling', 'fsr')], ('vsr',)),
+                 ('VSR again', [('glasir-scaling', 'vsr')], ('vsr',))]
+        results, code, chains = scaled_still(kind, ['video.scaling=vsr'], steps)
+        wants = {'VSR': 'RTX VSR to 1280x720', 'VSR + Supersample 4K': 'RTX VSR to 2560x1440, Lanczos (down)',
+                 'FSR 1': 'FSR 1', 'VSR again': 'RTX VSR to 1280x720'}
+        sharp = {}
+        shots = {name: shot for name, shot, _ in results}
+        colours = same_colours(shots['VSR'], shots['FSR 1'])
+        print(f'  {kind} VSR against FSR 1, block means: mean |diff| {colours:.2f}')
+        ok = ok and colours < 4
+        for name, shot, info in results:
+            valid = shot is not None and shot.shape == (720, 1280, 3) and shot.mean() > 20 and shot.std() > 20
+            sharp[name] = sharpness(shot) if valid else 0
+            way = info.get('scaling-way') or ''
+            good = valid and way.startswith(wants[name]) and (info.get('vsr') == 'on') == name.startswith('VSR')
+            if name == 'VSR':
+                good = good and info.get('upscale-ms') == -1  # NVIDIA's timings stay out of IPC
+            print(f'  {kind} {name}: way "{way}", vsr {info.get("vsr")}, sharpness {sharp[name]:.2f}: '
+                  f'{"ok" if good else "FAIL"}')
+            ok = ok and good
+        good = chains == 1 and sharp['VSR'] > 0 and clean_exit(code)
+        print(f'  {kind}: one swap chain ({chains}); exit {code}: {"ok" if good else "FAIL"}')
+        ok = ok and good
+    return ok
+
+
+def check_rtx(a):
+    if not nvidia_gpu():
+        print('  no NVIDIA GPU: skipped')
+        return True
+    each = a.each
+    pale = ("lutyuv=y='val*0.65+64':u='(val-512)*0.3+512':v='(val-512)*0.3+512'"
+            f":enable='between(mod(t,{2 * each:g}),{each:g},{2 * each:g})'")
+    r = Run('p010', sets=['video.mode=hdr', 'video.rtx_hdr=1', 'video.auto_found=sdr'],
+            vf='format=yuv420p10le,' + pale, env={'GLASIR_SIGNAL_LOG': '1'})
+    windows_hdr = r.ipc.user('windows-hdr')
+    changes = []
+    start = time.time()
+    # Off and on again over IPC while the signal is SDR (the third part).
+    menu = [(each * 2.3, 'off'), (each * 2.3 + 1.5, 'on')]
+    shots = []
+    while time.time() - start < each * 3 + 1:
+        t = time.time() - start
+        while menu and t >= menu[0][0]:
+            print(f'  {t:5.1f} s  RTX HDR for SDR {menu[0][1]}')
+            r.ipc('script-message', 'glasir-rtx-hdr', menu.pop(0)[1])
+        now = (r.ipc.user('signal'), r.ipc.user('rtx-hdr'), r.ipc.user('output'))
+        if not changes or changes[-1][1] != now:
+            changes.append((t, now))
+            print(f'  {t:5.1f} s  frames {now[0]}, RTX Video HDR {now[1]}, swap chain {now[2]}, '
+                  f'way "{r.ipc.user("scaling-way")}"')
+        if now[1] == 'on' and len(shots) < 1 and t > 2:
+            shots.append(take_screenshot(r))
+        time.sleep(0.2)
+    # RTX Video HDR and VSR in one pass: the 1280x720 capture in a 1920x1080 window, at the next SDR part.
+    r.ipc('script-message', 'glasir-scaling', 'vsr')
+    r.ipc('set_property', 'geometry', '1920x1080')
+    wait_for(r, 'rtx-hdr', 'on', each * 2 + 3)
+    time.sleep(1.5)
+    both = r.ipc.user('scaling-way') or ''
+    chains = r.ipc.user('swapchains')
+    code = r.finish()
+    ends = [c[0] for c in changes[1:]] + [time.time() - start]
+    changes = [c for c, end in zip(changes, ends) if end - c[0] >= 0.3]
+    kinds = [('rtx' if c[1][1] == 'on' else c[1][0]) for c in changes]
+    collapsed = [k for i, k in enumerate(kinds) if i == 0 or kinds[i - 1] != k]
+    want_out = 'hdr10' if windows_hdr == 'on' else 'sdr'
+    outs_ok = all(c[1][2] == want_out for c in changes)  # the screen stays in HDR throughout
+    shot = shots[0] if shots else None
+    shot_ok = shot is not None and shot.std() > 15 and shot.mean() > 15
+    # SDR through RTX Video HDR, HDR (the signal), RTX again (the signal), HDR (switched off), RTX (on again);
+    # before the first measurement the frames may start as HDR (Picture = HDR).
+    if collapsed and collapsed[0] == 'hdr':
+        collapsed = collapsed[1:]
+    good = (collapsed[:5] == ['rtx', 'hdr', 'rtx', 'hdr', 'rtx'] and outs_ok and shot_ok and
+            'RTX Video HDR, RTX VSR' in both and chains == 1 and clean_exit(code))
+    print(f'  in order: {" -> ".join(collapsed)}; swap chain {want_out} throughout: {outs_ok}; screenshot with RTX '
+          f'Video HDR {"valid" if shot_ok else "NOT valid"}; with VSR: "{both}"; swap chains {chains}; exit {code}: '
+          f'{"ok" if good else "FAIL"}')
+    return good
+
+
+def check_nvsr(_):
+    if not nvidia_gpu() or not vfg_downloaded():
+        print('  no NVIDIA GPU or engine\\nvidia-vfg: skipped')
+        return True
+    ok = True
+    for kind in ('sdr', 'hdr'):
+        steps = [('NVIDIA SR', [], ('sr', 'upscale-ms', 'stages-ms')),
+                 ('NVIDIA SR high', [('glasir-sr', 'high')], ('sr', 'scaling-quality')),
+                 ('NVIDIA SR + Supersample 4K', [('glasir-target', '2160')], ('sr',)),
+                 ('FSR 1', [('glasir-target', 'screen'), ('glasir-scaling', 'fsr')], ('sr',)),
+                 ('NVIDIA SR again', [('glasir-scaling', 'nvidia'), ('glasir-sr', 'medium')], ('sr',))]
+        results, code, chains = scaled_still(kind, ['video.scaling=nvidia', 'video.scaling_quality=medium'], steps)
+        wants = {'NVIDIA SR': 'NVIDIA SR medium to 1280x720', 'NVIDIA SR high': 'NVIDIA SR high to 1280x720',
+                 'NVIDIA SR + Supersample 4K': 'NVIDIA SR high to 2560x1440, Catmull-Rom to its place',
+                 'FSR 1': 'FSR 1', 'NVIDIA SR again': 'NVIDIA SR medium to 1280x720'}
+        shots = {name: shot for name, shot, _ in results}
+        colours = same_colours(shots['NVIDIA SR'], shots['FSR 1'])
+        print(f'  {kind} NVIDIA SR against FSR 1, block means: mean |diff| {colours:.2f}')
+        ok = ok and colours < 4
+        for name, shot, info in results:
+            valid = shot is not None and shot.shape == (720, 1280, 3) and shot.mean() > 20 and shot.std() > 20
+            way = info.get('scaling-way') or ''
+            good = valid and way.startswith(wants[name]) and (info.get('sr') == 'on') == name.startswith('NVIDIA')
+            if name == 'NVIDIA SR':
+                good = good and info.get('upscale-ms') == -1 and info.get('stages-ms') == -1
+            print(f'  {kind} {name}: way "{way}", sr {info.get("sr")}, screenshot {"valid" if valid else "NOT valid"}: '
+                  f'{"ok" if good else "FAIL"}')
+            ok = ok and good
+        held = any('device is held to the end' in line for line in log_lines())
+        timings = [line for line in log_lines() if ' ms' in line and 'NVIDIA' in line]
+        good = chains == 1 and held and not timings and clean_exit(code)
+        print(f'  {kind}: one swap chain ({chains}), the device held: {held}, NVIDIA timings in the log: '
+              f'{len(timings)}; exit {code}: {"ok" if good else "FAIL"}')
+        ok = ok and good
+    return ok
+
+
+def check_vfg(_):
+    if not nvidia_gpu() or not vfg_downloaded():
+        print('  no NVIDIA GPU or engine\\nvidia-vfg: skipped')
+        return True
+    r = Run('nv12', fps=60, game_fps=30, sets=['video.mode=sdr', 'frames.dedup=1', 'framegen.enabled=1',
+                                               'framegen.multiplier=2', 'framegen.method=nvidia',
+                                               'framegen.nvidia_quality=auto'])
+    time.sleep(2)
+    started = wait_for(r, 'vfg', 'on', 15)
+    time.sleep(2)
+    ok = True
+    rows = []
+    for name, messages in [('auto', []), ('low', [('glasir-nvidia-quality', 'low')]),
+                           ('glasir', [('glasir-framegen-method', 'glasir')]),
+                           ('nvidia again (low)', [('glasir-framegen-method', 'nvidia')]),
+                           ('auto again', [('glasir-nvidia-quality', 'auto')])]:
+        for m, v in messages:
+            r.ipc('script-message', m, v)
+        time.sleep(3)
+        vfg, mode, method = r.ipc.user('vfg'), r.ipc.user('vfg-mode'), r.ipc.user('framegen-method')
+        shown = shown_per_second(r, 3)
+        want_vfg = 'off' if name == 'glasir' else 'on'
+        good = vfg == want_vfg and abs(shown[0] - 60) < 8 and (name != 'low' or mode == 'low')
+        rows.append(f'  {name}: method {method}, vfg {vfg} ({mode}); {shown[0]:.1f} shown a second, {shown[1]:.1f} '
+                    f'in between: {"ok" if good else "FAIL"}')
+        ok = ok and good
+    shot = take_screenshot(r)
+    code = r.finish()
+    for row in rows:
+        print(row)
+    timings = [line for line in log_lines() if ' ms' in line and 'NVIDIA' in line]
+    good = started and ok and shot is not None and shot.std() > 20 and not timings and clean_exit(code)
+    print(f'  started: {started}; NVIDIA timings in the log: {len(timings)}; exit {code}: {"ok" if good else "FAIL"}')
+    return good
+
+
+def check_nvidia_dlss5(_):
+    if not nvidia_gpu() or not vfg_downloaded():
+        print('  no NVIDIA GPU or engine\\nvidia-vfg: skipped')
+        return True
+    ok = True
+    crash_log = os.path.join(APP, 'engine', 'RenoDX-DLSS5-crash.log')
+    for name, size, sets, key in [
+            ('DLSS 5 + NVIDIA Video Frame Generation', '1280x720',
+             ['framegen.enabled=1', 'framegen.method=nvidia', 'framegen.nvidia_quality=medium'], 'vfg'),
+            ('DLSS 5 + NVIDIA SR', '640x360', ['framegen.enabled=0', 'video.scaling=nvidia'], 'sr')]:
+        crashes = os.path.getsize(crash_log) if os.path.exists(crash_log) else 0
+        src = TEXTURE.format(size=size) + ',scroll=h=0.003125'
+        r = Run('nv12', size=size, fps=60, game_fps=30,
+                sets=['video.mode=sdr', 'frames.dedup=1', 'dlss5.enabled=on'] + sets, source=src)
+        time.sleep(1.5)
+        r.ipc('set_property', 'geometry', '1280x720')
+        d5 = wait_for(r, 'dlss5', 'on', 15)
+        nv = wait_for(r, key, 'on', 15)
+        e0 = r.ipc.user('dlss5-evaluates') or 0
+        time.sleep(4)
+        e1 = r.ipc.user('dlss5-evaluates') or 0
+        way = r.ipc.user('scaling-way')
+        code = r.finish()
+        crashed = (os.path.getsize(crash_log) if os.path.exists(crash_log) else 0) != crashes
+        good = d5 and nv and e1 - e0 > 60 and code == 0 and not crashed and clean_exit(code)
+        print(f'  {name}: DLSS 5 {"on" if d5 else "NOT on"} ({e1 - e0} evaluates in 4 s), {key} '
+              f'{"on" if nv else "NOT on"}, way "{way}"; exit {code}{", a new crash logged" if crashed else ""}: '
+              f'{"ok" if good else "FAIL"}')
+        ok = ok and good
+    return ok
 
 
 CHECKS = {'play': check_play, 'hdr': check_hdr, 'switch': check_switch, 'colours': check_colours,
           'overlay': check_overlay, 'seam': check_seam, 'order': check_order, 'scaling': check_scaling,
-          'framegen': check_framegen, 'heap': check_heap, 'dlss5': check_dlss5}
+          'framegen': check_framegen, 'heap': check_heap, 'dlss5': check_dlss5, 'reflex': check_reflex,
+          'vsr': check_vsr, 'rtx': check_rtx, 'nvsr': check_nvsr, 'vfg': check_vfg, 'nvidia_dlss5': check_nvidia_dlss5}
 
 
 def main():

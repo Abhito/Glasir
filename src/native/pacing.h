@@ -130,7 +130,13 @@ public:
     double stage_time() const { return median(stage_recent_, stage_count_); }
     // The stages changed (DLSS 5 on or off, the order, the size): measured again.
     void forget_stage_time() { stage_count_ = 0; }
-    int choose(int wanted, double interval, double refresh_hz, double now, Why &why) {
+    // The generator changed (another of NVIDIA's models): its time is measured again.
+    void forget_gen_time() { count_ = 0; }
+    // lighter_first: the generator can take a lighter model of its own
+    // (NVIDIA's, quality auto): where the GPU does not keep up, the rate the
+    // display allows is kept and why says Gpu (the generator steps down), no
+    // pause, as the add-on takes a smaller model before fewer frames.
+    int choose(int wanted, double interval, double refresh_hz, double now, Why &why, bool lighter_first = false) {
         why = Why::None;
         if (wanted <= 1) return 1;
         if (interval <= 0) {
@@ -149,6 +155,10 @@ public:
         if (m < wanted) why = Why::Display;
         if (m <= 1) return 1;
         const double g = gen_time(), st = stage_time();
+        if (lighter_first && !gpu_fits(m, interval, g, st)) {
+            why = Why::Gpu;
+            return m;
+        }
         while (m > 1 && !gpu_fits(m, interval, g, st)) {
             --m;
             why = Why::Gpu;

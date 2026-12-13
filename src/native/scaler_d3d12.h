@@ -92,6 +92,8 @@ public:
     bool init(ID3D12Device *device, std::string &why) override;
     FrameDesc record(const StageFrame &f) override;
     void release() override;
+    // The end: the pipelines, heaps and the device go too (init() makes them again).
+    void shutdown() override;
 
     void configure(const ScalerConfig &c) { config_ = c; }
     const ScalerConfig &config() const { return config_; }

@@ -122,4 +122,76 @@ inline int adjust(int value, std::string_view arg) {
     return relative ? value + n : n;
 }
 
+// What a 10-bit capture's frames are shown as (glasir.ini video.mode and
+// video.rtx_hdr, as the classic engine has them): Automatic follows the
+// signal; HDR shows HDR10 whatever the signal, except with "RTX HDR for SDR"
+// on an NVIDIA GPU, where an SDR signal stays SDR frames and goes through
+// RTX Video HDR on an HDR10 swap chain; SDR is SDR. signal: 1 HDR, 0 SDR,
+// -1 not known yet (then as shown so far).
+struct PictureChoice {
+    bool frames_hdr = false;  // the frames are HDR10 (PQ)
+    bool rtx_hdr = false;     // SDR frames through RTX Video HDR, shown in HDR10
+};
+inline PictureChoice choose_picture(int picture /* 0 auto, 1 sdr, 2 hdr */, bool live, int signal, bool shown_hdr,
+                                    bool rtx_setting, bool nvidia) {
+    PictureChoice c;
+    if (!live) return c;
+    const bool known_hdr = signal < 0 ? shown_hdr : signal == 1;
+    if (picture == 0) {
+        c.frames_hdr = known_hdr;
+    } else if (picture == 2) {
+        if (rtx_setting && nvidia) {
+            c.frames_hdr = known_hdr;
+            c.rtx_hdr = !known_hdr;
+        } else {
+            c.frames_hdr = true;
+        }
+    }
+    return c;
+}
+
+// glasir.ini's names: video.low_latency (NVIDIA Reflex: 0 off, 1 on, 2 boost),
+// framegen.nvidia_quality (0 low, 1 medium, 2 high, 3 auto), video.scaling_quality
+// (0 low .. 3 ultra). Unknown names give -1.
+inline const char *low_latency_word(int mode) { return mode >= 2 ? "boost" : mode == 1 ? "on" : "off"; }
+inline int low_latency_from(std::string_view word) {
+    if (word == "off" || word == "0") return 0;
+    if (word == "on" || word == "1") return 1;
+    if (word == "boost" || word == "2") return 2;
+    return -1;
+}
+inline const char *nvidia_quality_word(int q) {
+    static const char *const kNames[] = {"low", "medium", "high", "auto"};
+    return kNames[std::clamp(q, 0, 3)];
+}
+inline int nvidia_quality_from(std::string_view word) {
+    static const char *const kNames[] = {"low", "medium", "high", "auto"};
+    for (int i = 0; i < 4; ++i)
+        if (word == kNames[i]) return i;
+    return -1;
+}
+// glasir.ini video.scaling (native::Scaling's order): mpv (Lanczos), fsr,
+// vsr, cnn, anime4k, nvidia ("lanczos" is taken for mpv).
+inline const char *scaling_word(int s) {
+    static const char *const kNames[] = {"mpv", "fsr", "vsr", "cnn", "anime4k", "nvidia"};
+    return kNames[std::clamp(s, 0, 5)];
+}
+inline int scaling_from(std::string_view word) {
+    static const char *const kNames[] = {"mpv", "fsr", "vsr", "cnn", "anime4k", "nvidia"};
+    if (word == "lanczos") return 0;
+    for (int i = 0; i < 6; ++i)
+        if (word == kNames[i]) return i;
+    return -1;
+}
+inline const char *scaling_quality_word(int q) {
+    static const char *const kNames[] = {"low", "medium", "high", "ultra"};
+    return kNames[std::clamp(q, 0, 3)];
+}
+inline int scaling_quality_from(std::string_view word) {
+    static const char *const kNames[] = {"low", "medium", "high", "ultra"};
+    for (int i = 0; i < 4; ++i)
+        if (word == kNames[i]) return i;
+    return -1;
+}
+
 }  // namespace glasir::native

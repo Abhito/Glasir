@@ -6,11 +6,13 @@
 //   PQ codec (MIT): PQ to linear light over a white of its own, BT.2020's
 //   primaries to BT.709's (the model's; RenoDX's v6 does the same), a soft
 //   shoulder above 0.75 on the brightest channel (the hue stays), sRGB; and
-//   back, where the light the shoulder took from a highlight is given back
-//   on top of what the model made, in the model's hue, and colours outside
-//   BT.709 (negative there, which the model never saw) keep that part of
-//   the original. SDR needs none of it: the picture goes to the model as
-//   it is.
+//   back, where the light the shoulder took from a highlight (the original
+//   less its shouldered self, channel by channel: zero below the shoulder)
+//   is added to what the model made, and colours outside BT.709 (negative
+//   there, which the model never saw) keep that part of the original. No
+//   division by the model's output: a highlight it made dark stays the
+//   original's light, not an amplified hue. SDR needs none of it: the
+//   picture goes to the model as it is.
 // - CSLuma, CSDown: a luma pyramid of the picture (half, quarter, eighth,
 //   sixteenth of its size), kept for the frame before.
 // - CSSearch: block matching between the two pyramids, coarse to fine: a
@@ -76,31 +78,6 @@ float3 Bt709ToBt2020(float3 c) {
 }
 float Luminance709(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 
-float3 Cbrt(float3 v) { return sign(v) * pow(abs(v), 1.0 / 3.0); }
-float3 ToOkLab(float3 c) {
-    const float3x3 to_lms = {0.4122214708, 0.5363325363, 0.0514459929, 0.2119034982, 0.6806995451, 0.1073969566,
-                             0.0883024619, 0.2817188376, 0.6299787005};
-    const float3x3 to_lab = {0.2104542553, 0.7936177850, -0.0040720468, 1.9779984951, -2.4285922050, 0.4505937099,
-                             0.0259040371, 0.7827717662, -0.8086757660};
-    return mul(to_lab, Cbrt(mul(to_lms, c)));
-}
-float3 FromOkLab(float3 lab) {
-    const float3x3 to_lms = {1.0, 0.3963377774, 0.2158037573, 1.0, -0.1055613458, -0.0638541728, 1.0, -0.0894841775,
-                             -1.2914855480};
-    const float3x3 to_rgb = {4.0767416621, -3.3077115913, 0.2309699292, -1.2684380046, 2.6097574011, -0.3413193965,
-                             -0.0041960863, -0.7034186147, 1.7076147010};
-    const float3 lms = mul(to_lms, lab);
-    return mul(to_rgb, lms * lms * lms);
-}
-// c's lightness with the hue of `hue` (chroma scaled with c's).
-float3 KeepHue(float3 c, float3 hue) {
-    float3 a = ToOkLab(c);
-    const float3 b = ToOkLab(hue);
-    const float ca = length(a.yz), cb = length(b.yz);
-    a.yz = b.yz * (cb == 0.0 ? 1.0 : ca / cb);
-    return max(FromOkLab(a), 0.0);
-}
-
 // PQ to the proxy's linear light, BT.709 primaries (before the shoulder;
 // negative outside BT.709).
 float3 PqToProxyLinear(float3 pq) { return Bt2020ToBt709(PqToLinear(pq)) * (10000.0 / WhiteNits); }
@@ -119,24 +96,17 @@ void CSEncode(uint3 id : SV_DispatchThreadID) {
     U0[id.xy] = float4(SrgbEncode(Shoulder(max(PqToProxyLinear(src), 0.0))), 1.0);
 }
 
-// t0 the picture (PQ), t1 the proxy the model was given, t2 what it made.
+// t0 the picture (PQ), t2 what the model made of its proxy (t1, the proxy
+// itself, is not read: the shoulder is computed again, exactly).
 [numthreads(16, 16, 1)]
 void CSDecode(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= Size)) return;
     const float3 original = PqToProxyLinear(T0.Load(int3(id.xy, 0)).rgb);
-    const float3 proxy = SrgbDecode(T1.Load(int3(id.xy, 0)).rgb);
     const float3 neural = SrgbDecode(T2.Load(int3(id.xy, 0)).rgb);
     const float3 inside = max(original, 0.0);  // what the proxy holds of it
-    const float oy = Luminance709(inside), py = Luminance709(proxy), ny = Luminance709(neural);
-    float3 result = original;
-    [branch] if (ny > 1e-5) {
-        // Below the shoulder the model's light as it made it; above, what
-        // the shoulder took is added back on top of it.
-        float ratio = oy / max(py, 1e-6);
-        if (oy >= py) ratio = (ny + max(0.0, oy - py)) / ny;
-        // The part outside BT.709 as it was.
-        result = KeepHue(neural * ratio, neural) + (original - inside);
-    }
+    // The model's light as it made it, plus what the shoulder took (zero
+    // below it), plus the part outside BT.709 as it was.
+    const float3 result = neural + (inside - Shoulder(inside)) + (original - inside);
     U0[id.xy] = float4(LinearToPq(max(Bt709ToBt2020(result), 0.0) * (WhiteNits / 10000.0)), 1.0);
 }
 

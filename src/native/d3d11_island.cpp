@@ -30,8 +30,14 @@ bool D3D11Island::create(ID3D12Device *device12, std::string &error) {
     }
     const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_12_1, D3D_FEATURE_LEVEL_12_0, D3D_FEATURE_LEVEL_11_1,
                                         D3D_FEATURE_LEVEL_11_0};
-    hr = D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels,
+    // With the video processor (the island's scaling: RTX VSR, RTX Video
+    // HDR) where the driver has one; without it where it does not.
+    hr = D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+                           D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, levels,
                            UINT(std::size(levels)), D3D11_SDK_VERSION, &device_, nullptr, &context_);
+    if (FAILED(hr))
+        hr = D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                               levels, UINT(std::size(levels)), D3D11_SDK_VERSION, &device_, nullptr, &context_);
     if (SUCCEEDED(hr)) hr = device_.As(&device1_);
     if (SUCCEEDED(hr)) hr = device_.As(&device5_);
     if (SUCCEEDED(hr)) hr = context_.As(&context4_);

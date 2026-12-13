@@ -4,8 +4,10 @@
 // messages' "+N"/"-N"/"N"; the stages' order (seams.h), what the FrameSlot
 // says about a frame it hands over, whether a frame follows the one before,
 // frame generation's clock with the stages' GPU time (pacing.h),
-// the scaler's steps (scaler_d3d12.h); and glasir.ini's engine.backend and
-// video.enhance_before_upscale.
+// the scaler's steps (scaler_d3d12.h), NVIDIA's scaling and RTX Video HDR's
+// plan (island_scaler.h), Picture with RTX HDR for SDR, the glasir.ini words
+// of Reflex, NVIDIA's models and the scaling; and glasir.ini's engine.backend
+// and video.enhance_before_upscale.
 #include <windows.h>
 
 #include <cmath>
@@ -13,6 +15,7 @@
 #include <string>
 
 #include "frame_slot.h"
+#include "island_scaler.h"
 #include "native_util.h"
 #include "pacing.h"
 #include "scaler_d3d12.h"
@@ -112,6 +115,13 @@ void pacing_tests() {
     expect(gov.choose(2, I, 120, 2, why) == 1 && why == Why::Gpu, "governor: 30 ms a frame: paused");
     expect(gov.choose(2, I, 120, 4, why) == 1 && why == Why::Gpu, "governor: still paused 2 s later");
     expect(gov.choose(2, I, 120, 7.5, why) == 2, "governor: tries again after 5 s (measures anew)");
+    FrameGenGovernor lighter;
+    for (int i = 0; i < 9; ++i) lighter.add_gen_time(0.030);
+    expect(lighter.choose(2, I, 120, 0, why, true) == 2 && why == Why::Gpu,
+           "governor: a generator with a lighter model keeps 2x and is told the GPU is behind");
+    expect(lighter.choose(2, I, 120, 0.1, why, false) == 1 && why == Why::Gpu, "governor: ... without one, it pauses");
+    lighter.forget_gen_time();
+    expect(close_to(lighter.gen_time(), 0), "governor: forget_gen_time (another model) measures again");
 
     // The stages' GPU time (DLSS 5's above all) counts: they run once for each
     // frame from the source, the frames in between m - 1 times.
@@ -202,12 +212,110 @@ void scale_tests() {
 
 }  // namespace
 
+void island_tests() {
+    UINT w = 0, h = 0;
+    island_target(0, 1920, 1080, 2560, 1440, 4.0, w, h);
+    expect(w == 2560 && h == 1440, "island_target: no Supersample is the rectangle");
+    island_target(2160, 1920, 1080, 2560, 1440, 4.0, w, h);
+    expect(w == 3840 && h == 2160, "island_target: 4K from 1080p");
+    island_target(4320, 1280, 720, 2560, 1440, 4.0, w, h);
+    expect(w == 5120 && h == 2880, "island_target: at most four times");
+    island_target(1080, 1920, 1080, 2560, 1440, 4.0, w, h);
+    expect(w == 2560 && h == 1440, "island_target: a target no larger than the capture is the rectangle");
+
+    IslandConfig c;
+    c.rtx_hdr = true;
+    IslandPlan p = plan_island(c, true, true, 1920, 1080, true, 2560, 1440);
+    expect(p.hdr && !p.vsr && !p.sr && p.out_w == 1920 && p.out_h == 1080, "plan: RTX Video HDR alone keeps the size");
+    p = plan_island(c, true, true, 1920, 1080, false, 2560, 1440);
+    expect(p.nothing(), "plan: RTX Video HDR leaves HDR frames alone");
+    p = plan_island(c, false, true, 1920, 1080, true, 2560, 1440);
+    expect(p.nothing(), "plan: no video processor, no RTX Video HDR");
+
+    c = IslandConfig{};
+    c.mode = IslandMode::Vsr;
+    p = plan_island(c, true, true, 1920, 1080, true, 2560, 1440);
+    expect(p.vsr && !p.hdr && p.processor() && p.out_w == 2560 && p.out_h == 1440, "plan: VSR to the rectangle");
+    p = plan_island(c, true, true, 2560, 1440, true, 2560, 1440);
+    expect(p.nothing(), "plan: VSR does nothing for a capture that fills the rectangle");
+    p = plan_island(c, true, true, 3840, 2160, true, 2560, 1440);
+    expect(p.nothing(), "plan: VSR never scales down");
+    p = plan_island(c, false, true, 1920, 1080, true, 2560, 1440);
+    expect(p.nothing(), "plan: VSR without the video processor falls back");
+    c.target_lines = 2160;
+    p = plan_island(c, true, true, 1920, 1080, true, 2560, 1440);
+    expect(p.vsr && p.out_w == 3840 && p.out_h == 2160, "plan: VSR makes Supersample's size");
+    c.rtx_hdr = true;
+    p = plan_island(c, true, true, 1920, 1080, true, 2560, 1440);
+    expect(p.vsr && p.hdr && p.vp_w == 3840, "plan: VSR and RTX Video HDR in one pass");
+
+    c = IslandConfig{};
+    c.mode = IslandMode::Sr;
+    p = plan_island(c, true, true, 1920, 1080, true, 2560, 1440);
+    expect(p.sr && !p.processor() && p.sr_w == 2560 && p.sr_h == 1440 && !p.resample && p.out_w == 2560,
+           "plan: NVIDIA SR to the rectangle");
+    p = plan_island(c, true, true, 1280, 720, true, 7680, 4320);
+    expect(p.sr && p.sr_w == 5120 && p.sr_h == 2880 && p.resample && p.out_w == 7680 && p.out_h == 4320,
+           "plan: NVIDIA SR four times, then resampled to the rectangle");
+    p = plan_island(c, true, false, 1920, 1080, true, 2560, 1440);
+    expect(p.nothing(), "plan: NVIDIA SR not there falls back");
+    c.target_lines = 4320;
+    p = plan_island(c, true, true, 1920, 1080, true, 2560, 1440);
+    expect(p.sr && p.sr_w == 7680 && p.sr_h == 4320 && p.resample && p.out_w == 2560 && p.out_h == 1440,
+           "plan: NVIDIA SR at Supersample's size, then down to the rectangle");
+    c.target_lines = 0;
+    c.rtx_hdr = true;
+    p = plan_island(c, true, true, 1920, 1080, true, 2560, 1440);
+    expect(p.sr && p.hdr && !p.vsr && p.vp_w == 1920 && p.vp_h == 1080, "plan: RTX Video HDR, then NVIDIA SR");
+    expect(plan_island(c, true, true, 0, 0, true, 2560, 1440).nothing(), "plan: no picture, nothing");
+}
+
+void picture_tests() {
+    // choose_picture(picture: 0 auto 1 sdr 2 hdr, live, signal: 1 hdr 0 sdr -1 unknown, shown_hdr, rtx, nvidia)
+    PictureChoice c = choose_picture(0, true, 1, false, false, true);
+    expect(c.frames_hdr && !c.rtx_hdr, "picture auto follows an HDR signal");
+    c = choose_picture(0, true, 0, true, true, true);
+    expect(!c.frames_hdr && !c.rtx_hdr, "picture auto follows an SDR signal (no RTX HDR)");
+    c = choose_picture(0, true, -1, true, false, false);
+    expect(c.frames_hdr, "picture auto keeps what it shows while the signal is not known");
+    c = choose_picture(2, true, 0, false, false, true);
+    expect(c.frames_hdr && !c.rtx_hdr, "picture HDR without RTX HDR: everything as HDR");
+    c = choose_picture(2, true, 0, false, true, true);
+    expect(!c.frames_hdr && c.rtx_hdr, "picture HDR with RTX HDR: an SDR signal through RTX Video HDR");
+    c = choose_picture(2, true, 1, false, true, true);
+    expect(c.frames_hdr && !c.rtx_hdr, "picture HDR with RTX HDR: an HDR signal as HDR");
+    c = choose_picture(2, true, 0, false, true, false);
+    expect(c.frames_hdr && !c.rtx_hdr, "picture HDR with RTX HDR on another GPU: everything as HDR");
+    c = choose_picture(1, true, 1, true, true, true);
+    expect(!c.frames_hdr && !c.rtx_hdr, "picture SDR is SDR");
+    c = choose_picture(2, false, 1, true, true, true);
+    expect(!c.frames_hdr && !c.rtx_hdr, "an 8-bit capture is SDR frames");
+
+    expect(low_latency_from("boost") == 2 && low_latency_from("on") == 1 && low_latency_from("off") == 0 &&
+               low_latency_from("fast") == -1,
+           "video.low_latency words");
+    expect(std::string(low_latency_word(2)) == "boost" && std::string(low_latency_word(0)) == "off",
+           "low_latency_word");
+    expect(nvidia_quality_from("auto") == 3 && nvidia_quality_from("low") == 0 && nvidia_quality_from("ultra") == -1,
+           "framegen.nvidia_quality words");
+    expect(std::string(nvidia_quality_word(3)) == "auto", "nvidia_quality_word");
+    expect(scaling_quality_from("ultra") == 3 && scaling_quality_from("auto") == -1, "video.scaling_quality words");
+    expect(scaling_from("nvidia") == 5 && scaling_from("vsr") == 2 && scaling_from("lanczos") == 0 &&
+               scaling_from("xbr") == -1,
+           "video.scaling words");
+    expect(std::string(scaling_word(5)) == "nvidia" && std::string(scaling_word(1)) == "fsr", "scaling_word");
+    expect(enhancer_follows(true) && !enhancer_follows(false),
+           "the enhancer's history goes on over a pause, not over a setting rerun");
+}
+
 int main() {
     stage_tests();
     frame_slot_tests();
     pacing_tests();
     stage_interface_tests();
     scale_tests();
+    island_tests();
+    picture_tests();
 
     // 16:9 on an ultrawide: bars left and right (the owner's 3440x1440).
     expect(rect_is(fit_picture(3440, 1440, 2560, 1440), 440, 0, 3000, 1440), "2560x1440 on 3440x1440: x 440-3000");

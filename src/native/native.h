@@ -20,13 +20,15 @@
 //   mpv's JSON protocol for the tools.
 //
 // What happens to the picture (seams.h, renderer.h): scaling (Lanczos, FSR 1,
-// RCAS, Supersample; scaler_d3d12.h), DLSS 5 (NVIDIA's neural rendering run
-// through NGX by Glasir itself; dlss5_stage.h) and frame generation
-// (fg_interp on a Direct3D 11 island; fg_interp_stage.h), on a render thread
-// of its own. Frame generation shows 2x by default; 3x and 4x are provided
-// as is, not recommended and never the default, as in the classic engine.
-// NVIDIA's scaling and frame generation (phase 4) are not there yet; the
-// menu says so.
+// RCAS, Supersample; scaler_d3d12.h), NVIDIA's scaling (RTX VSR, NVIDIA SR)
+// and RTX Video HDR for SDR on a Direct3D 11 island (island_scaler.h), DLSS 5
+// (NVIDIA's neural rendering run through NGX by Glasir itself;
+// dlss5_stage.h) and frame generation (fg_interp, or NVIDIA Video Frame
+// Generation, on a Direct3D 11 island; fg_interp_stage.h), on a render thread
+// of its own, with NVIDIA Reflex where the driver has it. Frame generation
+// shows 2x by default; 3x and 4x are provided as is, not recommended and
+// never the default, as in the classic engine. NVIDIA's parts are optional
+// and found at run time: elsewhere the menu says what runs instead.
 #pragma once
 #include <windows.h>
 
@@ -42,7 +44,8 @@ namespace glasir::native {
 enum class Picture { Auto = 0, Sdr = 1, Hdr = 2 };
 enum class WindowMode { Fullscreen, Borderless, Windowed };
 // glasir.ini video.scaling, as Settings has it. The native engine has
-// Lanczos (mpv) and FSR 1; the others fall back to FSR 1 for now.
+// Lanczos (mpv), FSR 1, RTX VSR and NVIDIA SR; ArtCNN and Anime4K (classic
+// only) and NVIDIA's where they cannot run fall back to FSR 1.
 enum class Scaling { Mpv = 0, Fsr, Vsr, Cnn, Anime4k, Nvidia };
 
 struct Config {
@@ -70,11 +73,16 @@ struct Config {
     Scaling scaling = Scaling::Mpv;
     int scale_to = 0;              // Supersample's height, 0 = the screen
     int sharpen = 0;               // 0 off .. 3 high
+    int scaling_quality = 1;       // NVIDIA SR's: 0 low, 1 medium, 2 high, 3 ultra
+    bool rtx_hdr = false;          // [video] rtx_hdr: Picture = HDR shows an SDR signal through RTX Video HDR
+    int low_latency = 0;           // [video] low_latency: NVIDIA Reflex 0 off, 1 on, 2 boost
     bool enhance_first = false;    // [video] enhance_before_upscale: DLSS 5 before the scaling
     bool dlss5 = false;            // [dlss5] enabled (auto: an RTX 30, 40 or 50 series GPU)
     bool framegen = true;
     int multiplier = 2;            // 2, 3 or 4 (3x and 4x: provided as is, not recommended)
     bool framegen_fast = false;
+    bool framegen_nvidia = false;  // [framegen] method = nvidia: NVIDIA Video Frame Generation
+    int nvidia_quality = 3;        // [framegen] nvidia_quality: 0 low, 1 medium, 2 high, 3 auto
     bool test_stage = false;       // GLASIR_NATIVE_TEST_STAGE=1 (tools/native_smoke.py)
 
     // Sound: the card's audio input (WASAPI endpoint ID), empty for none.

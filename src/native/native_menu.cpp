@@ -49,9 +49,9 @@ std::string picture_line(const MenuModel &m) {
 }
 
 std::string status_line(const MenuModel &m) {
-    std::string out = m.hdr ? "HDR" : "SDR";
+    std::string out = m.rtx_now ? "SDR (RTX HDR)" : m.hdr ? "HDR" : "SDR";
     if (m.picture == 0) out += " (auto)";
-    if (m.hdr && m.windows_hdr_off) out += "  \xC2\xB7  Windows HDR off";
+    if ((m.hdr || m.rtx_now) && m.windows_hdr_off) out += "  \xC2\xB7  Windows HDR off";
     if (m.fps >= 1) {
         char text[64];
         if (m.framegen && m.framegen_now > 1 && m.shown_fps > m.fps * 1.2)
@@ -113,6 +113,34 @@ void draw_menu(const MenuModel &m, MenuChanges &c, float scale, bool opened) {
                                           "like 60, 3x like 90, 4x like 120. Where the display or the GPU cannot keep "
                                           "up with that many, the highest that holds steady is shown.");
             if (frames >= 0) c.multiplier = frames + 2;
+            // NVIDIA Video Frame Generation, where it is downloaded (or chosen).
+            if (m.vfg_offered || m.framegen_nvidia) {
+                const int by = ui::choice("Made by", {"Glasir", "NVIDIA"}, m.framegen_nvidia ? 1 : 0, column(),
+                                          "Glasir: its own frame generation. NVIDIA: NVIDIA Video Frame Generation.");
+                if (by >= 0) c.framegen_nvidia = by == 1;
+            }
+            // Chosen, but it could not run: Glasir's own makes the frames.
+            const bool fallen_back = m.framegen_nvidia && m.vfg_state == "unavailable";
+            if (fallen_back) {
+                const std::string why = "NVIDIA Video Frame Generation could not run (" + m.vfg_why +
+                                        "): Glasir's own makes the frames.";
+                ui::warn(why.c_str());
+            } else if (m.framegen_nvidia) {
+                static const char *const kPicked[] = {"Auto: Low", "Auto: Medium", "Auto: High"};
+                const char *const pick =
+                    m.nvidia_quality == 3 && m.vfg_state == "on" ? kPicked[std::clamp(m.vfg_mode, 0, 2)] : "Auto";
+                ImGui::PushID("nvidia");
+                const int q = ui::choice("Quality", {"Low", "Medium", "High", pick}, std::clamp(m.nvidia_quality, 0, 3),
+                                         column(),
+                                         "NVIDIA's model. A larger one is cleaner and takes more GPU time, which adds "
+                                         "delay. High is for 30 fps games with DLSS 5 off: with DLSS 5 on, Medium "
+                                         "gives more even frames.\nAuto picks the largest that keeps up with the game, "
+                                         "and picks again when the load changes.");
+                ImGui::PopID();
+                if (q >= 0) c.nvidia_quality = q;
+                if (m.nvidia_quality == 2 && m.dlss5 && m.dlss5_state == "on")
+                    ui::note("With DLSS 5 on, Medium gives more even frames.");
+            }
             if (m.framegen_state == "paused" && !m.framegen_why.empty()) {
                 const std::string why = "Paused: " + m.framegen_why + ".";
                 ui::note(why.c_str());
@@ -127,18 +155,43 @@ void draw_menu(const MenuModel &m, MenuChanges &c, float scale, bool opened) {
         const int sharpen = ui::choice("Sharpen", {"Off", "Low", "Medium", "High"}, std::clamp(m.sharpen, 0, 3), column(),
                                        "Sharpens the picture as it is shown, whatever its size, for next to no GPU "
                                        "time. High also brings up a game's grain. FSR 1 has sharpening of its own: "
-                                       "this adds to it.");
+                                       "this adds to it. With NVIDIA's scaling it sharpens what that made.");
         if (sharpen >= 0) c.sharpen = sharpen;
-        const bool fsr = m.scaling != 0;
-        const int scaling = ui::choice("Scaling", {"Lanczos", "FSR 1"}, fsr ? 1 : 0, column(),
-                                       "How the capture is scaled to its place on the screen. Lanczos: as mpv "
-                                       "scales. FSR 1: AMD's edge-adaptive upscaling, sharper (scaling down, "
-                                       "Lanczos either way).");
-        if (scaling >= 0) c.scaling = scaling;
-        if (m.scaling >= 2)
-            ui::note("Not in the native engine yet: VSR, NVIDIA SR, ArtCNN and Anime4K are in engine.backend = "
-                     "classic. FSR 1 scales instead.");
-        else if (m.place_w > 0 && m.place_w <= m.video_w && m.place_h <= m.video_h && m.scale_to <= 0)
+        // native::Scaling for each choice: Lanczos, FSR 1, and NVIDIA's on an NVIDIA GPU (or chosen).
+        static constexpr int kModes[] = {0, 1, 2, 5};
+        const bool nvidia_modes = m.nvidia_gpu || m.scaling == 2 || m.scaling == 5;
+        int mode_at = -1;
+        for (int i = 0; i < 4; ++i)
+            if (kModes[i] == m.scaling) mode_at = i;
+        const char *const kTip =
+            "How the capture is scaled to its place on the screen. Lanczos: as mpv scales. FSR 1: AMD's "
+            "edge-adaptive upscaling, sharper (scaling down, Lanczos either way). VSR: NVIDIA RTX Video Super "
+            "Resolution, its quality level set in the NVIDIA app (System, Video). NVIDIA SR: NVIDIA's Video Super "
+            "Resolution with quality levels. G-SYNC stays on with both here.";
+        const int scaling = nvidia_modes ? ui::choice("Scaling", {"Lanczos", "FSR 1", "VSR", "NVIDIA SR"}, mode_at, column(), kTip)
+                                         : ui::choice("Scaling", {"Lanczos", "FSR 1"}, mode_at, column(), kTip);
+        if (scaling >= 0) c.scaling = kModes[scaling];
+        const bool upscaling = m.place_w > 0 && (m.place_w > m.video_w * 1.001 || m.place_h > m.video_h * 1.001);
+        const bool target_larger = m.scale_to > 0 && m.video_h > 0 && m.scale_to > m.video_h * 1.001;
+        if (m.scaling == 5) {
+            ImGui::PushID("scaling");
+            const int q = ui::choice("Quality", {"Low", "Medium", "High", "Ultra"}, std::clamp(m.scaling_quality, 0, 3),
+                                     column(),
+                                     "NVIDIA's quality level. A higher one is a larger model and takes more GPU time, "
+                                     "which DLSS 5 and frame generation also need.");
+            ImGui::PopID();
+            if (q >= 0) c.scaling_quality = q;
+        }
+        if (m.scaling == 3 || m.scaling == 4) {
+            ui::note("Not in the native engine: ArtCNN and Anime4K are in engine.backend = classic. FSR 1 scales "
+                     "instead.");
+        } else if (m.scaling == 2 && !m.vsr_ok && !m.vsr_why.empty() && (upscaling || target_larger)) {
+            const std::string why = "RTX VSR cannot run here (" + m.vsr_why + "): FSR 1 scales instead.";
+            ui::warn(why.c_str());
+        } else if (m.scaling == 5 && !m.sr_ok && !m.sr_why.empty() && (upscaling || target_larger)) {
+            const std::string why = "NVIDIA Super Resolution cannot run here (" + m.sr_why + "): FSR 1 scales instead.";
+            ui::warn(why.c_str());
+        } else if (m.place_w > 0 && m.place_w <= m.video_w && m.place_h <= m.video_h && m.scale_to <= 0)
             ui::note(m.place_w < m.video_w ? "Not used now: the capture is larger than the window, and is scaled "
                                              "down to it (Lanczos)."
                                            : "Not used now: the capture already fills the window.");
@@ -162,7 +215,7 @@ void draw_menu(const MenuModel &m, MenuChanges &c, float scale, bool opened) {
                                       "The size the picture is scaled up to before it goes to the screen. A scaling "
                                       "makes it at most four times larger.");
             if (to >= 0) c.scale_to = kLines[to];
-            if (!fsr)
+            if (m.scaling == 0)
                 ui::note("Not used now: Lanczos goes straight to the screen. Pick FSR 1.");
             else if (m.video_h > 0 && m.scale_to <= m.video_h)
                 ui::note("Not used now: the capture is as large as this size.");
@@ -188,13 +241,36 @@ void draw_menu(const MenuModel &m, MenuChanges &c, float scale, bool opened) {
                        : "Automatic tells SDR from HDR by the picture and follows the console. A change here "
                          "starts the picture again: the card has to be opened in another mode.");
             if (picture >= 0) c.picture = picture;
-            if (m.picture == 0) ui::note(m.hdr ? "The console sends HDR." : "The console sends SDR.");
+            // NVIDIA RTX Video HDR, on an NVIDIA GPU: the screen stays in HDR and an SDR signal is turned into HDR.
+            const bool rtx_offered = m.live && m.picture == 2 && m.nvidia_gpu;
+            bool rtx = m.rtx_hdr;
+            if (rtx_offered &&
+                ui::toggle("RTX HDR for SDR", &rtx,
+                           "When the console sends SDR, NVIDIA RTX Video HDR turns it into HDR and the screen stays in "
+                           "HDR. Glasir tells SDR from HDR by the picture. Off: everything is shown as HDR."))
+                c.rtx_hdr = rtx;
+            if (m.picture == 0) {
+                ui::note(m.hdr ? "The console sends HDR." : "The console sends SDR.");
+            } else if (rtx_offered && m.rtx_hdr && m.rtx_now) {
+                const std::string why = "The console sends SDR. RTX Video HDR could not start here (" + m.rtx_why + ").";
+                ui::note(m.rtx_state == "unavailable" ? why.c_str() : "The console sends SDR: shown in HDR by RTX Video HDR.");
+            }
         }
         bool hud = m.hud;
         if (ui::toggle("Status HUD", &hud,
                        "Shows a small status strip (SDR/HDR, fps, G-SYNC) in the top-left corner. F7 toggles it while "
                        "playing."))
             c.hud = hud;
+        // NVIDIA Reflex's low latency mode, where the driver has it.
+        if (m.reflex) {
+            // "Reflex" alone: the label has the room of "Scale to".
+            const int latency = ui::choice("Reflex", {"Off", "On", "Boost"}, std::clamp(m.low_latency, 0, 2), column(),
+                                           "NVIDIA Reflex's low latency mode. With frame generation on a GPU that has "
+                                           "time to spare, frames reach the screen a few milliseconds sooner and more "
+                                           "evenly. Where DLSS 5 keeps the GPU busy it changes little. Boost also keeps "
+                                           "the GPU at full clock speed: more power and heat.");
+            if (latency >= 0) c.low_latency = latency;
+        }
     }
     ui::end_card();
 

@@ -943,8 +943,6 @@ int play_native(const Settings &s, Source &src, const MpvPlan &plan, PictureMode
     if (live)
         pump->signal = std::make_unique<SignalMonitor>(s.hdr ? Signal::Hdr : Signal::Sdr, src.layout.width,
                                                        src.layout.height);
-    if (s.rtx_hdr && mode == PictureMode::Hdr)
-        log(L"RTX Video HDR for SDR is not in the native engine: everything is shown as HDR");
 
     native::Config c;
     c.slot = &pump->slot;
@@ -979,6 +977,9 @@ int play_native(const Settings &s, Source &src, const MpvPlan &plan, PictureMode
     c.scaling = native::Scaling(int(s.scaling));
     c.scale_to = s.scale_to;
     c.sharpen = s.sharpen;
+    c.scaling_quality = s.scaling_quality;
+    c.rtx_hdr = s.rtx_hdr;
+    c.low_latency = s.low_latency;
     c.enhance_first = s.enhance_before_upscale;
     // DLSS 5 as in the classic engine: auto on an RTX 30, 40 or 50 series GPU,
     // on tries any GPU. The stage says why when it cannot run (not
@@ -997,14 +998,15 @@ int play_native(const Settings &s, Source &src, const MpvPlan &plan, PictureMode
     if (s.framegen && !s.dedup) log(L"frame generation needs dedup = 1: it stays off");
     c.multiplier = s.framegen_multiplier;
     c.framegen_fast = s.framegen_fast;
+    // NVIDIA Video Frame Generation: the stage loads it from engine\nvidia-vfg and says why when it cannot run.
+    c.framegen_nvidia = s.framegen_nvidia;
+    c.nvidia_quality = s.nvidia_quality;
     {
         wchar_t v[8]{};
         c.test_stage = GetEnvironmentVariableW(L"GLASIR_NATIVE_TEST_STAGE", v, 8) && v[0] == L'1';
     }
-    if (s.scaling != Settings::Scaling::Mpv && s.scaling != Settings::Scaling::Fsr)
+    if (s.scaling == Settings::Scaling::Cnn || s.scaling == Settings::Scaling::Anime4k)
         log(L"scaling = {} is not in the native engine: FSR 1 scales the picture", scaling_name(s.scaling));
-    if (s.framegen && s.framegen_nvidia)
-        log(L"NVIDIA Video Frame Generation is not in the native engine: Glasir's own makes the frames");
     c.bug_report = [&dir, &settings_path] {
         BugReportInput in;
         in.app_dir = dir;
@@ -1112,7 +1114,7 @@ int run(const Args &args, bool again, bool &stuck, bool &restart) {
     const GpuInfo gpu = display_gpu();
     plan.vsr = vsr_kind(gpu);
     if (native) {
-        log(L"engine: native (Direct3D 12); NVIDIA's scaling and frame generation are classic only for now");
+        log(L"engine: native (Direct3D 12)");
     } else if (reshade_installed(engine)) {
         // DLSS 5: auto runs it on an RTX 30, 40 or 50 GPU; on tries any GPU.
         const bool installed = dlss5_installed(engine);

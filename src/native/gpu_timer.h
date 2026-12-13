@@ -20,8 +20,26 @@ class GpuTimer {
 public:
     static constexpr UINT kFrames = 16;
 
+    // False: nothing is kept (ready() stays false), and nothing is timed.
     bool init(ID3D12Device *device, ID3D12CommandQueue *queue) {
         release();
+        if (!make(device, queue)) {
+            release();
+            return false;
+        }
+        return true;
+    }
+    void release() {
+        heap_.Reset();
+        readback_.Reset();
+        frequency_ = 0;
+        for (auto &f : frames_) f = Frame{};
+        open_ = -1;
+    }
+    bool ready() const { return heap_ != nullptr; }
+
+private:
+    bool make(ID3D12Device *device, ID3D12CommandQueue *queue) {
         D3D12_QUERY_HEAP_DESC qd{D3D12_QUERY_HEAP_TYPE_TIMESTAMP, kStamps * kFrames, 0};
         if (FAILED(device->CreateQueryHeap(&qd, IID_PPV_ARGS(&heap_)))) return false;
         const D3D12_HEAP_PROPERTIES hp = d3d12::heap(D3D12_HEAP_TYPE_READBACK);
@@ -41,14 +59,8 @@ public:
         frequency_ = double(f);
         return true;
     }
-    void release() {
-        heap_.Reset();
-        readback_.Reset();
-        for (auto &f : frames_) f = Frame{};
-        open_ = -1;
-    }
-    bool ready() const { return heap_ != nullptr; }
 
+public:
     // A new frame's stamps; false when the ring is full (its oldest frame not yet read).
     bool begin(Gpu &gpu) {
         open_ = -1;

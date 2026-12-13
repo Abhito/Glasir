@@ -20,8 +20,11 @@
 //   the model is trained on display-referred pictures, so the picture goes
 //   through a proxy (CSEncode) and back (CSDecode): see dlss5.hlsl.
 // - DLSSNR.Reset (the model's history starts again) on the first frame, a
-//   new size or encoding, a frame that does not follow the one before
-//   (StageFrame::follows), forget(), and switching it on.
+//   new size or encoding, the picture made again for a setting
+//   (StageFrame::enhancer_follows: not after a pause of the source),
+//   forget(), and switching it on. The feature itself is made again only
+//   for a new size or encoding: a window resized with DLSS 5 before the
+//   scaling keeps it.
 // - GPU time: timestamps around the motion vectors, the evaluate and the
 //   decode (gpu_timer.h), for the log, the HUD and IPC.
 #pragma once
@@ -58,7 +61,10 @@ public:
         enabled_ = on;
     }
     bool enabled() const { return enabled_; }
-    bool ok() const { return ok_ && !broken_; }
+    // Runs: the runtime started, it has not stopped, and the feature could be
+    // made at the size it is given now (a size it failed at is not tried again
+    // until the size changes; failure() says why).
+    bool ok() const { return ok_ && !broken_ && failed_w_ == 0; }
     // Why it cannot run (empty: it can).
     const std::string &failure() const { return failure_; }
 

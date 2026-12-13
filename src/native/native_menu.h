@@ -6,8 +6,8 @@
 // one shows the native engine's state and returns what was changed, which
 // the engine applies and keeps in glasir.ini.
 //
-// What the native engine does not have yet (NVIDIA's scaling and frame
-// generation) is in the menu, falling back, with a note saying so.
+// What the native engine does not have (ArtCNN, Anime4K), and NVIDIA's parts
+// where they cannot run, are in the menu, falling back, with a note saying so.
 #pragma once
 #include <windows.h>
 
@@ -34,7 +34,11 @@ struct MenuModel {
     bool mute = false;
     bool hud = false;
     // The picture's stages.
-    int scaling = 0;               // glasir.ini video.scaling (native::Scaling): 0 mpv (Lanczos), 1 fsr, 2+ others
+    int scaling = 0;               // glasir.ini video.scaling (native::Scaling): 0 mpv (Lanczos), 1 fsr, 2 vsr, 5 nvidia
+    int scaling_quality = 1;       // NVIDIA SR's: 0 low .. 3 ultra
+    bool nvidia_gpu = false;       // NVIDIA's parts are offered
+    bool vsr_ok = false, sr_ok = false;  // RTX VSR, NVIDIA SR can run (once asked for)
+    std::string vsr_why, sr_why;   // why not (words)
     int sharpen = 0;               // 0 off .. 3 high
     int scale_to = 0;              // Supersample's height, 0 off
     bool enhance_first = false;
@@ -47,6 +51,17 @@ struct MenuModel {
     std::string framegen_state;    // on, paused, unavailable, off
     std::string framegen_why;      // why paused or unavailable (words)
     int multiplier = 2, framegen_now = 1;
+    bool framegen_nvidia = false;  // made by NVIDIA Video Frame Generation
+    bool vfg_offered = false;      // it is downloaded, on an NVIDIA GPU
+    std::string vfg_state;         // off, starting, on, unavailable
+    std::string vfg_why;
+    int nvidia_quality = 3;        // 0 low, 1 medium, 2 high, 3 auto
+    int vfg_mode = 1;              // the model now (auto's pick)
+    bool rtx_hdr = false;          // RTX HDR for SDR (the setting)
+    bool rtx_now = false;          // an SDR signal goes through RTX Video HDR now
+    std::string rtx_state, rtx_why;  // on, off, unavailable; why (words)
+    bool reflex = false;           // NVIDIA Reflex is offered (the driver has it)
+    int low_latency = 0;           // 0 off, 1 on, 2 boost
 };
 
 // What the user changed in the menu this frame.
@@ -55,7 +70,9 @@ struct MenuChanges {
     std::optional<bool> mute, hud;
     std::optional<int> show_as;  // 0 full screen, 1 borderless, 2 window
     std::optional<int> picture;  // 0 auto, 1 sdr, 2 hdr
-    std::optional<int> scaling;  // 0 mpv (Lanczos), 1 fsr
+    std::optional<int> scaling;  // native::Scaling
+    std::optional<int> scaling_quality, nvidia_quality, low_latency;
+    std::optional<bool> rtx_hdr, framegen_nvidia;
     std::optional<int> sharpen;
     std::optional<int> scale_to;  // 0 off, else a height
     std::optional<bool> enhance_first, framegen, dlss5;

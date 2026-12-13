@@ -64,6 +64,8 @@ void Renderer::start(const RenderSettings &s, std::mutex &imgui_m) {
         log(L"native: the test stage is on (GLASIR_NATIVE_TEST_STAGE): {}", test_ok_ ? L"an enhancer that marks the picture" : widen(why));
     }
     stage_timer_ok_ = stage_timer_.init(presenter_.device(), presenter_.direct_queue());
+    island_.on_sdk_start([this] { keep_device(); });
+    framegen_.on_sdk_start([this] { keep_device(); });
     stop_ = false;
     thread_ = std::thread([this] { run(); });
 }
@@ -81,6 +83,7 @@ void Renderer::stop() {
     framegen_.shutdown();
     dlss5_.shutdown();
     test_.shutdown();
+    island_.shutdown();
     scaler_.shutdown();
     stage_timer_.release();
     presenter_.flush();
@@ -130,6 +133,43 @@ RECT Renderer::picture_rect() const {
     return fit_picture(presenter_.width(), presenter_.height(), layout_.width, layout_.height);
 }
 
+// NVIDIA's Video Effects SDK is about to start NGX (NVIDIA SR, NVIDIA Video
+// Frame Generation), which DLSS 5 shares: the presenter's device is held to
+// the end of the process (never given back), as the add-on's KeptDevices.
+// GLASIR_KEEP_DEVICE=0 leaves it out (to test whether it is still needed).
+void Renderer::keep_device() {
+    if (kept_) return;
+    kept_ = true;
+    wchar_t v[4] = {};
+    if (GetEnvironmentVariableW(L"GLASIR_KEEP_DEVICE", v, 4) && v[0] == L'0') {
+        log(L"native: NVIDIA's SDK starts; the presenter's device is not held (GLASIR_KEEP_DEVICE=0)");
+        return;
+    }
+    presenter_.device()->AddRef();
+    presenter_.device()->AddRef();
+    log(L"native: NVIDIA's SDK starts; the presenter's Direct3D 12 device is held to the end (NGX is shared with DLSS 5)");
+}
+
+// NVIDIA Reflex's low latency mode for the presenter's device, as asked.
+void Renderer::apply_low_latency(bool first) {
+    reflex_ = nv_ok_ && nv_.offered(presenter_.device());
+    const int mode = std::clamp(s_.low_latency, 0, 2);
+    if (!reflex_) {
+        ll_active_ = false;
+        if (mode > 0) log(L"native: NVIDIA Reflex is not offered here (it needs an NVIDIA GPU and driver)");
+        return;
+    }
+    if (first && mode == 0) return;  // the driver's own default
+    const int status = nv_.set_mode(presenter_.device(), mode > 0, mode == 2);
+    if (status != 0)
+        log(L"native: NVIDIA Reflex: the driver did not take low latency mode {} (NVAPI status {})",
+            widen(low_latency_word(mode)), status);
+    else
+        log(L"native: NVIDIA Reflex: low latency mode {}", mode == 2 ? L"on, with boost" : mode == 1 ? L"on" : L"off");
+    ll_active_ = status == 0 && mode > 0;
+    ll_stage_ = 0;
+}
+
 void Renderer::apply_settings(double now) {
     RenderSettings w;
     bool changed = false, resized = false;
@@ -145,13 +185,16 @@ void Renderer::apply_settings(double now) {
         rh = resize_h_;
     }
     (void)now;
-    auto release_stages = [&] {
+    // keep_enhancer: a new window size, DLSS 5's feature stays (it is made
+    // again only if its own input's size changed: dlss5_stage.h).
+    auto release_stages = [&](bool keep_enhancer) {
         // Everything made for the old sizes or encoding goes; the GPU first lets go of it.
         if (presenter_.drawn()) presenter_.present();
         presenter_.flush();
         scaler_.release();
+        island_.release();
         test_.release();
-        dlss5_.release();
+        if (!keep_enhancer) dlss5_.release();
         framegen_.release();
         governor_.forget_stage_time();
         schedule_.active = false;
@@ -165,7 +208,7 @@ void Renderer::apply_settings(double now) {
         const RECT after = picture_rect();
         if (after.right - after.left != before.right - before.left ||
             after.bottom - after.top != before.bottom - before.top)
-            release_stages();
+            release_stages(true);
         redraw_ = true;
     }
     if (!changed) return;
@@ -173,17 +216,43 @@ void Renderer::apply_settings(double now) {
     const bool first = output_check_ == ~0ull;
     s_ = std::move(w);
     if (s_.overlay_generation != old.overlay_generation || first) redraw_ = true;
-    const bool encoding = first || s_.source_hdr != old.source_hdr || s_.full_range != old.full_range;
+    // RTX Video HDR switched counts as SDR <-> HDR: the stages after it see the other encoding.
+    const bool encoding = first || s_.source_hdr != old.source_hdr || s_.full_range != old.full_range ||
+                          s_.island.rtx_hdr != old.island.rtx_hdr;
+    const bool wish_hdr = s_.source_hdr || s_.island.rtx_hdr;
     if (encoding || s_.output_check != output_check_ || s_.peak_nits != old.peak_nits) {
         const bool was = presenter_.output_hdr();
-        const bool out = presenter_.set_output(s_.source_hdr, s_.peak_nits);
-        if (first || out != was || s_.source_hdr != old.source_hdr)
+        const bool out = presenter_.set_output(wish_hdr, s_.peak_nits);
+        if (first || out != was || wish_hdr != (old.source_hdr || old.island.rtx_hdr))
             log(L"native: swap chain {} ({}){}", out ? L"HDR10" : L"SDR", presenter_.color_space_name(),
-                s_.source_hdr && !out ? L": HDR is tone-mapped, Windows HDR is off on this display" : L"");
+                wish_hdr && !out ? L": HDR is tone-mapped, Windows HDR is off on this display" : L"");
         output_check_ = s_.output_check;
         redraw_ = true;
     }
-    if (encoding && !first) release_stages();  // SDR <-> HDR: the stages start again in the new encoding
+    if (encoding && !first) release_stages(false);  // SDR <-> HDR: the stages start again in the new encoding
+    const bool island_wanted = s_.island.mode != IslandMode::None || s_.island.rtx_hdr;
+    if (island_wanted && !island_tried_) {
+        // A Direct3D 11 device of its own: made when first asked for; once.
+        island_tried_ = true;
+        std::string why;
+        island_ok_ = island_.init(presenter_.device(), why);
+        if (!island_ok_) log(L"native: NVIDIA's scaling and RTX Video HDR cannot run here ({})", widen(why));
+    }
+    if (first || !(s_.island == old.island)) {
+        island_.configure(s_.island);
+        rerun_ = true;
+        if (!first && !(s_.island.mode == old.island.mode && s_.island.target_lines == old.island.target_lines &&
+                        s_.island.rtx_hdr == old.island.rtx_hdr))
+            forget_all();  // the quality alone keeps the pictures' history
+        if (!first)
+            log(L"native: NVIDIA's scaling {}{}, RTX Video HDR {}",
+                s_.island.mode == IslandMode::Vsr ? L"RTX VSR" : s_.island.mode == IslandMode::Sr ? L"NVIDIA SR" : L"off",
+                s_.island.mode == IslandMode::Sr
+                    ? std::format(L" (quality {})", widen(scaling_quality_word(s_.island.sr_level)))
+                    : std::wstring(),
+                s_.island.rtx_hdr ? L"asked for" : L"off");
+    }
+    if (first || s_.low_latency != old.low_latency) apply_low_latency(first);
     if (s_.dlss5 && !dlss5_tried_) {
         // Loaded when first switched on (the runtime is large); once.
         dlss5_tried_ = true;
@@ -192,8 +261,7 @@ void Renderer::apply_settings(double now) {
     }
     if (first || s_.dlss5 != old.dlss5) {
         dlss5_.set_enabled(s_.dlss5);
-        if (!first) {
-            log(L"native: DLSS 5 {}", s_.dlss5 ? (dlss5_.ok() ? L"on" : L"on, but it cannot run here") : L"off");
+        if (!first) {  // the engine logs DLSS 5's state as it changes
             rerun_ = true;
             forget_all();
         }
@@ -219,6 +287,16 @@ void Renderer::apply_settings(double now) {
         if (!first) log(L"native: frame generation {}", s_.framegen ? L"on" : L"off");
     }
     framegen_.set_enabled(s_.framegen && fg_ok_);
+    if (first || s_.framegen_nvidia != old.framegen_nvidia) {
+        framegen_.set_nvidia(s_.framegen_nvidia);
+        governor_.reset();
+        if (!first)
+            log(L"native: frame generation made by {}", s_.framegen_nvidia ? L"NVIDIA Video Frame Generation" : L"Glasir");
+    }
+    if (first || s_.nvidia_quality != old.nvidia_quality) {
+        framegen_.set_vfg_quality(s_.nvidia_quality);
+        if (!first) log(L"native: NVIDIA Video Frame Generation quality {}", widen(nvidia_quality_word(s_.nvidia_quality)));
+    }
     if (s_.multiplier != old.multiplier) governor_.reset();
     framegen_.set_multiplier(s_.multiplier);
     if (first || s_.framegen_fast != old.framegen_fast) framegen_.set_fast(s_.framegen_fast);
@@ -229,7 +307,9 @@ void Renderer::periodic(double now) {
         last_periodic_ = now;
         if (nv_ok_) {
             NvLowLatency::Status st;
-            const int g = nv_.status(presenter_.device(), st) ? (st.vrr ? 1 : 0) : -1;
+            const bool known = nv_.status(presenter_.device(), st);
+            const int g = known ? (st.vrr ? 1 : 0) : -1;
+            ll_driver_ = known ? (st.low_latency ? 1 : 0) : -1;
             if (g != gsync_ && g >= 0) log(L"native: G-SYNC {} for the window", g ? L"on" : L"off");
             gsync_ = g;
         }
@@ -288,7 +368,37 @@ void Renderer::publish(double now) {
     st.tearing_now = presenter_.presents_tearing();
     st.refresh_hz = refresh_hz_;
     st.upscaler = scaler_ok_ ? scaler_.name() : "bilinear";
-    st.scaling_way = scaler_.way();
+    st.scaling_way = island_way_;
+    if (!scaler_.way().empty()) st.scaling_way += (st.scaling_way.empty() ? "" : ", ") + scaler_.way();
+    st.vsr_ok = island_ok_ && island_.processor_ok();
+    st.sr_ok = island_ok_ && island_.sr_ok();
+    st.vsr_why = island_.processor_why();
+    st.sr_why = island_.sr_why();
+    if (!s_.island.rtx_hdr) {
+        st.rtx_hdr = "off";
+    } else if (island_.hdr_ran()) {
+        st.rtx_hdr = "on";
+    } else if (island_tried_ && !(island_ok_ && island_.processor_ok())) {
+        st.rtx_hdr = "unavailable";
+        st.rtx_hdr_why = island_.processor_why();
+    } else {
+        st.rtx_hdr = "off";  // asked for, and nothing to do (the signal is HDR)
+    }
+    st.vfg_offered = framegen_.vfg_offered();
+    st.vfg_mode = framegen_.vfg_mode_now();
+    if (!s_.framegen_nvidia || !s_.framegen || !fg_ok_) {
+        st.vfg = "off";
+    } else if (framegen_.vfg_running()) {
+        st.vfg = "on";
+    } else if (!framegen_.vfg_why().empty()) {
+        st.vfg = "unavailable";
+        st.vfg_why = framegen_.vfg_why();
+    } else {
+        st.vfg = "starting";
+    }
+    st.reflex = reflex_;
+    st.low_latency = s_.low_latency;
+    st.low_latency_driver = ll_driver_;
     st.order = stage_order_name(s_.enhance_first);
     if (!s_.dlss5) {
         st.dlss5 = "off";
@@ -306,8 +416,10 @@ void Renderer::publish(double now) {
     st.dlss5_ms = medians_.dlss5;
     st.dlss5_motion_ms = medians_.motion;
     st.dlss5_evaluate_ms = medians_.evaluate;
-    st.upscale_ms = medians_.upscale;
-    st.stages_ms = medians_.stages;
+    // NVIDIA's licences: no timings of its software in what is reported.
+    const bool nvidia = island_.nvidia_ran();
+    st.upscale_ms = nvidia ? -1 : medians_.upscale;
+    st.stages_ms = nvidia ? -1 : medians_.stages;
     if (!s_.framegen) {
         st.framegen = "off";
     } else if (!fg_ok_) {
@@ -400,10 +512,12 @@ void Renderer::take_times() {
     medians_.evaluate = median_of(dlss5_eval_ms_);
     if (dlss5_.active() && dlss5_.evaluates() >= dlss5_logged_ + 600) {
         dlss5_logged_ = dlss5_.evaluates();
+        // The stages' time includes NVIDIA's scaling where it runs: left out then (NVIDIA's licences).
         log(L"native: DLSS 5: {} frames at {}x{} ({}); GPU per frame {:.2f} ms (motion vectors {:.2f}, evaluate "
-            L"{:.2f}); stages {:.2f} ms",
+            L"{:.2f}){}",
             dlss5_.evaluates(), dlss5_.width(), dlss5_.height(), widen(dlss5_.input_way()), medians_.dlss5,
-            medians_.motion, medians_.evaluate, medians_.stages);
+            medians_.motion, medians_.evaluate,
+            island_.nvidia_ran() ? std::wstring() : std::format(L"; stages {:.2f} ms", medians_.stages));
     }
     for (auto *v : {&upscale_ms_, &enhance_ms_, &stages_ms_, &dlss5_total_ms_, &dlss5_motion_ms_, &dlss5_eval_ms_})
         v->clear();
@@ -433,14 +547,28 @@ bool Renderer::process(Presenter::Upload &upload) {
     f.frame = frame_index_;
     f.is_new_frame = fresh;
     f.follows = stage_follows(upload.taken, upload.is_new_frame, follows_);
+    f.enhancer_follows = enhancer_follows(upload.taken);
     f.capture_time = captured;
     const bool timed = stage_timer_ok_ && stage_timer_.begin(presenter_);
     if (timed) stage_timer_.stamp(presenter_.list(), 0);
     UINT index = 0;
+    island_way_.clear();
     for (const StageKind kind : stage_order(s_.enhance_first)) {
-        IStage *stage = kind == StageKind::Upscale ? (scaler_ok_ ? static_cast<IStage *>(&scaler_) : nullptr)
-                                                   : static_cast<IStage *>(enhancer());
-        if (stage && stage->active()) f.input = stage->record(f);
+        if (kind == StageKind::Upscale) {
+            // NVIDIA's scaling first; then the D3D12 scaler: from what it made down to the rectangle
+            // (Lanczos) and Sharpen, or, where it did not scale, as FSR 1 (the fallback).
+            bool scaled = false;
+            if (island_ok_ && island_.active()) {
+                f.input = island_.record(f);
+                scaled = island_.scaled();
+                island_way_ = island_.way();
+            }
+            scaler_.configure(scaled ? ScalerConfig{ScaleMode::Lanczos, 0, s_.scaler.sharpen} : s_.scaler);
+            if (scaler_ok_ && scaler_.active()) f.input = scaler_.record(f);
+        } else {
+            IStage *stage = enhancer();
+            if (stage->active()) f.input = stage->record(f);
+        }
         if (timed) stage_timer_.stamp(presenter_.list(), ++index);
     }
     if (timed) stage_timer_.end(presenter_);
@@ -461,6 +589,14 @@ bool Renderer::draw(const FrameDesc &picture) {
         overlay_drawn_ = s_.overlay_generation;
     }
     presenter_.wait_swap_chain(100);
+    if (ll_active_) {
+        // NVIDIA Reflex: this present's frame starts here, as far as the driver is told.
+        ++ll_frame_;
+        nv_.mark(presenter_.device(), NvLowLatency::SimulationStart, ll_frame_);
+        nv_.mark(presenter_.device(), NvLowLatency::SimulationEnd, ll_frame_);
+        nv_.mark(presenter_.device(), NvLowLatency::RenderSubmitStart, ll_frame_);
+        ll_stage_ = 1;
+    }
     Presenter::Draw d;
     d.picture = picture;
     d.rect = picture_rect();
@@ -483,7 +619,16 @@ bool Renderer::draw(const FrameDesc &picture) {
 }
 
 void Renderer::present_now() {
+    if (ll_active_ && ll_stage_ == 1) {
+        nv_.mark(presenter_.device(), NvLowLatency::RenderSubmitEnd, ll_frame_);
+        nv_.mark(presenter_.device(), NvLowLatency::PresentStart, ll_frame_);
+        ll_stage_ = 2;
+    }
     const HRESULT hr = presenter_.present();
+    if (ll_active_ && ll_stage_ == 2) nv_.mark(presenter_.device(), NvLowLatency::PresentEnd, ll_frame_);
+    ll_stage_ = 0;
+    // The driver's wait after the last present of a new frame (not between its frames in between).
+    if (ll_active_ && SUCCEEDED(hr) && !schedule_.active) nv_.sleep(presenter_.device());
     if (SUCCEEDED(hr)) {
         const double now = now_seconds();
         present_times_.push_back(now);
@@ -598,8 +743,16 @@ void Renderer::run() {
                 int m = 1;
                 const bool follows = fresh && follows_;
                 if (fresh) {
-                    if (framegen_.active())
-                        m = governor_.choose(framegen_.multiplier(), meter_.interval(), refresh_hz_, now, why_);
+                    if (framegen_.active()) {
+                        // NVIDIA's quality auto with a smaller model to take: that first, not fewer frames.
+                        const bool lighter = framegen_.vfg_lighter();
+                        m = governor_.choose(framegen_.multiplier(), meter_.interval(), refresh_hz_, now, why_, lighter);
+                        const bool strained = why_ == FrameGenGovernor::Why::Gpu && (lighter || m < framegen_.multiplier());
+                        // nvidia_quality = auto: how the pair before went (fg_vfg_auto.h).
+                        framegen_.vfg_frame(now, follows ? meter_.interval() : 0, m, strained, dlss5_.active());
+                        if (framegen_.take_model_changed()) governor_.forget_gen_time();
+                        if (lighter && m == framegen_.multiplier()) why_ = FrameGenGovernor::Why::None;
+                    }
                     m_now_ = m;
                 }
                 if (fresh && m > 1 && follows && framegen_.ready()) {

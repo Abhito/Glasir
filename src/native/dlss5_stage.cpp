@@ -496,9 +496,10 @@ FrameDesc Dlss5Stage::record(const StageFrame &f) {
             failed_h_ = f.input.height;
             return f.input;
         }
+        failure_.clear();  // a size it failed at before no longer matters
     }
     const bool pq = encoding_ == Encoding::Pq;
-    const bool reset = reset_ || !f.follows;
+    const bool reset = reset_ || !f.enhancer_follows;
     reset_ = false;
     ID3D12GraphicsCommandList *l = gpu.list();
     const bool timed = timer_.begin(gpu);
