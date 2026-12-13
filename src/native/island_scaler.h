@@ -159,7 +159,7 @@ public:
     bool hdr_ran() const { return hdr_ran_; }
     // Whether each can run here; why not (words).
     bool processor_ok() const { return processor_ok_ && !processor_failed_; }
-    bool sr_ok() const { return sr_installed_ && !sr_failed_; }
+    bool sr_ok() const { return sr_installed_ && !sr_failed_w_; }
     const std::string &processor_why() const { return processor_why_; }
     const std::string &sr_why() const { return sr_why_; }
     // NVIDIA's software ran on a picture lately (the renderer then keeps its
@@ -215,7 +215,7 @@ private:
     std::unique_ptr<fg::Sr> sr_;
     std::unique_ptr<fg::Resample> resample_;
     std::wstring sr_folder_;
-    bool sr_installed_ = false, sr_failed_ = false;
+    bool sr_installed_ = false;
     UINT sr_failed_w_ = 0, sr_failed_h_ = 0;  // a size it could not be made at
     std::string sr_why_;
     int sr_level_set_ = -1;

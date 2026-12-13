@@ -86,7 +86,7 @@ bool IslandScaler::init(ID3D12Device *device, std::string &why) {
 
 void IslandScaler::configure(const IslandConfig &c) {
     if (!(c == config_)) {  // what failed is tried again
-        sr_failed_ = processor_failed_ = false;
+        processor_failed_ = false;
         sr_failed_w_ = sr_failed_h_ = 0;
     }
     config_ = c;
@@ -130,7 +130,8 @@ void IslandScaler::shutdown() {
     vdev_.Reset();
     island_.destroy();
     island_ok_ = processor_ok_ = processor_failed_ = false;
-    sr_installed_ = sr_failed_ = false;
+    sr_installed_ = false;
+    sr_failed_w_ = sr_failed_h_ = 0;
     sr_level_set_ = -1;
     nvidia_ran_ = false;
 }
@@ -259,8 +260,7 @@ FrameDesc IslandScaler::record(const StageFrame &f) {
     ++frames_;
     if (frames_ - last_nvidia_ > kNvidiaQuiet) nvidia_ran_ = false;
     if (!island_ok_ || !f.input || f.input.format != kFormat) return f.input;
-    const bool sr_here = sr_installed_ && !sr_failed_ &&
-                         !(sr_failed_w_ == f.input.width && sr_failed_h_ == f.input.height);
+    const bool sr_here = sr_installed_ && !(sr_failed_w_ == f.input.width && sr_failed_h_ == f.input.height);
     const IslandPlan p = plan_island(config_, processor_ok_ && !processor_failed_, sr_here, f.input.width,
                                      f.input.height, f.input.encoding == Encoding::Sdr, f.out_width, f.out_height);
     if (p.nothing()) return f.input;
