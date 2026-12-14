@@ -69,6 +69,7 @@ bool FrameCapture::arm(const std::wstring &captures_dir, double now) {
         if (busy) done_ = Result{L"", "still saving the last frames", 0, 0};
     }
     if (busy) return false;
+    reap_deferred();
     if (writer_.joinable()) writer_.join();
     reset();
     // Named when it was asked for, as the add-on names its folders (bug_report.cpp checks the name).
@@ -92,6 +93,7 @@ ID3D12Resource *FrameCapture::want(ID3D12Device *device, Role role, int index, i
     // never went out (a new frame came first) are between nothing.
     if (role == Role::Between && index == 1) {
         while (!shots_.empty() && shots_.back().name[0] != 'f') {
+            if (shots_.back().buffer) retired_.push_back(std::move(shots_.back().buffer));
             shots_.pop_back();
             --betweens_;
         }
@@ -140,6 +142,13 @@ void FrameCapture::drawn(bool ok, ID3D12Fence *fence, UINT64 value) {
     pending_.reset();
     if (!active_) return;
     if (!ok) {
+        if (fence && value > 0 && fence->GetCompletedValue() < value && shot.buffer) {
+            retired_.push_back(std::move(shot.buffer));
+            if (fence_.Get() != fence || value > fence_value_) {
+                fence_ = fence;
+                fence_value_ = value;
+            }
+        }
         cut("a frame could not be drawn");
         return;
     }
@@ -159,6 +168,7 @@ void FrameCapture::drawn(bool ok, ID3D12Fence *fence, UINT64 value) {
 }
 
 bool FrameCapture::tick(double now) {
+    reap_deferred();
     if (!active_) return false;
     const double waited = now - armed_at_;
     if (reals_ > 0 && waited >= kStillAfter) {
@@ -186,12 +196,15 @@ void FrameCapture::fail(const std::string &why) {
 
 void FrameCapture::finish(const std::string &why) {
     // Frames in between after the last real frame are between nothing.
+    // Keep their readback buffers alive until fence_value_ passes their copy.
     while (!shots_.empty() && shots_.back().name[0] != 'f') {
+        if (shots_.back().buffer) retired_.push_back(std::move(shots_.back().buffer));
         shots_.pop_back();
         --betweens_;
     }
     auto job = std::make_shared<Job>();
     job->shots = std::move(shots_);
+    job->retired = std::move(retired_);
     job->width = w_;
     job->height = h_;
     job->pitch = pitch_;
@@ -213,8 +226,27 @@ void FrameCapture::finish(const std::string &why) {
         // It may run while a game is being played.
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
         Result r = write(*job);
-        job->shots.clear();  // the readback buffers go here, off the render thread
+        const bool gpu_done = !job->fence || job->fence->GetCompletedValue() >= job->fence_value;
+        if (gpu_done) {
+            job->shots.clear();  // the readback buffers go here, off the render thread
+            job->retired.clear();
+        }
         std::lock_guard<std::mutex> lock(m_);
+        if (!gpu_done) {
+            Deferred d;
+            d.fence = job->fence;
+            d.value = job->fence_value;
+            for (Shot &s : job->shots) {
+                if (s.buffer) d.buffers.push_back(std::move(s.buffer));
+            }
+            for (auto &b : job->retired) {
+                if (b) d.buffers.push_back(std::move(b));
+            }
+            if (!d.buffers.empty()) {
+                deferred_.push_back(std::move(d));
+                has_deferred_.store(true, std::memory_order_release);
+            }
+        }
         done_ = std::move(r);
         writing_ = false;
     });
@@ -222,7 +254,24 @@ void FrameCapture::finish(const std::string &why) {
 
 void FrameCapture::reset() {
     active_ = false;
+    if (fence_ && fence_->GetCompletedValue() < fence_value_ && (!shots_.empty() || !retired_.empty())) {
+        Deferred d;
+        d.fence = fence_;
+        d.value = fence_value_;
+        for (Shot &s : shots_) {
+            if (s.buffer) d.buffers.push_back(std::move(s.buffer));
+        }
+        for (auto &b : retired_) {
+            if (b) d.buffers.push_back(std::move(b));
+        }
+        if (!d.buffers.empty()) {
+            std::lock_guard<std::mutex> lock(m_);
+            deferred_.push_back(std::move(d));
+            has_deferred_.store(true, std::memory_order_release);
+        }
+    }
     shots_.clear();
+    retired_.clear();
     pending_.reset();
     reals_ = betweens_ = 0;
     still_ = false;
@@ -230,10 +279,40 @@ void FrameCapture::reset() {
     fence_value_ = 0;
 }
 
+void FrameCapture::reap_deferred() {
+    if (!has_deferred_.load(std::memory_order_acquire)) return;
+    std::vector<Deferred> done;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        for (auto it = deferred_.begin(); it != deferred_.end();) {
+            if (!it->fence || it->fence->GetCompletedValue() >= it->value) {
+                done.push_back(std::move(*it));
+                it = deferred_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        has_deferred_.store(!deferred_.empty(), std::memory_order_release);
+    }
+}
+
 void FrameCapture::shutdown() {
     if (active_) log(L"native: frame capture: dropped (closing)");
     reset();
     if (writer_.joinable()) writer_.join();
+    std::vector<Deferred> left;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        left = std::move(deferred_);
+        has_deferred_.store(false, std::memory_order_release);
+    }
+    for (Deferred &d : left) {
+        if (d.fence && d.fence->GetCompletedValue() < d.value) {
+            HANDLE done = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+            if (done && SUCCEEDED(d.fence->SetEventOnCompletion(d.value, done))) WaitForSingleObject(done, 10000);
+            if (done) CloseHandle(done);
+        }
+    }
 }
 
 bool FrameCapture::take(Result &out) {

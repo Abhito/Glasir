@@ -657,6 +657,7 @@ FrameDesc Dlss5Stage::record(const StageFrame &f) {
     const bool governed = pq && tuning_.white_nits <= 0;  // HDR white Auto
     const float white = governed ? Dlss5Tuning::kDefaultWhiteNits : tuning_.white_nits;
     ID3D12Resource *exposure = nullptr;
+    const bool hard_reset = reset_;
     const bool reset = reset_ || !f.enhancer_follows;
     // The same frame made again for a setting (a slider moved): the stillness
     // is the frame's and stays as it was; only a new picture or a real reset
@@ -686,7 +687,7 @@ FrameDesc Dlss5Stage::record(const StageFrame &f) {
     const bool timed = timer_.begin(gpu);
     if (timed) timer_.stamp(l, 0);
     if (governed) {
-        meter(gpu, l, f.input, reset || !exposure_valid_, f.capture_time);
+        meter(gpu, l, f.input, hard_reset || !exposure_valid_, f.capture_time);
         exposure = exposure_[exposure_cur_].r.Get();
     }
 

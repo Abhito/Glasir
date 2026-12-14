@@ -24,6 +24,7 @@
 #include <d3d12.h>
 #include <wrl/client.h>
 
+#include <atomic>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -84,6 +85,7 @@ private:
     };
     struct Job {
         std::vector<Shot> shots;
+        std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> retired;  // dropped shots kept alive until fence_value
         UINT width = 0, height = 0, pitch = 0;
         bool hdr = false;
         Microsoft::WRL::ComPtr<ID3D12Fence> fence;
@@ -92,17 +94,24 @@ private:
         int reals = 0, betweens = 0;
         std::string cut;  // what ended it before kReals
     };
+    struct Deferred {
+        Microsoft::WRL::ComPtr<ID3D12Fence> fence;
+        UINT64 value = 0;
+        std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> buffers;
+    };
 
     void finish(const std::string &why);
     void fail(const std::string &why);
     static Result write(Job &job);
     void reset();
+    void reap_deferred();
 
     // The render thread's.
     bool active_ = false;
     double armed_at_ = 0;
     std::wstring folder_;
     std::vector<Shot> shots_;
+    std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> retired_;
     std::optional<Shot> pending_;  // made for the frame being drawn
     bool pending_real_ = false;
     UINT w_ = 0, h_ = 0, pitch_ = 0;
@@ -117,6 +126,8 @@ private:
     std::mutex m_;
     bool writing_ = false;
     std::optional<Result> done_;
+    std::vector<Deferred> deferred_;  // readback buffers still in flight after a timeout or cancel
+    std::atomic<bool> has_deferred_{false};
 };
 
 }  // namespace glasir::native
