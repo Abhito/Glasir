@@ -27,15 +27,33 @@
 //   scaling keeps it.
 // - GPU time: timestamps around the motion vectors, the evaluate and the
 //   decode (gpu_timer.h), for the log, the HUD and IPC.
-// - Tuning (Dlss5Tuning: glasir.ini [dlss5] intensity, preset,
-//   hdr_white_nits; the menu, IPC): DLSSNR.Intensity goes with every
-//   evaluate (the runtime blends: 0 gives the picture back unchanged, 1 is
-//   the model's own), the white point with every encode and decode; neither
-//   makes anything again. DLSSNR.Hint.Render.Preset is the feature's own:
-//   another one makes it again (and its history starts again). On driver
-//   621.40 / the runtime setup downloads, presets 0 and 1 are two models;
-//   2 to 255 are taken and give preset 0's picture to the byte (spike_ngx
-//   --preset, 2026-12-13), so only 0 and 1 are offered.
+// - Tuning (Dlss5Tuning: glasir.ini [dlss5], the menu, IPC). What the
+//   runtime is given with every evaluate (spike_ngx --eval, RTX 5070 Ti,
+//   driver 621.40, the runtime setup downloads, 2026-12-13; the names as
+//   RenoDX-DLSS5's dlssnr.hpp sends them): DLSSNR.Intensity (Strength: 0
+//   gives the picture back to the byte), DLSSNR.Style (0 Default, 1
+//   Natural, 2 Cinematic: three looks; 3 and up are 2's), LocalToneStrength
+//   and LocalStructureStrength (1 is the model's own, lower is less),
+//   UseAutoMask (Character mask: the runtime finds people) and
+//   SkinStructureStrength (read only with the mask on). Not sent, because
+//   they changed nothing here: UICorrection and MaskBlendMode (with and
+//   without the mask, on a HUD clip), ScalingRatio and PerfQualityValue.
+//   DLSSNR.Hint.Render.Preset is the feature's own: presets 0 and 1 are
+//   two models, 2 to 255 give preset 0's picture to the byte; another one
+//   makes the features again. None of the rest makes anything again.
+// - What Glasir does around the model (CSResolve, dlss5.hlsl): Color
+//   strength scales the model's change of colour (its luma change kept);
+//   UI correction gives back the original where the picture has been
+//   still for about a second and has sharp edges (a HUD); a resolution
+//   scale under 100 % runs the model on the picture made smaller (its
+//   motion vectors too) and brings its change back to full size, guided
+//   by the full picture's edges (RenoDX's "Classic" way: the change is
+//   upsampled, not the picture). Stack passes: 1-4 evaluates a frame, each
+//   with a feature (and history) of its own, the next fed the one before's
+//   picture (RenoDX's stacking).
+// - At the defaults (SDR, 100 %, Color 1, UI correction off, one pass) the
+//   evaluate writes the stage's output itself, as before; anything else
+//   adds the resolve, one pass over the picture.
 #pragma once
 #include "d3d12_util.h"
 #include "gpu_timer.h"
@@ -49,16 +67,58 @@ namespace glasir::native {
 
 using Microsoft::WRL::ComPtr;
 
-// DLSS 5's settings a player tunes (glasir.ini [dlss5]); the defaults are what it did before they existed.
+// DLSS 5's settings a player tunes (glasir.ini [dlss5]); the defaults are
+// what it did before they existed (the model's own look).
 struct Dlss5Tuning {
     static constexpr float kDefaultWhiteNits = 515.0f;  // RenoDX-DLSS5's legacy codec: 203 x 2.5375 (515.1)
-    float intensity = 1.0f;                  // DLSSNR.Intensity, 0..1
-    int preset = 0;                          // DLSSNR.Hint.Render.Preset: 0 default, 1 the other model
-    float white_nits = kDefaultWhiteNits;    // HDR10: the nits that become the proxy's 1.0 (dlss5.hlsl)
-    bool operator==(const Dlss5Tuning &o) const {
-        return intensity == o.intensity && preset == o.preset && white_nits == o.white_nits;
-    }
+    static constexpr int kMaxPasses = 4;
+    float intensity = 1.0f;          // Strength: DLSSNR.Intensity, 0..1
+    int preset = 0;                  // DLSSNR.Hint.Render.Preset: 0 default, 1 the other model
+    int style = 0;                   // DLSSNR.Style: 0 default, 1 natural, 2 cinematic
+    float local_tone = 1.0f;         // DLSSNR.LocalToneStrength, 0..1
+    float structure = 1.0f;          // DLSSNR.LocalStructureStrength, 0..1
+    float skin = 0.45f;              // DLSSNR.SkinStructureStrength, 0..1 (with the Character mask)
+    bool character_mask = false;     // DLSSNR.UseAutoMask
+    bool skin_independent = true;    // skin keeps its own value; off: it follows structure
+    float color = 1.0f;              // Glasir's: how much of the model's change of colour is kept
+    bool ui_correction = false;      // Glasir's: still, sharp-edged parts (a HUD) keep the original
+    int passes = 1;                  // stack passes, 1..4
+    int scale = 100;                 // resolution scale, 50..100 %
+    float white_nits = kDefaultWhiteNits;  // HDR10: the nits that become the proxy's 1.0 (dlss5.hlsl)
+    bool operator==(const Dlss5Tuning &) const = default;
 };
+
+// The resolution scale's presets (%), as RenoDX and DLSS name them.
+constexpr int kDlss5ScaleFull = 100, kDlss5ScaleQuality = 67, kDlss5ScaleBalanced = 58,
+              kDlss5ScalePerformance = 50;
+
+// The size the model works at for a picture of w x h at scale % (50..100):
+// even numbers below 100 % (the half-size pyramid and the 2x2 taps line up),
+// the picture's own at 100 %.
+inline void dlss5_working_size(UINT w, UINT h, int scale, UINT &out_w, UINT &out_h) {
+    scale = scale < 50 ? 50 : scale > 100 ? 100 : scale;
+    if (scale >= 100) {
+        out_w = w;
+        out_h = h;
+        return;
+    }
+    auto even = [scale](UINT v) {
+        const UINT r = UINT((unsigned long long)v * UINT(scale) * 2 / 100 + 1) / 2;  // rounded
+        const UINT e = r & ~1u;
+        return e < 2 ? 2u : e;
+    };
+    out_w = even(w) > w ? w : even(w);
+    out_h = even(h) > h ? h : even(h);
+}
+
+// What the runtime is sent for skin: with the Character mask and Independent
+// skin, structure at most 1 and skin as set (RenoDX's SentSkinSteering);
+// without Independent skin, skin follows structure.
+inline void dlss5_skin_steering(const Dlss5Tuning &t, float &structure, float &skin) {
+    structure = t.structure;
+    skin = t.skin_independent ? t.skin : t.structure;
+    if (t.character_mask && t.skin_independent && structure > 1.0f) structure = 1.0f;
+}
 
 class Dlss5Stage final : public IEnhancer {
 public:
@@ -81,10 +141,12 @@ public:
         enabled_ = on;
     }
     bool enabled() const { return enabled_; }
-    // Intensity and the white point from the next frame; another preset makes the feature again there.
+    // From the next frame; another preset or resolution scale makes the features again there.
     void set_tuning(const Dlss5Tuning &t);
-    // The preset the feature was made with; -1 while there is none.
-    int preset_now() const { return feature_ ? int(made_preset_) : -1; }
+    // The preset the features were made with; -1 while there are none.
+    int preset_now() const { return features_[0] ? int(made_preset_) : -1; }
+    // Evaluates a frame now (stack passes made).
+    int passes_now() const { return passes_made_; }
     // Runs: the runtime started, it has not stopped, and the feature could be
     // made at the size it is given now (a size it failed at is not tried again
     // until the size changes; failure() says why).
@@ -92,8 +154,9 @@ public:
     // Why it cannot run (empty: it can).
     const std::string &failure() const { return failure_; }
 
-    // GPU times of one frame (ms), each frame's once: motion vectors, the
-    // evaluate, the decode (HDR), all of it.
+    // GPU times of one frame (ms), each frame's once: the input made (HDR's
+    // proxy, a smaller picture) and the motion vectors, the evaluates, the
+    // resolve (HDR, Color, UI correction, a resolution scale), all of it.
     struct Times {
         double motion = 0, evaluate = 0, decode = 0, total = 0;
     };
@@ -103,8 +166,11 @@ public:
     // (output pixels, x and y), read back without waiting; false if none new.
     bool take_motion(Gpu &gpu, float &x, float &y);
     UINT64 resets() const { return resets_; }
+    // The size the model works at, and the picture's.
     UINT width() const { return w_; }
     UINT height() const { return h_; }
+    UINT out_width() const { return out_w_; }
+    UINT out_height() const { return out_h_; }
     // How the picture goes to the model: "R10G10B10A2" (SDR) or "PQ proxy" (HDR10).
     const char *input_way() const { return encoding_ == Encoding::Pq ? "PQ proxy" : "R10G10B10A2"; }
 
@@ -118,7 +184,8 @@ private:
     };
     static constexpr int kLevels = 4;  // half, quarter, eighth, sixteenth
 
-    bool make(Gpu &gpu, UINT w, UINT h, Encoding e, std::string &why);
+    bool make(Gpu &gpu, UINT out_w, UINT out_h, UINT w, UINT h, Encoding e, std::string &why);
+    bool make_feature(Gpu &gpu, int pass, std::string &why);
     bool texture(Texture &t, UINT w, UINT h, DXGI_FORMAT f, D3D12_RESOURCE_STATES state);
     void to(ID3D12GraphicsCommandList *l, Texture &t, D3D12_RESOURCE_STATES state);
     struct Constants {
@@ -129,24 +196,29 @@ private:
         float lambda = 0;
         UINT has_prediction = 0;
         float scale = 0;
-        UINT pad0 = 0;
-        float pad1[4]{};
+        UINT ui = 0;            // CSResolve: UI correction
+        float color = 1.0f;     // CSResolve: Color strength
+        float gain = 0;         // CSStill: what a still frame adds
+        float pad[2]{};
     };
     static_assert(sizeof(Constants) == 64);
     // One dispatch: t0-t3 (null where absent), u0, constants; groups of g x g.
     void dispatch(ID3D12GraphicsCommandList *l, ID3D12PipelineState *pso, ID3D12Resource *const srv[4],
                   ID3D12Resource *uav, const Constants &c, UINT group);
-    void motion(ID3D12GraphicsCommandList *l, const FrameDesc &luma_source, bool pq_source, bool reset);
-    void release_feature();
+    void motion(ID3D12GraphicsCommandList *l, const FrameDesc &luma_source, bool pq_source, bool reset, bool still);
+    void evaluate_params(ID3D12Resource *color, ID3D12Resource *output, bool reset);
+    void release_features(int from);
 
     ComPtr<ID3D12Device> device_;
     ComPtr<ID3D12RootSignature> rs_;
-    ComPtr<ID3D12PipelineState> encode_pso_, decode_pso_, luma_pso_, down_pso_, search_pso_, motion_pso_;
+    ComPtr<ID3D12PipelineState> encode_pso_, resolve_pso_, luma_pso_, down_pso_, search_pso_, motion_pso_, still_pso_;
     ComPtr<ID3D12DescriptorHeap> heap_;
     UINT heap_size_ = 0, heap_next_ = 0;
     GpuTimer<4> timer_;
     ngx::Parameters params_;
-    ngx::Handle *feature_ = nullptr;
+    std::array<ngx::Handle *, Dlss5Tuning::kMaxPasses> features_{};
+    std::array<bool, Dlss5Tuning::kMaxPasses> feature_reset_{};
+    int passes_made_ = 0;
     bool runtime_started_ = false;
     bool mv_log_ = false;
     ComPtr<ID3D12Resource> mv_readback_;
@@ -154,14 +226,16 @@ private:
     double mv_last_ = 0;
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT mv_fp_{};
 
-    Texture out_, proxy_, neural_, mvec_;
-    Texture luma_[2][kLevels], vectors_[kLevels];
+    Texture out_, input_, neural_[2], mvec_;
+    Texture luma_[2][kLevels], vectors_[kLevels], still_[2];
     int cur_ = 0;               // luma_[cur_] is this frame's pyramid
+    int still_cur_ = 0;         // still_[still_cur_] is the newest
+    bool still_valid_ = false;
     bool have_previous_ = false;
-    UINT w_ = 0, h_ = 0;
+    UINT w_ = 0, h_ = 0, out_w_ = 0, out_h_ = 0;
     UINT failed_w_ = 0, failed_h_ = 0;
     Encoding encoding_ = Encoding::Sdr;
-    float intensity_ = 1.0f, white_nits_ = Dlss5Tuning::kDefaultWhiteNits;
+    Dlss5Tuning tuning_;
     UINT preset_ = 0, made_preset_ = 0;
     bool enabled_ = false, ok_ = false, broken_ = false, reset_ = true;
     UINT64 evaluates_ = 0, resets_ = 0, failures_ = 0;

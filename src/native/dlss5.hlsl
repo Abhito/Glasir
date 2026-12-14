@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // The DLSS 5 stage's compute passes (dlss5_stage.h):
 //
-// - CSEncode / CSDecode: HDR10 (PQ) in and out of the display-referred
+// - CSEncode / CSResolve: HDR10 (PQ) in and out of the display-referred
 //   picture NVIDIA's model is trained on. The idea is RenoDX-DLSS5's legacy
 //   PQ codec (MIT): PQ to linear light over a white of its own, BT.2020's
 //   primaries to BT.709's (the model's; RenoDX's v6 does the same), a soft
@@ -12,7 +12,20 @@
 //   there, which the model never saw) keep that part of the original. No
 //   division by the model's output: a highlight it made dark stays the
 //   original's light, not an amplified hue. SDR needs none of it: the
-//   picture goes to the model as it is.
+//   picture goes to the model as it is. CSEncode also makes the model's
+//   smaller picture at a resolution scale under 100 % (four taps, a box of
+//   the scale's size), SDR or the proxy.
+// - CSResolve: the model's change (its picture less what it was given) at
+//   the picture's size: as it is at 100 %, else brought up guided by the
+//   full picture (a joint bilateral of the four nearest: a change stays on
+//   the side of an edge it belongs to). Color strength keeps that much of
+//   the change of colour (the luma change stays); UI correction gives the
+//   original back where the picture has been still a while and has sharp
+//   edges. Then SDR adds the change to the picture, HDR10 to the full
+//   picture's proxy and decodes as above.
+// - CSStill: how long each part of the picture has been still (no motion
+//   vector, no change of luma), for UI correction: up a little each new
+//   frame it is still, down fast when it moves.
 // - CSLuma, CSDown: a luma pyramid of the picture (half, quarter, eighth,
 //   sixteenth of its size), kept for the frame before.
 // - CSSearch: block matching between the two pyramids, coarse to fine: a
@@ -26,15 +39,17 @@
 cbuffer Constants : register(b0) {
     uint2 Size;        // what this pass writes
     uint2 SrcSize;     // what it reads (t0)
-    uint Mode;         // CSEncode/CSDecode: 1 PQ; CSLuma: 1 when t0 is PQ; CSSearch: 1 the finest level
+    uint Mode;         // CSEncode/CSResolve: 1 PQ; CSLuma: 1 when t0 is PQ; CSSearch: 1 the finest level; CSStill: 1 start again
     float WhiteNits;   // PQ: the nits that become the proxy's 1.0 before the shoulder
     uint Radius;       // CSSearch: candidates +-Radius around the prediction
     uint Window;       // CSSearch: the block is (2 Window + 1)^2
     float Lambda;      // CSSearch: cost per pixel of a vector's distance from the prediction
     uint HasPrediction;// CSSearch: t2 holds the level below's vectors (else they start at zero)
     float Scale;       // CSMotion: t0's vectors to output pixels
-    uint Pad0;
-    float4 Pad1;
+    uint Ui;           // CSResolve: UI correction on
+    float ColorStrength; // CSResolve: how much of the model's change of colour is kept
+    float Gain;        // CSStill: what a still frame adds
+    float2 Pad;
 };
 
 Texture2D<float4> T0 : register(t0);
@@ -88,26 +103,119 @@ float3 Shoulder(float3 c) {
     return c;
 }
 
+// The picture (PQ: as the proxy, before the shoulder's sRGB) at what the model is given.
+float3 ModelEncode(float3 c) { return Mode == 1 ? SrgbEncode(Shoulder(max(PqToProxyLinear(c), 0.0))) : c; }
+
+// t0 the picture; u0 the model's input at Size (the picture's own or smaller).
 [numthreads(16, 16, 1)]
 void CSEncode(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= Size)) return;
-    const float3 src = T0.Load(int3(id.xy, 0)).rgb;
+    float3 c;
+    if (all(Size == SrcSize)) {
+        c = ModelEncode(T0.Load(int3(id.xy, 0)).rgb);
+    } else {
+        // Four bilinear taps a quarter of the scale apart: a box as large as one of Size's pixels.
+        const float2 uv = (float2(id.xy) + 0.5) / float2(Size);
+        const float2 d = 0.25 / float2(Size);
+        c = (ModelEncode(T0.SampleLevel(Linear, uv + float2(-d.x, -d.y), 0).rgb) +
+             ModelEncode(T0.SampleLevel(Linear, uv + float2(d.x, -d.y), 0).rgb) +
+             ModelEncode(T0.SampleLevel(Linear, uv + float2(-d.x, d.y), 0).rgb) +
+             ModelEncode(T0.SampleLevel(Linear, uv + float2(d.x, d.y), 0).rgb)) * 0.25;
+    }
     // Opaque: a colour input with alpha 0 makes the model put out black.
-    U0[id.xy] = float4(SrgbEncode(Shoulder(max(PqToProxyLinear(src), 0.0))), 1.0);
+    U0[id.xy] = float4(c, 1.0);
 }
 
-// t0 the picture (PQ), t2 what the model made of its proxy (t1, the proxy
-// itself, is not read: the shoulder is computed again, exactly).
+void ChangeTaps(int2 p, float g, inout float3 sum, inout float weight);
+
+// The model's change at the picture's pixel p (model space: sRGB-like),
+// guided by g, the full picture's luma there in the same space.
+float3 Change(int2 p, float g) {
+    float3 sum = 0;
+    float weight = 0;
+    [branch] if (all(Size == SrcSize)) {
+        sum = T2.Load(int3(p, 0)).rgb - T1.Load(int3(p, 0)).rgb;
+        weight = 1.0;
+    } else {
+        ChangeTaps(p, g, sum, weight);
+    }
+    return sum / weight;
+}
+
+void ChangeTaps(int2 p, float g, inout float3 sum, inout float weight) {
+    const float2 at = (float2(p) + 0.5) * float2(SrcSize) / float2(Size) - 0.5;
+    const int2 b = int2(floor(at));
+    const float2 f = at - float2(b);
+    [unroll] for (int i = 0; i < 4; ++i) {
+        const int2 o = int2(i & 1, i >> 1);
+        const int3 q = int3(clamp(b + o, int2(0, 0), int2(SrcSize) - 1), 0);
+        const float3 given = T1.Load(q).rgb, made = T2.Load(q).rgb;
+        const float bilinear = (o.x ? f.x : 1.0 - f.x) * (o.y ? f.y : 1.0 - f.y);
+        const float dl = Luminance709(given) - g;
+        const float w = bilinear * exp(-dl * dl * 60.0) + 1e-5;  // a luma step of ~0.11 halves it
+        sum += w * (made - given);
+        weight += w;
+    }
+}
+
+// How sharp the picture's edges are within 2 pixels of p (0..1), from t0 in
+// its own encoding: full from a step of about 0.16 (HUD text and icons on a
+// scene), so the model's halo beside such an edge is covered too.
+float EdgeAt(int2 p) {
+    float lo = 1e9, hi = -1e9;
+    [unroll] for (int y = -2; y <= 2; ++y)
+        [unroll] for (int x = -2; x <= 2; ++x) {
+            const float l = Luminance709(T0.Load(int3(clamp(p + int2(x, y), int2(0, 0), int2(Size) - 1), 0)).rgb);
+            lo = min(lo, l);
+            hi = max(hi, l);
+        }
+    return saturate((hi - lo - 0.035) * 8.0);
+}
+
+// t0 the picture (PQ or SDR) at Size, t1 what the model was given and t2
+// what it made (SrcSize), t3 the stillness (CSStill; with UI correction).
 [numthreads(16, 16, 1)]
-void CSDecode(uint3 id : SV_DispatchThreadID) {
+void CSResolve(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= Size)) return;
-    const float3 original = PqToProxyLinear(T0.Load(int3(id.xy, 0)).rgb);
-    const float3 neural = SrgbDecode(T2.Load(int3(id.xy, 0)).rgb);
-    const float3 inside = max(original, 0.0);  // what the proxy holds of it
-    // The model's light as it made it, plus what the shoulder took (zero
-    // below it), plus the part outside BT.709 as it was.
-    const float3 result = neural + (inside - Shoulder(inside)) + (original - inside);
-    U0[id.xy] = float4(LinearToPq(max(Bt709ToBt2020(result), 0.0) * (WhiteNits / 10000.0)), 1.0);
+    const int2 p = int2(id.xy);
+    const float3 src = T0.Load(int3(p, 0)).rgb;
+    const float3 given = ModelEncode(src);
+    float3 change = Change(p, Luminance709(given));
+    const float y = Luminance709(change);
+    change = y + (change - y) * ColorStrength;
+    float3 result;
+    if (Mode == 1) {
+        const float3 original = PqToProxyLinear(src);
+        const float3 neural = SrgbDecode(saturate(given + change));
+        const float3 inside = max(original, 0.0);  // what the proxy holds of it
+        // The model's light as it made it, plus what the shoulder took (zero
+        // below it), plus the part outside BT.709 as it was.
+        const float3 lin = neural + (inside - Shoulder(inside)) + (original - inside);
+        result = LinearToPq(max(Bt709ToBt2020(lin), 0.0) * (WhiteNits / 10000.0));
+    } else {
+        result = saturate(src + change);
+    }
+    if (Ui) {
+        const float still = T3.SampleLevel(Linear, (float2(p) + 0.5) / float2(Size), 0).r;
+        result = lerp(result, src, smoothstep(0.55, 0.95, still) * EdgeAt(p));
+    }
+    U0[id.xy] = float4(result, 1.0);
+}
+
+// t0 this frame's half-size luma, t1 the frame before's, t2 the half-size
+// vectors (that level's pixels), t3 the stillness so far; Mode 1 starts again.
+[numthreads(16, 16, 1)]
+void CSStill(uint3 id : SV_DispatchThreadID) {
+    if (any(id.xy >= Size)) return;
+    if (Mode == 1) {
+        U0[id.xy] = 0;
+        return;
+    }
+    const int3 p = int3(id.xy, 0);
+    const float2 v = T2.Load(p).xy;
+    const bool still = abs(T0.Load(p).r - T1.Load(p).r) < 0.012 && dot(v, v) < 0.0625;
+    const float was = T3.Load(p).r;
+    U0[id.xy] = float4(still ? min(1.0, was + Gain) : max(0.0, was - 0.34), 0, 0, 0);
 }
 
 // ---------------------------------------------------------------- motion

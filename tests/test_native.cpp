@@ -7,7 +7,8 @@
 // the scaler's steps (scaler_d3d12.h), NVIDIA's scaling and RTX Video HDR's
 // plan (island_scaler.h), Picture with RTX HDR for SDR, the glasir.ini words
 // of Reflex, NVIDIA's models and the scaling; and glasir.ini's engine.backend
-// and video.enhance_before_upscale; [dlss5]'s tuning keys.
+// and video.enhance_before_upscale; [dlss5]'s keys, the model's working size
+// at a resolution scale and the skin steering (dlss5_stage.h).
 #include <windows.h>
 
 #include <cmath>
@@ -360,15 +361,21 @@ int main() {
     expect(apply_override(s, L"video.enhance_before_upscale=1", error) && s.enhance_before_upscale,
            "video.enhance_before_upscale=1");
     expect(!apply_override(s, L"video.enhance_before_upscale=maybe", error), "video.enhance_before_upscale=maybe is refused");
-    // [dlss5] intensity, preset, hdr_white_nits (native engine): defaults as before, not in the default file.
+    // [dlss5] (native engine): defaults as before (the model's own look), not in the default file.
     {
         Settings d;
-        expect(d.dlss5_intensity == 100 && d.dlss5_preset == 0 && d.dlss5_white_nits == 515,
-               "dlss5 tuning defaults: 100 %, preset default, 515 nits");
+        expect(d.dlss5_intensity == 100 && d.dlss5_preset == 0 && d.dlss5_white_nits == 0,
+               "dlss5 tuning defaults: 100 %, preset default, HDR white auto");
+        expect(d.dlss5_style == 0 && d.dlss5_local_tone == 100 && d.dlss5_structure == 100 && d.dlss5_skin == 45 &&
+                   d.dlss5_color == 100 && !d.dlss5_character_mask && d.dlss5_skin_independent &&
+                   !d.dlss5_ui_correction && d.dlss5_passes == 1 && d.dlss5_scale == 100,
+               "dlss5 look defaults: style default, tone/structure/color 1.00, skin 0.45, mask off, independent skin, "
+               "UI correction off, 1 pass, 100 %");
         const std::string text = default_settings_text();
-        expect(text.find("intensity") == std::string::npos && text.find("hdr_white_nits") == std::string::npos &&
-                   text.find("preset") == std::string::npos,
-               "dlss5 tuning is not in the default glasir.ini");
+        for (const char *key : {"intensity", "hdr_white_nits", "preset", "style", "local_tone", "structure", "skin",
+                                "character_mask", "ui_correction", "passes", "resolution_scale"})
+            expect(text.find(std::string("\n") + key + " =") == std::string::npos,
+                   (std::string("dlss5.") + key + " is not in the default glasir.ini").c_str());
         expect(apply_override(d, L"dlss5.intensity=40", error) && d.dlss5_intensity == 40, "dlss5.intensity=40");
         expect(apply_override(d, L"dlss5.intensity=75%", error) && d.dlss5_intensity == 75, "dlss5.intensity=75%");
         expect(apply_override(d, L"dlss5.intensity=0", error) && d.dlss5_intensity == 0, "dlss5.intensity=0");
@@ -385,11 +392,92 @@ int main() {
         expect(!apply_override(d, L"dlss5.hdr_white_nits=100", error) && !apply_override(d, L"dlss5.hdr_white_nits=2000", error) &&
                    d.dlss5_white_nits == 300,
                "dlss5.hdr_white_nits out of 203-1000 is refused");
+        expect(apply_override(d, L"dlss5.hdr_white_nits=Auto", error) && d.dlss5_white_nits == 0, "dlss5.hdr_white_nits=auto");
+        // The look.
+        expect(apply_override(d, L"dlss5.style=natural", error) && d.dlss5_style == 1, "dlss5.style=natural");
+        expect(apply_override(d, L"dlss5.style=2", error) && d.dlss5_style == 2, "dlss5.style=2");
+        expect(!apply_override(d, L"dlss5.style=3", error) && d.dlss5_style == 2, "dlss5.style=3 is refused (2's picture)");
+        for (int st = 0; st < 3; ++st) {
+            Settings back;
+            const std::wstring a = std::wstring(L"dlss5.style=") + dlss5_style_name(st);
+            expect(apply_override(back, a, error) && back.dlss5_style == st, "dlss5_style_name reads back");
+        }
+        expect(apply_override(d, L"dlss5.local_tone=0.30", error) && d.dlss5_local_tone == 30, "dlss5.local_tone=0.30");
+        expect(apply_override(d, L"dlss5.structure=0.7", error) && d.dlss5_structure == 70, "dlss5.structure=0.7");
+        expect(apply_override(d, L"dlss5.skin=45%", error) && d.dlss5_skin == 45, "dlss5.skin=45%");
+        expect(apply_override(d, L"dlss5.color=1", error) && d.dlss5_color == 100, "dlss5.color=1 (1.00)");
+        expect(apply_override(d, L"dlss5.color=0", error) && d.dlss5_color == 0, "dlss5.color=0");
+        expect(!apply_override(d, L"dlss5.local_tone=30", error) && !apply_override(d, L"dlss5.structure=1.5", error) &&
+                   !apply_override(d, L"dlss5.skin=-0.1", error) && d.dlss5_local_tone == 30 && d.dlss5_structure == 70,
+               "dlss5 look values out of 0.00-1.00 are refused");
+        expect(apply_override(d, L"dlss5.character_mask=1", error) && d.dlss5_character_mask, "dlss5.character_mask=1");
+        expect(apply_override(d, L"dlss5.skin_independent=0", error) && !d.dlss5_skin_independent,
+               "dlss5.skin_independent=0");
+        expect(apply_override(d, L"dlss5.ui_correction=on", error) && d.dlss5_ui_correction, "dlss5.ui_correction=on");
+        expect(!apply_override(d, L"dlss5.ui_correction=maybe", error), "dlss5.ui_correction=maybe is refused");
+        expect(apply_override(d, L"dlss5.passes=2", error) && d.dlss5_passes == 2, "dlss5.passes=2");
+        expect(!apply_override(d, L"dlss5.passes=5", error) && !apply_override(d, L"dlss5.passes=0", error) &&
+                   d.dlss5_passes == 2,
+               "dlss5.passes out of 1-4 is refused");
+        // The resolution scale: % or its presets.
+        expect(apply_override(d, L"dlss5.resolution_scale=75", error) && d.dlss5_scale == 75, "dlss5.resolution_scale=75");
+        expect(apply_override(d, L"dlss5.resolution_scale=60%", error) && d.dlss5_scale == 60, "dlss5.resolution_scale=60%");
+        expect(apply_override(d, L"dlss5.resolution_scale=Quality", error) && d.dlss5_scale == kDlss5ScaleQuality,
+               "dlss5.resolution_scale=quality is 67");
+        expect(apply_override(d, L"dlss5.resolution_scale=balanced", error) && d.dlss5_scale == kDlss5ScaleBalanced,
+               "dlss5.resolution_scale=balanced is 58");
+        expect(apply_override(d, L"dlss5.resolution_scale=performance", error) && d.dlss5_scale == kDlss5ScalePerformance,
+               "dlss5.resolution_scale=performance is 50");
+        expect(apply_override(d, L"dlss5.resolution_scale=full", error) && d.dlss5_scale == kDlss5ScaleFull,
+               "dlss5.resolution_scale=full is 100");
+        expect(!apply_override(d, L"dlss5.resolution_scale=49", error) && !apply_override(d, L"dlss5.resolution_scale=101", error) &&
+                   d.dlss5_scale == 100,
+               "dlss5.resolution_scale out of 50-100 is refused");
+
         Dlss5Tuning t;
-        expect(t.intensity == 1.0f && t.preset == 0 && t.white_nits == 515.0f && t == Dlss5Tuning{},
+        expect(t.intensity == 1.0f && t.preset == 0 && t.white_nits == 515.0f && t.style == 0 && t.local_tone == 1.0f &&
+                   t.structure == 1.0f && t.color == 1.0f && !t.ui_correction && t.passes == 1 && t.scale == 100 &&
+                   t == Dlss5Tuning{},
                "Dlss5Tuning defaults are the stage's before tuning");
         t.white_nits = 300;
         expect(!(t == Dlss5Tuning{}), "Dlss5Tuning: another white point differs");
+        t = Dlss5Tuning{};
+        t.passes = 2;
+        expect(!(t == Dlss5Tuning{}), "Dlss5Tuning: another pass count differs");
+
+        // The model's working size: even below 100 %, the picture's at 100 %.
+        auto size_is = [](UINT w, UINT h, int scale, UINT ew, UINT eh) {
+            UINT ow = 0, oh = 0;
+            dlss5_working_size(w, h, scale, ow, oh);
+            return ow == ew && oh == eh;
+        };
+        expect(size_is(2560, 1440, 100, 2560, 1440), "working size: 100 % is the picture's");
+        expect(size_is(2560, 1440, 50, 1280, 720), "working size: 50 % of 2560x1440 is 1280x720");
+        expect(size_is(2560, 1440, 67, 1714, 964), "working size: 67 % of 2560x1440 is 1714x964 (even)");
+        expect(size_is(2560, 1440, 58, 1484, 834), "working size: 58 % of 2560x1440 is 1484x834 (even)");
+        expect(size_is(1920, 1080, 67, 1286, 724), "working size: 67 % of 1920x1080 is 1286x724");
+        expect(size_is(1281, 721, 100, 1281, 721), "working size: an odd picture at 100 % stays odd");
+        expect(size_is(1281, 721, 50, 640, 360), "working size: 50 % of 1281x721 is 640x360 (even)");
+        expect(size_is(2560, 1440, 20, 1280, 720) && size_is(2560, 1440, 140, 2560, 1440),
+               "working size: the scale is held to 50-100 %");
+        bool even = true;
+        for (int sc = 50; sc < 100; ++sc) {
+            UINT ow = 0, oh = 0;
+            dlss5_working_size(3440, 1440, sc, ow, oh);
+            even = even && ow % 2 == 0 && oh % 2 == 0 && ow <= 3440 && oh <= 1440 && int(ow) >= 3440 * sc / 100 - 2;
+        }
+        expect(even, "working size: always even and within 2 pixels below the scale, 50-99 %");
+
+        // What the runtime is sent for skin (RenoDX's SentSkinSteering).
+        Dlss5Tuning k;
+        k.structure = 0.6f;
+        k.skin = 0.3f;
+        float st = 0, sk = 0;
+        dlss5_skin_steering(k, st, sk);
+        expect(st == 0.6f && sk == 0.3f, "skin steering: independent skin keeps its own value");
+        k.skin_independent = false;
+        dlss5_skin_steering(k, st, sk);
+        expect(st == 0.6f && sk == 0.6f, "skin steering: skin follows structure when not independent");
     }
     Settings peeked;
     expect(peek_settings(L"C:\\nonexistent-glasir-dir\\glasir.ini", {L"engine.backend=native", L"bad"}, peeked) &&

@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: MIT
 // The native engine's in-game menu (Tab), toasts and corner HUD (F7), in
-// Dear ImGui with the same look as the classic engine's
-// (src/overlay/menu.cpp: src/common/ui_style.h and ui_widgets.h, the same
-// cards, lines and wording). The classic menu talks to mpv and ReShade; this
-// one shows the native engine's state and returns what was changed, which
-// the engine applies and keeps in glasir.ini.
+// Dear ImGui with the look of the classic engine's (src/common/ui_style.h
+// and ui_widgets.h: cards, switches, rows of choices). A wider panel at the
+// right with four tabs: Quick (what is switched for a session), DLSS 5 (its
+// state and GPU time over the last 30 s, then Image and Look, after
+// RenoDX-DLSS5's own page), Frame gen & scaling, Display & sound. Sliders
+// have a reset to their default beside their value. PageUp / PageDown (or
+// Ctrl+Left / Right) move between the tabs. The classic menu talks to mpv
+// and ReShade; this one shows the native engine's state and returns what
+// was changed, which the engine applies and keeps in glasir.ini.
 //
 // What the native engine does not have (ArtCNN, Anime4K), and NVIDIA's parts
 // where they cannot run, are in the menu, falling back, with a note saying so.
@@ -13,8 +17,25 @@
 
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace glasir::native {
+
+// DLSS 5's settings as the menu, IPC and glasir.ini [dlss5] have them
+// (hundredths for 0.00-1.00, % for Strength and the resolution scale);
+// dlss5_stage.h's Dlss5Tuning is what the stage is given.
+struct Dlss5Settings {
+    int intensity = 100;          // Strength, 0-100 %
+    int preset = 0;               // the model: 0 default, 1 the other
+    int style = 0;                // 0 default, 1 natural, 2 cinematic
+    int local_tone = 100, structure = 100, skin = 45, color = 100;  // hundredths
+    bool character_mask = false, skin_independent = true, ui_correction = false;
+    int passes = 1;               // stack passes, 1-4
+    int scale = 100;              // resolution scale, 50-100 %
+    bool white_auto = true;       // HDR white: auto (515 nits) or white
+    int white = 515;              // the manual HDR white, nits
+    bool operator==(const Dlss5Settings &) const = default;
+};
 
 struct MenuModel {
     int video_w = 0, video_h = 0;  // the capture
@@ -46,9 +67,13 @@ struct MenuModel {
     bool dlss5 = false;            // switched on
     std::string dlss5_state;       // on, unavailable, off
     std::string dlss5_why;         // why unavailable (words)
-    int dlss5_intensity = 100;     // %
-    int dlss5_preset = 0;          // 0 default, 1 the other model
-    int dlss5_white = 515;         // HDR10: the nits that become the model's white
+    Dlss5Settings dlss5_set;       // its settings
+    int dlss5_w = 0, dlss5_h = 0;  // the size the model runs at now (0: not running)
+    int dlss5_out_w = 0, dlss5_out_h = 0;  // the picture's
+    int dlss5_passes_now = 0;
+    double dlss5_ms = 0;           // GPU time a frame (median of the last second; 0 none)
+    std::vector<float> dlss5_history;  // ... a second for the last 30 s
+    bool dlss5_pq = false;         // runs on HDR10 (the proxy)
     bool framegen = false;         // switched on
     bool framegen_available = true;
     std::string framegen_state;    // on, paused, unavailable, off
@@ -79,7 +104,7 @@ struct MenuChanges {
     std::optional<int> sharpen;
     std::optional<int> scale_to;  // 0 off, else a height
     std::optional<bool> enhance_first, framegen, dlss5;
-    std::optional<int> dlss5_intensity, dlss5_preset, dlss5_white;
+    std::optional<Dlss5Settings> dlss5_set;
     std::optional<int> multiplier;
     bool close = false, quit = false;
 };
@@ -90,6 +115,11 @@ void apply_style(float scale);
 // The menu's two top lines.
 std::string picture_line(const MenuModel &m);
 std::string status_line(const MenuModel &m);
+
+// The tab shown: 0 Quick, 1 DLSS 5, 2 Frame gen & scaling, 3 Display & sound
+// (IPC's glasir-menu-tab; the menu opens on the one it was closed on).
+void set_menu_tab(int tab);
+int menu_tab();
 
 // Draws the menu (between NewFrame and Render). opened: its first frame.
 void draw_menu(const MenuModel &m, MenuChanges &changes, float scale, bool opened);

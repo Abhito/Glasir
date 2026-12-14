@@ -72,13 +72,26 @@ struct Settings {
     Dlss5 dlss5 = Dlss5::Auto;  // auto: on with an RTX 30, 40 or 50 series GPU
     // Native engine only, not in the default file (the menu writes them when
     // changed; the classic engine has RenoDX-DLSS5's own on ReShade's Home).
-    // intensity: 0-100 %, how much of the model's picture is shown (DLSSNR.Intensity).
+    // intensity: 0-100 %, Strength: how much of the model's picture is shown (DLSSNR.Intensity).
     // preset: 0 default, 1 the runtime's other model ("default" or "1" in the file).
-    // hdr_white_nits: HDR10, the nits that become the model's white (203-1000;
-    // 515 is RenoDX-DLSS5's legacy codec's).
+    // style: 0 default, 1 natural, 2 cinematic (DLSSNR.Style).
+    // local_tone, structure, skin, color: 0.00-1.00 in the file, kept here
+    // as hundredths. The first three go to the runtime (skin only with
+    // character_mask); color is Glasir's (how much of the model's change of
+    // colour is kept). skin_independent = 0: skin follows structure.
+    // ui_correction: Glasir's (still, sharp-edged parts keep the original).
+    // passes: stack passes, 1-4. resolution_scale: 50-100 % (or full,
+    // quality, balanced, performance: 100, 67, 58, 50).
+    // hdr_white_nits: HDR10, the nits that become the model's white (203-1000),
+    // or auto (0 here: 515, RenoDX-DLSS5's legacy codec's).
     int dlss5_intensity = 100;
     int dlss5_preset = 0;
-    int dlss5_white_nits = 515;
+    int dlss5_style = 0;
+    int dlss5_local_tone = 100, dlss5_structure = 100, dlss5_skin = 45, dlss5_color = 100;
+    bool dlss5_character_mask = false, dlss5_skin_independent = true, dlss5_ui_correction = false;
+    int dlss5_passes = 1;
+    int dlss5_scale = 100;
+    int dlss5_white_nits = 0;
     // [audio]
     bool audio = true;
     std::wstring audio_device;  // empty: the card's own audio input
@@ -140,6 +153,8 @@ bool parse_engine(const std::wstring &name, Settings::Engine &engine);
 const wchar_t *low_latency_name(int low_latency);
 // "default" or "1": glasir.ini's dlss5.preset.
 const wchar_t *dlss5_preset_name(int preset);
+// "default", "natural", "cinematic": glasir.ini's dlss5.style.
+const wchar_t *dlss5_style_name(int style);
 
 // One setting, as "section.key=value" (the command line's --set).
 bool apply_override(Settings &s, const std::wstring &assignment, std::wstring &error);

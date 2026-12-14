@@ -12,12 +12,13 @@
 #include "log.h"
 #include "native_util.h"
 // fxc output (CMakeLists.txt): dlss5.hlsl.
-#include "native_dlss5_decode_cs.h"
 #include "native_dlss5_down_cs.h"
 #include "native_dlss5_encode_cs.h"
 #include "native_dlss5_luma_cs.h"
 #include "native_dlss5_motion_cs.h"
+#include "native_dlss5_resolve_cs.h"
 #include "native_dlss5_search_cs.h"
+#include "native_dlss5_still_cs.h"
 
 namespace glasir::native {
 namespace {
@@ -25,6 +26,7 @@ namespace {
 constexpr DXGI_FORMAT kPictureFormat = DXGI_FORMAT_R10G10B10A2_UNORM;
 constexpr DXGI_FORMAT kLumaFormat = DXGI_FORMAT_R16_FLOAT;
 constexpr DXGI_FORMAT kVectorFormat = DXGI_FORMAT_R16G16_FLOAT;
+constexpr DXGI_FORMAT kStillFormat = DXGI_FORMAT_R16_FLOAT;
 constexpr D3D12_RESOURCE_STATES kSrv = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 constexpr D3D12_RESOURCE_STATES kUav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 constexpr UINT kDescriptorsPerDispatch = 5;  // t0-t3, u0
@@ -155,13 +157,22 @@ UINT groups(UINT n, UINT g) { return (n + g - 1) / g; }
 Dlss5Stage::~Dlss5Stage() { shutdown(); }
 
 void Dlss5Stage::set_tuning(const Dlss5Tuning &t) {
-    intensity_ = std::clamp(t.intensity, 0.0f, 1.0f);
-    white_nits_ = std::clamp(t.white_nits, 80.0f, 10000.0f);
-    const UINT preset = UINT(std::clamp(t.preset, 0, 1));
-    if (preset != preset_) {
-        preset_ = preset;
-        failed_w_ = failed_h_ = 0;  // another preset may start where this one could not
-    }
+    Dlss5Tuning n = t;
+    n.intensity = std::clamp(t.intensity, 0.0f, 1.0f);
+    n.white_nits = std::clamp(t.white_nits, 80.0f, 10000.0f);
+    n.preset = std::clamp(t.preset, 0, 1);
+    n.style = std::clamp(t.style, 0, 2);
+    n.local_tone = std::clamp(t.local_tone, 0.0f, 1.0f);
+    n.structure = std::clamp(t.structure, 0.0f, 1.0f);
+    n.skin = std::clamp(t.skin, 0.0f, 1.0f);
+    n.color = std::clamp(t.color, 0.0f, 1.0f);
+    n.passes = std::clamp(t.passes, 1, Dlss5Tuning::kMaxPasses);
+    n.scale = std::clamp(t.scale, 50, 100);
+    // Another preset or size may start where this one could not.
+    if (UINT(n.preset) != preset_ || n.scale != tuning_.scale) failed_w_ = failed_h_ = 0;
+    if (n.ui_correction && !tuning_.ui_correction) still_valid_ = false;  // it starts again from nothing
+    preset_ = UINT(n.preset);
+    tuning_ = n;
 }
 
 bool Dlss5Stage::init(ID3D12Device *device, std::string &why) {
@@ -223,7 +234,8 @@ bool Dlss5Stage::init(ID3D12Device *device, std::string &why) {
         return SUCCEEDED(device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&out)));
     };
     if (!pso(g_native_dlss5_encode_cs, sizeof(g_native_dlss5_encode_cs), encode_pso_) ||
-        !pso(g_native_dlss5_decode_cs, sizeof(g_native_dlss5_decode_cs), decode_pso_) ||
+        !pso(g_native_dlss5_resolve_cs, sizeof(g_native_dlss5_resolve_cs), resolve_pso_) ||
+        !pso(g_native_dlss5_still_cs, sizeof(g_native_dlss5_still_cs), still_pso_) ||
         !pso(g_native_dlss5_luma_cs, sizeof(g_native_dlss5_luma_cs), luma_pso_) ||
         !pso(g_native_dlss5_down_cs, sizeof(g_native_dlss5_down_cs), down_pso_) ||
         !pso(g_native_dlss5_search_cs, sizeof(g_native_dlss5_search_cs), search_pso_) ||
@@ -243,28 +255,34 @@ bool Dlss5Stage::init(ID3D12Device *device, std::string &why) {
     return ok_ = true;
 }
 
-void Dlss5Stage::release_feature() {
-    if (!feature_) return;
-    DWORD code = 0;
-    const ngx::Result r = guarded_release(feature_, &code);
-    if (ngx::failed(r) || code) log(L"native: DLSS 5's feature could not be released ({})", widen(ngx_text(r, code)));
-    feature_ = nullptr;
+void Dlss5Stage::release_features(int from) {
+    for (int i = Dlss5Tuning::kMaxPasses - 1; i >= from; --i) {
+        if (!features_[i]) continue;
+        DWORD code = 0;
+        const ngx::Result r = guarded_release(features_[i], &code);
+        if (ngx::failed(r) || code)
+            log(L"native: DLSS 5's feature {} could not be released ({})", i + 1, widen(ngx_text(r, code)));
+        features_[i] = nullptr;
+    }
+    passes_made_ = std::min(passes_made_, from);
 }
 
 void Dlss5Stage::release() {
-    release_feature();
+    release_features(0);
     out_.reset();
-    proxy_.reset();
-    neural_.reset();
+    input_.reset();
+    for (auto &t : neural_) t.reset();
     mvec_.reset();
     for (auto &set : luma_)
         for (auto &t : set) t.reset();
     for (auto &t : vectors_) t.reset();
+    for (auto &t : still_) t.reset();
+    still_valid_ = false;
     timer_.release();
     mv_readback_.Reset();
     mv_fence_ = 0;
     have_previous_ = false;
-    w_ = h_ = 0;
+    w_ = h_ = out_w_ = out_h_ = 0;
     failed_w_ = failed_h_ = 0;
     reset_ = true;
 }
@@ -279,7 +297,8 @@ void Dlss5Stage::shutdown() {
         runtime_started_ = false;
     }
     encode_pso_.Reset();
-    decode_pso_.Reset();
+    resolve_pso_.Reset();
+    still_pso_.Reset();
     luma_pso_.Reset();
     down_pso_.Reset();
     search_pso_.Reset();
@@ -309,18 +328,22 @@ void Dlss5Stage::to(ID3D12GraphicsCommandList *l, Texture &t, D3D12_RESOURCE_STA
     t.state = state;
 }
 
-bool Dlss5Stage::make(Gpu &gpu, UINT w, UINT h, Encoding e, std::string &why) {
+// Everything at a new size or encoding: the textures (the output at the
+// picture's size, the rest at the model's), then the first feature.
+bool Dlss5Stage::make(Gpu &gpu, UINT out_w, UINT out_h, UINT w, UINT h, Encoding e, std::string &why) {
     gpu.flush();  // what it replaces may still be in use
     release();
-    bool ok = texture(out_, w, h, kPictureFormat, kReadState) && texture(mvec_, w, h, kVectorFormat, kSrv);
-    if (ok && e == Encoding::Pq)
-        ok = texture(proxy_, w, h, kPictureFormat, kSrv) && texture(neural_, w, h, kPictureFormat, kUav);
+    bool ok = texture(out_, out_w, out_h, kPictureFormat, kReadState) && texture(mvec_, w, h, kVectorFormat, kSrv) &&
+              texture(input_, w, h, kPictureFormat, kSrv) && texture(neural_[0], w, h, kPictureFormat, kUav) &&
+              texture(neural_[1], w, h, kPictureFormat, kUav);
     UINT lw = w, lh = h;
     for (int i = 0; ok && i < kLevels; ++i) {
         lw = std::max(1u, (lw + 1) / 2);
         lh = std::max(1u, (lh + 1) / 2);
         ok = texture(luma_[0][i], lw, lh, kLumaFormat, kSrv) && texture(luma_[1][i], lw, lh, kLumaFormat, kSrv) &&
              texture(vectors_[i], lw, lh, kVectorFormat, kSrv);
+        if (ok && i == 0)
+            ok = texture(still_[0], lw, lh, kStillFormat, kSrv) && texture(still_[1], lw, lh, kStillFormat, kSrv);
     }
     if (!ok) {
         why = "textures could not be made";
@@ -329,7 +352,30 @@ bool Dlss5Stage::make(Gpu &gpu, UINT w, UINT h, Encoding e, std::string &why) {
     }
     if (!timer_.ready() && !timer_.init(device_.Get(), gpu.direct_queue()))
         log(L"native: DLSS 5's GPU time cannot be measured here");
-    // The feature: created at this size, recorded on the direct queue's list.
+    w_ = w;
+    h_ = h;
+    out_w_ = out_w;
+    out_h_ = out_h;
+    encoding_ = e;
+    made_preset_ = preset_;
+    const double t0 = now_seconds();
+    if (!make_feature(gpu, 0, why)) {
+        release();
+        return false;
+    }
+    reset_ = true;
+    if (w == out_w && h == out_h)
+        log(L"native: DLSS 5 at {}x{} ({}, preset {}), started in {:.0f} ms", w, h, widen(input_way()), preset_,
+            (now_seconds() - t0) * 1000);
+    else
+        log(L"native: DLSS 5 at {}x{} for a {}x{} picture ({} %; {}, preset {}), started in {:.0f} ms", w, h, out_w,
+            out_h, tuning_.scale, widen(input_way()), preset_, (now_seconds() - t0) * 1000);
+    return true;
+}
+
+// One stack pass's feature, at the model's size, recorded on the direct queue's list.
+bool Dlss5Stage::make_feature(Gpu &gpu, int pass, std::string &why) {
+    const UINT w = w_, h = h_;
     params_.Reset();
     params_.Set("CreationNodeMask", 1u);
     params_.Set("VisibilityNodeMask", 1u);
@@ -348,26 +394,21 @@ bool Dlss5Stage::make(Gpu &gpu, UINT w, UINT h, Encoding e, std::string &why) {
     params_.Set("DLSSNR.Upscaling", 0u);
     params_.Set("DLSSNR.Scale", 1.0f);
     params_.Set("DLSSNR.ScalingRatio", 1.0f);
-    params_.Set("DLSSNR.Hint.Render.Preset", preset_);
+    params_.Set("DLSSNR.Hint.Render.Preset", made_preset_);
     params_.Set("PerfQualityValue", 0);
     params_.Set("DLSS.Feature.Create.Flags", 0);
-    const double t0 = now_seconds();
     DWORD code = 0;
-    const ngx::Result r = guarded_create(gpu.list(), &params_, &feature_, &code);
+    ngx::Handle *handle = nullptr;
+    const ngx::Result r = guarded_create(gpu.list(), &params_, &handle, &code);
     gpu.flush();
-    if (ngx::failed(r) || code || !feature_) {
-        why = "DLSS 5 could not start at this size (" + ngx_text(r, code) + ")";
-        feature_ = nullptr;
-        release();
+    if (ngx::failed(r) || code || !handle) {
+        why = pass == 0 ? "DLSS 5 could not start at this size (" + ngx_text(r, code) + ")"
+                        : std::format("DLSS 5's stack pass {} could not start ({})", pass + 1, ngx_text(r, code));
         return false;
     }
-    w_ = w;
-    h_ = h;
-    encoding_ = e;
-    made_preset_ = preset_;
-    reset_ = true;
-    log(L"native: DLSS 5 at {}x{} ({}, preset {}), started in {:.0f} ms", w, h, widen(input_way()), preset_,
-        (now_seconds() - t0) * 1000);
+    features_[pass] = handle;
+    feature_reset_[pass] = true;
+    passes_made_ = std::max(passes_made_, pass + 1);
     return true;
 }
 
@@ -404,10 +445,11 @@ void Dlss5Stage::dispatch(ID3D12GraphicsCommandList *l, ID3D12PipelineState *pso
 
 // This frame's luma pyramid, and the vectors from it to the frame before's
 // (zero when there is none, or the history starts again).
-void Dlss5Stage::motion(ID3D12GraphicsCommandList *l, const FrameDesc &source, bool pq_source, bool reset) {
+// still: UI correction's stillness follows (CSStill).
+void Dlss5Stage::motion(ID3D12GraphicsCommandList *l, const FrameDesc &source, bool pq_source, bool reset, bool still) {
     Texture *cur = luma_[cur_], *prev = luma_[cur_ ^ 1];
     Constants c{};
-    c.white_nits = white_nits_;
+    c.white_nits = tuning_.white_nits;
     // Level 0 (half size) from the picture, then each from the one before.
     to(l, cur[0], kUav);
     {
@@ -449,6 +491,21 @@ void Dlss5Stage::motion(ID3D12GraphicsCommandList *l, const FrameDesc &source, b
             dispatch(l, search_pso_.Get(), srv, vectors_[i].r.Get(), c, 8);
             to(l, vectors_[i], kSrv);
         }
+    }
+    // UI correction: how long each part has been still (from nothing after a reset).
+    if (still) {
+        Texture &was = still_[still_cur_], &now = still_[still_cur_ ^ 1];
+        to(l, now, kUav);
+        ID3D12Resource *srv[4] = {cur[0].r.Get(), prev[0].r.Get(), vectors_[0].r.Get(), was.r.Get()};
+        Constants k{};
+        k.size[0] = now.w;
+        k.size[1] = now.h;
+        k.mode = search && still_valid_ ? 0u : 1u;
+        k.gain = 1.0f / 30.0f;  // a second of new frames at 30 fps
+        dispatch(l, still_pso_.Get(), srv, now.r.Get(), k, 16);
+        to(l, now, kSrv);
+        still_cur_ ^= 1;
+        still_valid_ = true;
     }
     // DLSSNR.MVec at the picture's size, in its pixels (zero without a search).
     to(l, mvec_, kUav);
@@ -492,55 +549,10 @@ void Dlss5Stage::motion(ID3D12GraphicsCommandList *l, const FrameDesc &source, b
     have_previous_ = true;
 }
 
-FrameDesc Dlss5Stage::record(const StageFrame &f) {
-    if (!active() || !f.input) return f.input;
-    Gpu &gpu = *f.gpu;
-    if (f.input.width != w_ || f.input.height != h_ || f.input.encoding != encoding_ || !feature_ ||
-        made_preset_ != preset_) {
-        if (f.input.width == failed_w_ && f.input.height == failed_h_) return f.input;
-        std::string why;
-        if (!make(gpu, f.input.width, f.input.height, f.input.encoding, why)) {
-            log(L"native: {}; the picture goes by DLSS 5", widen(why));
-            failure_ = why;
-            failed_w_ = f.input.width;
-            failed_h_ = f.input.height;
-            return f.input;
-        }
-        failure_.clear();  // a size it failed at before no longer matters
-    }
-    const bool pq = encoding_ == Encoding::Pq;
-    const bool reset = reset_ || !f.enhancer_follows;
-    reset_ = false;
-    ID3D12GraphicsCommandList *l = gpu.list();
-    const bool timed = timer_.begin(gpu);
-    if (timed) timer_.stamp(l, 0);
-
-    // HDR10: the proxy the model is given (and the motion is measured on).
-    if (pq) {
-        to(l, proxy_, kUav);
-        ID3D12Resource *srv[4] = {f.input.resource, nullptr, nullptr, nullptr};
-        Constants c{};
-        c.size[0] = w_;
-        c.size[1] = h_;
-        c.mode = 1;
-        c.white_nits = white_nits_;
-        dispatch(l, encode_pso_.Get(), srv, proxy_.r.Get(), c, 16);
-        to(l, proxy_, kSrv);
-    }
-    FrameDesc color = f.input;
-    if (pq) {
-        color.resource = proxy_.r.Get();
-        color.encoding = Encoding::Sdr;
-    }
-    motion(l, color, false, reset);
-    if (timed) timer_.stamp(l, 1);
-
-    // The evaluate. f.input is in kReadState, which includes what the runtime reads it in.
-    Texture &target = pq ? neural_ : out_;
-    to(l, target, kUav);
+void Dlss5Stage::evaluate_params(ID3D12Resource *color, ID3D12Resource *output, bool reset) {
     params_.Reset();
-    params_.Set("DLSSNR.Color", color.resource);
-    params_.Set("DLSSNR.Output", target.r.Get());
+    params_.Set("DLSSNR.Color", color);
+    params_.Set("DLSSNR.Output", output);
     params_.Set("DLSSNR.MVec", mvec_.r.Get());
     params_.Set("Width", w_);
     params_.Set("Height", h_);
@@ -559,40 +571,137 @@ FrameDesc Dlss5Stage::record(const StageFrame &f) {
     params_.Set("DLSSNR.MVecScaleY", 1.0f);
     params_.Set("DLSSNR.Enabled", 1u);
     params_.Set("DLSSNR.Reset", reset ? 1u : 0u);
-    params_.Set("DLSSNR.Intensity", intensity_);
+    params_.Set("DLSSNR.Intensity", tuning_.intensity);
     params_.Set("DLSSNR.DepthInverted", 0);
-    DWORD code = 0;
-    const ngx::Result r = guarded_evaluate(l, feature_, &params_, &code);
-    if (ngx::failed(r) || code) {
-        // Recorded nothing usable: the picture goes by. Three in a row and it stops.
-        if (failures_++ < 3) log(L"native: DLSS 5's evaluate failed ({})", widen(ngx_text(r, code)));
-        if (failures_ >= 3) {
-            broken_ = true;
-            failure_ = "DLSS 5 stopped: its evaluate failed (" + ngx_text(r, code) + ")";
-            log(L"native: {}", widen(failure_));
-        }
-        to(l, target, pq ? kUav : kReadState);
-        timer_.end(gpu);
-        return f.input;
-    }
-    failures_ = 0;
-    ++evaluates_;
-    if (reset) ++resets_;
-    if (timed) timer_.stamp(l, 2);
+    // The look (each changes what the model makes; the runtime starts its history again when one changes).
+    float structure = 1, skin = 1;
+    dlss5_skin_steering(tuning_, structure, skin);
+    params_.Set("DLSSNR.Style", UINT(tuning_.style));
+    params_.Set("DLSSNR.LocalToneStrength", tuning_.local_tone);
+    params_.Set("DLSSNR.LocalStructureStrength", structure);
+    params_.Set("DLSSNR.SkinStructureStrength", skin);
+    params_.Set("DLSSNR.UseAutoMask", tuning_.character_mask ? 1 : 0);
+}
 
-    // HDR10: back from the proxy, the highlights the shoulder took given back.
-    if (pq) {
-        to(l, neural_, kSrv);
-        to(l, out_, kUav);
-        ID3D12Resource *srv[4] = {f.input.resource, proxy_.r.Get(), neural_.r.Get(), nullptr};
+FrameDesc Dlss5Stage::record(const StageFrame &f) {
+    if (!active() || !f.input) return f.input;
+    Gpu &gpu = *f.gpu;
+    UINT ww = 0, wh = 0;
+    dlss5_working_size(f.input.width, f.input.height, tuning_.scale, ww, wh);
+    if (f.input.width != out_w_ || f.input.height != out_h_ || ww != w_ || wh != h_ ||
+        f.input.encoding != encoding_ || !features_[0] || made_preset_ != preset_) {
+        if (f.input.width == failed_w_ && f.input.height == failed_h_) return f.input;
+        std::string why;
+        if (!make(gpu, f.input.width, f.input.height, ww, wh, f.input.encoding, why)) {
+            log(L"native: {}; the picture goes by DLSS 5", widen(why));
+            failure_ = why;
+            failed_w_ = f.input.width;
+            failed_h_ = f.input.height;
+            return f.input;
+        }
+        failure_.clear();  // a size it failed at before no longer matters
+    }
+    // Stack passes: the features asked for (fewer: the rest let go).
+    const int want = std::clamp(tuning_.passes, 1, Dlss5Tuning::kMaxPasses);
+    if (passes_made_ > want) {
+        gpu.flush();
+        release_features(want);
+    }
+    for (int i = passes_made_; i < want; ++i) {
+        std::string why;
+        if (!make_feature(gpu, i, why)) {
+            log(L"native: {}; {} pass(es) run", widen(why), passes_made_);
+            break;
+        }
+    }
+    const int passes = passes_made_;
+    const bool pq = encoding_ == Encoding::Pq;
+    const bool scaled = w_ != out_w_ || h_ != out_h_;
+    // At the defaults the last evaluate writes the output itself; else the resolve does.
+    const bool direct = !pq && !scaled && tuning_.color >= 0.999f && !tuning_.ui_correction;
+    const bool reset = reset_ || !f.enhancer_follows;
+    reset_ = false;
+    ID3D12GraphicsCommandList *l = gpu.list();
+    const bool timed = timer_.begin(gpu);
+    if (timed) timer_.stamp(l, 0);
+
+    // What the model is given: the picture as it is (SDR at 100 %), or made
+    // for it (HDR10's proxy, a smaller picture); the motion is measured on it.
+    FrameDesc color = f.input;
+    if (pq || scaled) {
+        to(l, input_, kUav);
+        ID3D12Resource *srv[4] = {f.input.resource, nullptr, nullptr, nullptr};
         Constants c{};
         c.size[0] = w_;
         c.size[1] = h_;
-        c.mode = 1;
-        c.white_nits = white_nits_;
-        dispatch(l, decode_pso_.Get(), srv, out_.r.Get(), c, 16);
-        to(l, neural_, kUav);
+        c.src[0] = out_w_;
+        c.src[1] = out_h_;
+        c.mode = pq ? 1u : 0u;
+        c.white_nits = tuning_.white_nits;
+        dispatch(l, encode_pso_.Get(), srv, input_.r.Get(), c, 16);
+        to(l, input_, kSrv);
+        color.resource = input_.r.Get();
+        color.width = w_;
+        color.height = h_;
+        color.encoding = Encoding::Sdr;
     }
+    motion(l, color, false, reset, tuning_.ui_correction);
+    if (timed) timer_.stamp(l, 1);
+
+    // The evaluates: pass k reads pass k - 1's picture. f.input is in
+    // kReadState, which includes what the runtime reads it in.
+    ID3D12Resource *in = color.resource;
+    Texture *made = nullptr;
+    for (int k = 0; k < passes; ++k) {
+        Texture &target = k == passes - 1 && direct ? out_ : neural_[k & 1];
+        to(l, target, kUav);
+        const bool pass_reset = reset || feature_reset_[k];
+        feature_reset_[k] = false;
+        evaluate_params(in, target.r.Get(), pass_reset);
+        DWORD code = 0;
+        const ngx::Result r = guarded_evaluate(l, features_[k], &params_, &code);
+        if (ngx::failed(r) || code) {
+            // Recorded nothing usable: the picture goes by. Three in a row and it stops.
+            if (failures_++ < 3) log(L"native: DLSS 5's evaluate failed ({})", widen(ngx_text(r, code)));
+            if (failures_ >= 3) {
+                broken_ = true;
+                failure_ = "DLSS 5 stopped: its evaluate failed (" + ngx_text(r, code) + ")";
+                log(L"native: {}", widen(failure_));
+            }
+            to(l, target, &target == &out_ ? kReadState : kUav);
+            timer_.end(gpu);
+            return f.input;
+        }
+        if (k == 0) {
+            ++evaluates_;
+            if (pass_reset) ++resets_;
+        }
+        if (&target != &out_) {
+            to(l, target, kSrv);
+            in = target.r.Get();
+        }
+        made = &target;
+    }
+    failures_ = 0;
+    if (timed) timer_.stamp(l, 2);
+
+    // The resolve: the model's change at the picture's size, the look, back from the proxy.
+    if (!direct) {
+        to(l, out_, kUav);
+        ID3D12Resource *srv[4] = {f.input.resource, color.resource, made->r.Get(),
+                                  tuning_.ui_correction ? still_[still_cur_].r.Get() : nullptr};
+        Constants c{};
+        c.size[0] = out_w_;
+        c.size[1] = out_h_;
+        c.src[0] = w_;
+        c.src[1] = h_;
+        c.mode = pq ? 1u : 0u;
+        c.white_nits = tuning_.white_nits;
+        c.color = tuning_.color;
+        c.ui = tuning_.ui_correction ? 1u : 0u;
+        dispatch(l, resolve_pso_.Get(), srv, out_.r.Get(), c, 16);
+    }
+    for (Texture &t : neural_) to(l, t, kUav);
     to(l, out_, kReadState);
     if (timed) {
         timer_.stamp(l, 3);
@@ -600,8 +709,8 @@ FrameDesc Dlss5Stage::record(const StageFrame &f) {
     }
     FrameDesc d;
     d.resource = out_.r.Get();
-    d.width = w_;
-    d.height = h_;
+    d.width = out_w_;
+    d.height = out_h_;
     d.format = kPictureFormat;
     d.encoding = encoding_;
     return d;

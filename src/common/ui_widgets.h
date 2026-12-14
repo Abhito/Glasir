@@ -10,6 +10,7 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <initializer_list>
@@ -199,21 +200,12 @@ inline int choice(const char *label, std::initializer_list<const char *> labels,
     return segmented(label, labels, current, 0, tip);
 }
 
-// A slider across the line with its label and value above it; true when
-// moved. Left and Right move it by `step` while the keyboard is on it (no
-// need to press Enter on it first, as Dear ImGui would want).
-inline bool slider(const char *label, const char *id, int *value, int lo, int hi, const char *format, int step) {
+// The track of a slider across the line (Dear ImGui's slider underneath,
+// unseen); true when moved. Left and Right move it by `step` while the
+// keyboard is on it (no need to press Enter on it first, as Dear ImGui
+// would want).
+inline bool slider_track(const char *id, int *value, int lo, int hi, int step) {
     const ImGuiStyle &s = ImGui::GetStyle();
-    char text[32];
-    std::snprintf(text, sizeof(text), format, *value);
-    const float right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
-    ImGui::TextUnformatted(label);
-    ImGui::SameLine(right - ImGui::CalcTextSize(text).x);
-    ImGui::PushStyleColor(ImGuiCol_Text, kTextDim);
-    ImGui::TextUnformatted(text);
-    ImGui::PopStyleColor();
-
-    // Dear ImGui's slider does the work, unseen; the track and knob are drawn over it.
     ImGui::SetNextItemWidth(-1);
     const ImVec4 none(0, 0, 0, 0);
     for (ImGuiCol c : {ImGuiCol_FrameBg, ImGuiCol_FrameBgHovered, ImGuiCol_FrameBgActive, ImGuiCol_SliderGrab,
@@ -239,10 +231,146 @@ inline bool slider(const char *label, const char *id, int *value, int lo, int hi
     const float t = hi > lo ? float(*value - lo) / float(hi - lo) : 0.0f;
     const float x = a.x + r + (b.x - a.x - 2 * r) * t;
     ImDrawList *d = ImGui::GetWindowDrawList();
+    const ImVec4 &fill = kGold;  // dimmed by Dear ImGui's alpha while disabled
     d->AddRectFilled(ImVec2(a.x, y - half), ImVec2(b.x, y + half), ImGui::GetColorU32(ImVec4(1, 1, 1, lit ? 0.20f : 0.14f)), half);
-    d->AddRectFilled(ImVec2(a.x, y - half), ImVec2(x, y + half), ImGui::GetColorU32(kGold), half);
-    d->AddCircleFilled(ImVec2(x, y), lit ? r + 1.0f : r, ImGui::GetColorU32(lit ? kGoldBright : kGold), 24);
+    d->AddRectFilled(ImVec2(a.x, y - half), ImVec2(x, y + half), ImGui::GetColorU32(fill), half);
+    d->AddCircleFilled(ImVec2(x, y), lit ? r + 1.0f : r, ImGui::GetColorU32(lit ? kGoldBright : fill), 24);
     return changed;
+}
+
+// A slider across the line with its label and value above it; true when
+// moved (slider_track).
+inline bool slider(const char *label, const char *id, int *value, int lo, int hi, const char *format, int step) {
+    char text[32];
+    std::snprintf(text, sizeof(text), format, *value);
+    const float right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
+    ImGui::TextUnformatted(label);
+    ImGui::SameLine(right - ImGui::CalcTextSize(text).x);
+    ImGui::PushStyleColor(ImGuiCol_Text, kTextDim);
+    ImGui::TextUnformatted(text);
+    ImGui::PopStyleColor();
+    return slider_track(id, value, lo, hi, step);
+}
+
+// A small round button with a circular arrow: puts something back to its
+// default. Dim and not clickable while it is there already. True when pressed.
+inline bool reset_button(const char *id, bool active, const char *tip = "Back to the default") {
+    const float size = ImGui::GetFontSize() * 1.15f;
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    ImGui::BeginDisabled(!active);
+    const bool pressed = ImGui::InvisibleButton(id, ImVec2(size, size), ImGuiButtonFlags_EnableNav);
+    ImGui::EndDisabled();
+    if (active && tip) tooltip(tip);
+    const bool hovered = active && ImGui::IsItemHovered();
+    ImDrawList *d = ImGui::GetWindowDrawList();
+    const ImVec2 c(p.x + size * 0.5f, p.y + size * 0.5f);
+    if (hovered) d->AddCircleFilled(c, size * 0.5f, ImGui::GetColorU32(ImVec4(1, 1, 1, 0.12f)), 24);
+    const ImU32 ink = ImGui::GetColorU32(!active ? ImVec4(1, 1, 1, 0.22f) : hovered ? kGoldBright : kTextDim);
+    const float r = size * 0.26f, t = std::max(1.5f, size * 0.09f);
+    const float a0 = -1.9f, a1 = 3.3f;  // radians: a gap at the top left for the arrow
+    d->PathArcTo(c, r, a0, a1, 20);
+    d->PathStroke(ink, 0, t);
+    // The arrowhead at the arc's start, pointing along it.
+    const ImVec2 tip_at(c.x + r * std::cos(a0), c.y + r * std::sin(a0));
+    const float along = a0 - 1.5708f, h = size * 0.17f;
+    const ImVec2 dir(std::cos(along), std::sin(along)), side(-dir.y, dir.x);
+    d->AddTriangleFilled(ImVec2(tip_at.x + dir.x * h, tip_at.y + dir.y * h),
+                         ImVec2(tip_at.x - side.x * h * 0.8f, tip_at.y - side.y * h * 0.8f),
+                         ImVec2(tip_at.x + side.x * h * 0.8f, tip_at.y + side.y * h * 0.8f), ink);
+    return pressed;
+}
+
+// A slider with its label, its value and a reset to `def` above it.
+// divisor 0: the value is shown with an int format ("%d %%"); else value /
+// divisor with a float one ("%.2f"). tip: what it is for. True when changed
+// (moved or reset).
+inline bool slider_reset(const char *label, const char *id, int *value, int lo, int hi, int step, int def,
+                         const char *format, float divisor = 0.0f, const char *tip = nullptr) {
+    char text[40];
+    if (divisor > 0) std::snprintf(text, sizeof(text), format, double(*value) / double(divisor));
+    else std::snprintf(text, sizeof(text), format, *value);
+    const float button = ImGui::GetFontSize() * 1.15f, gap = ImGui::GetStyle().ItemInnerSpacing.x;
+    const float right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(label);
+    if (tip) tooltip(tip);
+    ImGui::SameLine(right - button - gap - ImGui::CalcTextSize(text).x);
+    ImGui::PushStyleColor(ImGuiCol_Text, *value == def ? kTextDim : kText);
+    ImGui::TextUnformatted(text);
+    ImGui::PopStyleColor();
+    ImGui::SameLine(right - button);
+    const float y = ImGui::GetCursorPosY();
+    ImGui::SetCursorPosY(y + (ImGui::GetFrameHeight() - button) * 0.5f);
+    ImGui::PushID(id);
+    bool changed = false;
+    if (reset_button("##reset", *value != def)) {
+        *value = def;
+        changed = true;
+    }
+    ImGui::PopID();
+    ImGui::SetCursorPosY(y + ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y * 0.25f);
+    if (slider_track(id, value, lo, hi, step)) changed = true;
+    if (tip) tooltip(tip);
+    return changed;
+}
+
+// A row of tabs across the window: each its label, the chosen one bright
+// with a gold line under it. The one clicked if it is not the chosen one,
+// else -1.
+// focus_current: put the keyboard's ring on the chosen tab (when the tab was
+// changed some other way, or the window has just opened).
+inline int tab_row(const char *id, std::initializer_list<const char *> labels, int current, bool focus_current = false) {
+    const ImGuiStyle &s = ImGui::GetStyle();
+    const float width = ImGui::GetContentRegionAvail().x, h = ImGui::GetFrameHeight() * 1.25f;
+    float text = 0;
+    for (const char *label : labels) text += ImGui::CalcTextSize(label).x;
+    const float share = std::max(0.0f, (width - text) / float(labels.size()));
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    ImDrawList *d = ImGui::GetWindowDrawList();
+    d->AddLine(ImVec2(p.x, p.y + h - 1), ImVec2(p.x + width, p.y + h - 1), ImGui::GetColorU32(ImVec4(1, 1, 1, 0.10f)), 1.0f);
+    ImGui::PushID(id);
+    int clicked = -1, i = 0;
+    for (const char *label : labels) {
+        const ImVec2 size = ImGui::CalcTextSize(label);
+        const float w = std::floor(size.x + share);
+        if (i > 0) ImGui::SameLine(0, 0);
+        ImGui::PushID(i);
+        if (focus_current && i == current) ImGui::SetKeyboardFocusHere();
+        if (ImGui::InvisibleButton("##tab", ImVec2(std::max(w, 1.0f), h), ImGuiButtonFlags_EnableNav) && i != current)
+            clicked = i;
+        ImGui::PopID();
+        const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+        const bool chosen = i == current, hovered = ImGui::IsItemHovered();
+        if (hovered && !chosen)
+            d->AddRectFilled(ImVec2(a.x + 2, a.y + 2), ImVec2(b.x - 2, b.y - 3), ImGui::GetColorU32(ImVec4(1, 1, 1, 0.06f)),
+                             s.FrameRounding);
+        if (chosen) {
+            const float line = std::max(2.0f, std::floor(h * 0.07f)), inset = std::floor(share * 0.25f);
+            d->AddRectFilled(ImVec2(a.x + inset, b.y - line), ImVec2(b.x - inset, b.y), ImGui::GetColorU32(kGold), line);
+        }
+        const ImVec4 ink = chosen ? kText : hovered ? ImVec4(kText.x, kText.y, kText.z, 0.85f) : kTextDim;
+        d->AddText(ImVec2(std::floor(a.x + (b.x - a.x - size.x) * 0.5f), std::floor(a.y + (h - size.y) * 0.5f)),
+                   ImGui::GetColorU32(ink), label);
+        ++i;
+    }
+    ImGui::PopID();
+    return clicked;
+}
+
+// A small rounded label (a state, a size) in the line; colour: its ink.
+inline void badge(const char *text, const ImVec4 &colour) {
+    const float size = ImGui::GetFontSize() * 0.82f;
+    ImFont *font = ImGui::GetFont();
+    const ImVec2 ts = font->CalcTextSizeA(size, FLT_MAX, 0.0f, text);
+    const float px = size * 0.5f, py = size * 0.18f;
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const float h = ImGui::GetFrameHeight() * 0.82f;
+    const ImVec2 box(ts.x + px * 2, h);
+    ImDrawList *d = ImGui::GetWindowDrawList();
+    d->AddRectFilled(p, ImVec2(p.x + box.x, p.y + box.y), ImGui::GetColorU32(ImVec4(colour.x, colour.y, colour.z, 0.16f)),
+                     h * 0.5f);
+    d->AddText(font, size, ImVec2(p.x + px, p.y + (h - ts.y) * 0.5f - py * 0.0f), ImGui::GetColorU32(colour), text);
+    ImGui::Dummy(box);
 }
 
 // A list to pick from: Dear ImGui's combo with a small arrow of ours at

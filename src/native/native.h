@@ -80,7 +80,12 @@ struct Config {
     bool dlss5 = false;            // [dlss5] enabled (auto: an RTX 30, 40 or 50 series GPU)
     int dlss5_intensity = 100;     // [dlss5] intensity, 0-100 %
     int dlss5_preset = 0;          // [dlss5] preset: 0 default, 1 the other model
-    int dlss5_white_nits = 515;    // [dlss5] hdr_white_nits: HDR10, the nits that become the model's white
+    int dlss5_style = 0;           // [dlss5] style: 0 default, 1 natural, 2 cinematic
+    int dlss5_local_tone = 100, dlss5_structure = 100, dlss5_skin = 45, dlss5_color = 100;  // hundredths
+    bool dlss5_character_mask = false, dlss5_skin_independent = true, dlss5_ui_correction = false;
+    int dlss5_passes = 1;          // [dlss5] passes, 1-4
+    int dlss5_scale = 100;         // [dlss5] resolution_scale, 50-100 %
+    int dlss5_white_nits = 0;      // [dlss5] hdr_white_nits: HDR10, the nits that become the model's white; 0 auto
     bool framegen = true;
     int multiplier = 2;            // 2, 3 or 4 (3x and 4x: provided as is, not recommended)
     bool framegen_fast = false;

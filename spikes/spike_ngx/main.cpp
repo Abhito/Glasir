@@ -7,6 +7,7 @@
 //   spike_ngx.exe [--engine DIR] [--size WxH] [--frames N] [--adapter NAME]
 //                 [--seq DIR] [--relay PATH|none] [--format rgba8|rgb10a2|rgba16f]
 //                 [--save DIR] [--preset N] [--intensity X]
+//                 [--create NAME=V]... [--eval NAME=V]... [--color-size WxH]
 //
 // The contract (RenoDX-DLSS5's dlssnr.hpp, MIT, and dlss5mgr's ScreenNative):
 // nvngx_dlssnr.dll's own exports, called from a module named nvngx.dll
@@ -20,6 +21,10 @@
 // runtime takes a 10-bit or a half-float picture, or RGBA8 only).
 // --preset: DLSSNR.Hint.Render.Preset at create (which the runtime takes);
 // --intensity: DLSSNR.Intensity at each evaluate (0..1; whether it is honoured).
+// --create / --eval: any other number among the create's or each evaluate's
+// parameters (the probe of what the runtime's strings name: DLSSNR.Style,
+// LocalToneStrength, ScalingRatio, ...); --color-size: Color and MVec at
+// another size than Output (with their subrects).
 //
 // Prints the runtime's answers, the median GPU time of the evaluate, whether
 // the output is a real picture that differs from the input, and exits 0 only
@@ -91,6 +96,18 @@ ngx::Result guarded_evaluate(ID3D12GraphicsCommandList *l, ngx::Handle *h, ngx::
     }
 }
 
+struct Extra {
+    std::string name;
+    double value = 0;
+};
+std::vector<Extra> g_create_extra, g_eval_extra;
+bool parse_extra(const std::wstring &a, std::vector<Extra> &out) {
+    const size_t eq = a.find(L'=');
+    if (eq == std::wstring::npos) return false;
+    out.push_back({narrow(a.substr(0, eq)), _wtof(a.substr(eq + 1).c_str())});
+    return true;
+}
+
 void set_create(ngx::Parameter *p, UINT w, UINT h, unsigned preset) {
     p->Reset();
     p->Set("CreationNodeMask", 1u);
@@ -113,10 +130,11 @@ void set_create(ngx::Parameter *p, UINT w, UINT h, unsigned preset) {
     p->Set("DLSSNR.Hint.Render.Preset", preset);
     p->Set("PerfQualityValue", 0);
     p->Set("DLSS.Feature.Create.Flags", 0);
+    for (const Extra &e : g_create_extra) p->Set(e.name.c_str(), e.value);
 }
 
 void set_evaluate(ngx::Parameter *p, ID3D12Resource *color, ID3D12Resource *output, ID3D12Resource *motion, UINT w,
-                  UINT h, bool reset, float intensity) {
+                  UINT h, UINT cw, UINT ch, bool reset, float intensity) {
     p->Reset();
     p->Set("DLSSNR.Color", color);
     p->Set("DLSSNR.Output", output);
@@ -128,10 +146,10 @@ void set_evaluate(ngx::Parameter *p, ID3D12Resource *color, ID3D12Resource *outp
     for (const char *k : {"DLSSNR.ColorSubrectBaseX", "DLSSNR.ColorSubrectBaseY", "DLSSNR.MVecSubrectBaseX",
                           "DLSSNR.MVecSubrectBaseY", "DLSSNR.OutputSubrectBaseX", "DLSSNR.OutputSubrectBaseY"})
         p->Set(k, 0u);
-    p->Set("DLSSNR.ColorSubrectWidth", w);
-    p->Set("DLSSNR.ColorSubrectHeight", h);
-    p->Set("DLSSNR.MVecSubrectWidth", w);
-    p->Set("DLSSNR.MVecSubrectHeight", h);
+    p->Set("DLSSNR.ColorSubrectWidth", cw);
+    p->Set("DLSSNR.ColorSubrectHeight", ch);
+    p->Set("DLSSNR.MVecSubrectWidth", cw);
+    p->Set("DLSSNR.MVecSubrectHeight", ch);
     p->Set("DLSSNR.OutputSubrectWidth", w);
     p->Set("DLSSNR.OutputSubrectHeight", h);
     p->Set("DLSSNR.MVecScaleX", 1.0f);
@@ -140,6 +158,7 @@ void set_evaluate(ngx::Parameter *p, ID3D12Resource *color, ID3D12Resource *outp
     p->Set("DLSSNR.Reset", reset ? 1u : 0u);
     p->Set("DLSSNR.Intensity", intensity);
     p->Set("DLSSNR.DepthInverted", 0);
+    for (const Extra &e : g_eval_extra) p->Set(e.name.c_str(), e.value);
 }
 
 bool save_png(const std::wstring &path, const BYTE *rgba, UINT w, UINT h) {
@@ -245,7 +264,7 @@ int wmain(int argc, wchar_t **argv) {
     std::wstring engine = L"C:\\Users\\Abhinav\\Documents\\dlss5\\Glasir\\out\\Glasir\\engine";
     std::wstring seq = L"C:\\Users\\Abhinav\\Documents\\dlss5\\mpv_video\\MPV-SW-Capture\\framegen-addon\\eval\\seq\\pan_1440";
     std::wstring adapter_name = L"5070", save_dir;
-    UINT w = 2560, h = 1440;
+    UINT w = 2560, h = 1440, cw = 0, ch = 0;
     int frames = 300;
     Fmt fmt = Fmt::Rgba8;
     unsigned preset = 0;
@@ -262,14 +281,22 @@ int wmain(int argc, wchar_t **argv) {
         else if (a == L"--relay" && i + 1 < argc) relay_path = argv[++i];
         else if (a == L"--preset" && i + 1 < argc) preset = unsigned(_wtoi(argv[++i]));
         else if (a == L"--intensity" && i + 1 < argc) intensity = float(_wtof(argv[++i]));
+        else if (a == L"--create" && i + 1 < argc && parse_extra(argv[i + 1], g_create_extra)) ++i;
+        else if (a == L"--eval" && i + 1 < argc && parse_extra(argv[i + 1], g_eval_extra)) ++i;
+        else if (a == L"--color-size" && i + 1 < argc) swscanf_s(argv[++i], L"%ux%u", &cw, &ch);
         else if (a == L"--format" && i + 1 < argc) {
             const std::wstring f = argv[++i];
             fmt = f == L"rgb10a2" ? Fmt::Rgb10a2 : f == L"rgba16f" ? Fmt::Rgba16f : Fmt::Rgba8;
         } else {
             fwprintf(stderr, L"usage: spike_ngx.exe [--engine DIR] [--size WxH] [--frames N] [--adapter NAME] [--seq DIR] "
-                             L"[--relay PATH|none] [--format rgba8|rgb10a2|rgba16f] [--save DIR] [--preset N] [--intensity X]\n");
+                             L"[--relay PATH|none] [--format rgba8|rgb10a2|rgba16f] [--save DIR] [--preset N] [--intensity X] "
+                             L"[--create NAME=V]... [--eval NAME=V]... [--color-size WxH]\n");
             return 2;
         }
+    }
+    if (!cw || !ch) {
+        cw = w;
+        ch = h;
     }
     const char *fmt_name = fmt == Fmt::Rgba8 ? "RGBA8" : fmt == Fmt::Rgb10a2 ? "R10G10B10A2" : "RGBA16F";
 
@@ -280,6 +307,9 @@ int wmain(int argc, wchar_t **argv) {
     dx.open(adapter.Get());
     printf("GPU: %s, picture %ux%u %s, %d frames, preset %u, intensity %.2f, no NGX core, no SDK\n", narrow(gpu).c_str(),
            w, h, fmt_name, frames, preset, intensity);
+    if (cw != w || ch != h) printf("Color and MVec at %ux%u\n", cw, ch);
+    for (const Extra &e : g_create_extra) printf("create: %s = %g\n", e.name.c_str(), e.value);
+    for (const Extra &e : g_eval_extra) printf("evaluate: %s = %g\n", e.name.c_str(), e.value);
 
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
@@ -341,18 +371,18 @@ int wmain(int argc, wchar_t **argv) {
     }
     std::vector<ComPtr<ID3D12Resource>> color(clip.size()), keep;
     for (size_t i = 0; i < clip.size(); ++i) {
-        color[i] = dx.texture(w, h, dxgi(fmt), D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
-        const std::vector<BYTE> px = encode(clip[i], fmt);
-        dx.upload(color[i].Get(), 0, px.data(), w * bpp(fmt), h, keep);
+        color[i] = dx.texture(cw, ch, dxgi(fmt), D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+        const std::vector<BYTE> px = encode(resize(clip[i], w, h, cw, ch), fmt);
+        dx.upload(color[i].Get(), 0, px.data(), cw * bpp(fmt), ch, keep);
         dx.barrier(color[i].Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
     ComPtr<ID3D12Resource> output = dx.texture(w, h, dxgi(fmt), D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                                                D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    ComPtr<ID3D12Resource> motion = dx.texture(w, h, DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_NONE,
+    ComPtr<ID3D12Resource> motion = dx.texture(cw, ch, DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_NONE,
                                                D3D12_RESOURCE_STATE_COPY_DEST);
     {
-        std::vector<uint32_t> zero(size_t(w) * h, 0);
-        dx.upload(motion.Get(), 0, zero.data(), w * 4, h, keep);
+        std::vector<uint32_t> zero(size_t(cw) * ch, 0);
+        dx.upload(motion.Get(), 0, zero.data(), cw * 4, ch, keep);
         dx.barrier(motion.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
     dx.submit_wait_reset();
@@ -374,7 +404,7 @@ int wmain(int argc, wchar_t **argv) {
     int failures = 0;
     for (int f = 0; f < frames; ++f) {
         ID3D12Resource *in = color[f % color.size()].Get();
-        set_evaluate(&params, in, output.Get(), motion.Get(), w, h, f == 0, intensity);
+        set_evaluate(&params, in, output.Get(), motion.Get(), w, h, cw, ch, f == 0, intensity);
         const double start = now_ms();
         dx.stamp(0);
         DWORD code = 0;

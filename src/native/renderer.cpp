@@ -262,12 +262,16 @@ void Renderer::apply_settings(double now) {
         if (!dlss5_.init(presenter_.device(), why)) log(L"native: DLSS 5 cannot run here ({})", widen(why));
     }
     if (first || !(s_.dlss5_tuning == old.dlss5_tuning)) {
-        // Intensity and the white point from the next evaluate; another preset makes the feature again.
+        // From the next evaluate; another preset or resolution scale makes the features again.
         dlss5_.set_tuning(s_.dlss5_tuning);
         if (!first) {
             tuning_pending_ = true;
-            log(L"native: DLSS 5 intensity {}%, preset {}, HDR white {} nits", std::lround(s_.dlss5_tuning.intensity * 100),
-                s_.dlss5_tuning.preset, std::lround(s_.dlss5_tuning.white_nits));
+            const Dlss5Tuning &t = s_.dlss5_tuning;
+            log(L"native: DLSS 5 strength {:.2f}, preset {}, style {}, local tone {:.2f}, structure {:.2f}, skin {:.2f}"
+                L"{}{}, colour {:.2f}, UI correction {}, {} pass(es), {} %, HDR white {} nits",
+                t.intensity, t.preset, t.style, t.local_tone, t.structure, t.skin,
+                t.character_mask ? L", character mask" : L"", t.skin_independent ? L"" : L" (follows structure)",
+                t.color, t.ui_correction ? L"on" : L"off", t.passes, t.scale, std::lround(t.white_nits));
         }
     }
     if (first || s_.dlss5 != old.dlss5) {
@@ -425,6 +429,10 @@ void Renderer::publish(double now) {
     st.dlss5_evaluates = dlss5_.evaluates();
     st.dlss5_resets = dlss5_.resets();
     st.dlss5_preset_now = dlss5_.preset_now();
+    st.dlss5_out_w = dlss5_.out_width();
+    st.dlss5_out_h = dlss5_.out_height();
+    st.dlss5_passes_now = dlss5_.passes_now();
+    st.dlss5_history = dlss5_history_;
     st.dlss5_ms = medians_.dlss5;
     st.dlss5_motion_ms = medians_.motion;
     st.dlss5_evaluate_ms = medians_.evaluate;
@@ -522,12 +530,16 @@ void Renderer::take_times() {
     medians_.dlss5 = median_of(dlss5_total_ms_);
     medians_.motion = median_of(dlss5_motion_ms_);
     medians_.evaluate = median_of(dlss5_eval_ms_);
+    // The menu's graph: a second's median, or 0 where DLSS 5 did not run.
+    dlss5_history_.push_back(dlss5_total_ms_.empty() ? 0.0f : float(medians_.dlss5));
+    if (dlss5_history_.size() > 30) dlss5_history_.erase(dlss5_history_.begin());
     if (dlss5_.active() && dlss5_.evaluates() >= dlss5_logged_ + 600) {
         dlss5_logged_ = dlss5_.evaluates();
         // The stages' time includes NVIDIA's scaling where it runs: left out then (NVIDIA's licences).
-        log(L"native: DLSS 5: {} frames at {}x{} ({}); GPU per frame {:.2f} ms (motion vectors {:.2f}, evaluate "
-            L"{:.2f}){}",
-            dlss5_.evaluates(), dlss5_.width(), dlss5_.height(), widen(dlss5_.input_way()), medians_.dlss5,
+        log(L"native: DLSS 5: {} frames at {}x{} ({}, {} pass(es)); GPU per frame {:.2f} ms (input and motion vectors "
+            L"{:.2f}, evaluate {:.2f}){}",
+            dlss5_.evaluates(), dlss5_.width(), dlss5_.height(), widen(dlss5_.input_way()), dlss5_.passes_now(),
+            medians_.dlss5,
             medians_.motion, medians_.evaluate,
             island_.nvidia_ran() ? std::wstring() : std::format(L"; stages {:.2f} ms", medians_.stages));
     }

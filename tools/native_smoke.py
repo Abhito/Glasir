@@ -11,7 +11,8 @@ PrintWindow, never a copy of the screen.
     python tools/native_smoke.py                  # all of them
     python tools/native_smoke.py play colours     # some: play, hdr, switch, overlay, colours,
                                                   # seam, order, scaling, framegen, fg_overlay, heap,
-                                                  # dlss5, dlss5_tune, reflex, vsr, rtx, nvsr, vfg,
+                                                  # dlss5, dlss5_tune, dlss5_scale, dlss5_look,
+                                                  # menu_look, reflex, vsr, rtx, nvsr, vfg,
                                                   # nvidia_dlss5
 
 DLSS 5 is off in every check but dlss5 ([dlss5] enabled = auto would switch
@@ -65,6 +66,27 @@ dlss5_tune
           HDR white point changes the HDR picture, its highlights kept; the
           preset is kept in glasir.ini at once, intensity and the white point
           at the end (glasir.ini is put back after)
+dlss5_scale
+          DLSS 5's resolution scale on a moving 1920x1080 picture: 100 % against
+          50 % (the model at 960x540, its change brought back to full size):
+          the GPU time per frame falls, the pictures are valid, the presets
+          (quality: 67 %) give their sizes, the menu's slider
+          makes a new size only once it has held; then 50 % with the look
+          controls, 2 stack passes and UI correction under the Direct3D 12
+          debug layer (GLASIR_D3D12_DEBUG=1), SDR and HDR10: no errors; clean
+          exits
+dlss5_look
+          DLSS 5's look over IPC on a still picture (every frame new: dedup off),
+          SDR and P010 HDR10: local tone 0, structure 0, colour 0 and UI
+          correction each bring the picture nearer the original; style natural
+          and cinematic change it; the character mask with skin 0; a 50 %
+          resolution scale changes it about as much as 100 %; 2 stack passes
+          run two evaluates and change it; each picture valid, the levels kept
+          but by a style or stacked passes; what is kept in glasir.ini (put
+          back after); clean exits
+menu_look the menu at 1920x1080: each tab (glasir-menu-tab) drawn (PrintWindow);
+          the captures go to %TEMP%\\glasir_menu_<tab>.png and are removed
+          unless --keep
 reflex    NVIDIA Reflex (an NVIDIA GPU; skipped elsewhere): started as boost,
           then off, on, boost and off again over IPC while 2x frame generation
           runs; the driver's word follows; still ~60 shown; clean exit
@@ -149,7 +171,9 @@ class Ipc:
 BASELINE = ['video.scaling=mpv', 'video.scaling_quality=medium', 'video.sharpen=off', 'video.scale_to=screen',
             'video.rtx_hdr=0', 'video.low_latency=off', 'framegen.method=glasir', 'framegen.nvidia_quality=auto',
             'video.enhance_before_upscale=0', 'dlss5.intensity=100', 'dlss5.preset=default',
-            'dlss5.hdr_white_nits=515']
+            'dlss5.hdr_white_nits=auto', 'dlss5.style=default', 'dlss5.local_tone=1', 'dlss5.structure=1',
+            'dlss5.skin=0.45', 'dlss5.color=1', 'dlss5.character_mask=0', 'dlss5.skin_independent=1',
+            'dlss5.ui_correction=0', 'dlss5.passes=1', 'dlss5.resolution_scale=100']
 
 
 class Run:
@@ -1021,6 +1045,252 @@ def check_dlss5_tune(_):
                 f.write(saved)
 
 
+def keep_ini(fn):
+    """Runs fn with glasir.ini put back as it was after (the checks switch what is kept in it)."""
+    path = os.path.join(APP, 'glasir.ini')
+    saved = open(path, 'rb').read() if os.path.exists(path) else None
+    try:
+        return fn()
+    finally:
+        if saved is not None:
+            with open(path, 'wb') as f:
+                f.write(saved)
+
+
+def median_ms(r, key, seconds):
+    """The median of an IPC timing read a few times a second (the engine's are a second's medians)."""
+    values, deadline = [], time.time() + seconds
+    while time.time() < deadline:
+        v = r.ipc.user(key)
+        if v:
+            values.append(float(v))
+        time.sleep(0.25)
+    return float(np.median(values)) if values else 0.0
+
+
+def valid_picture(img):
+    return img is not None and bool(np.isfinite(img).all()) and img.std() > 20 and 15 < img.mean() < 240
+
+
+def dlss5_scale_speed():
+    """100 % against 50 % on a moving 1920x1080 picture: the time falls, the picture holds."""
+    src = TEXTURE.format(size='1920x1080') + ',scroll=h=0.002'
+    r = Run('nv12', size='1920x1080', fps=60, game_fps=30,
+            sets=['video.mode=sdr', 'frames.dedup=1', 'framegen.enabled=0', 'dlss5.enabled=on'], source=src,
+            vf='scale=out_color_matrix=bt709:out_range=tv')
+    time.sleep(1.5)
+    r.ipc('set_property', 'geometry', '1920x1080')
+    on = wait_for(r, 'dlss5', 'on', 15)
+    time.sleep(3.0)
+    full_size = r.ipc.user('dlss5-size')
+    full_ms = median_ms(r, 'dlss5-ms', 4)
+    full_eval = median_ms(r, 'dlss5-evaluate-ms', 2)
+    full = take_screenshot(r)
+    r.ipc('script-message', 'glasir-dlss5-scale', '50', 'now')
+    half_made = wait_for(r, 'dlss5-size', '960x540', 15)
+    time.sleep(3.0)
+    picture_size = r.ipc.user('dlss5-picture-size')
+    half_ms = median_ms(r, 'dlss5-ms', 4)
+    half_eval = median_ms(r, 'dlss5-evaluate-ms', 2)
+    half = take_screenshot(r)
+    r.ipc('script-message', 'glasir-dlss5-scale', 'quality', 'now')
+    quality = wait_for(r, 'dlss5-size', '1286x724', 15)
+    # The menu's slider: a new size only once it has held 0.3 s (not at every step).
+    r.ipc('script-message', 'glasir-dlss5-scale', '60')
+    time.sleep(0.1)
+    still_quality = r.ipc.user('dlss5-size') == '1286x724'
+    debounced = wait_for(r, 'dlss5-size', '1152x648', 5)
+    code = r.finish()
+    # The pictures of a pan are each another frame: valid here; their levels are dlss5_look's (a still).
+    pictures = all(valid_picture(x) for x in (full, half))
+    faster = 0 < half_ms < full_ms * 0.8
+    good = (on and full_size == '1920x1080' and half_made and picture_size == '1920x1080' and quality and
+            still_quality and debounced and faster and pictures and clean_exit(code))
+    print(f'  1920x1080 pan: 100 % at {full_size}: DLSS 5 {full_ms:.2f} ms a frame (evaluate {full_eval:.2f}); 50 % at '
+          f'960x540 for {picture_size}: {half_ms:.2f} ms (evaluate {half_eval:.2f}), '
+          f'{half_ms / max(full_ms, 1e-6) * 100:.0f} % of the time; pictures {"valid" if pictures else "NOT valid"}; '
+          f'quality 1286x724 {quality}; slider held 0.3 s first {still_quality and debounced}; exit {code}: '
+          f'{"ok" if good else "FAIL"}')
+    return good
+
+
+def dlss5_scale_debug(kind):
+    """50 %, the look, 2 passes, UI correction, under the Direct3D 12 debug layer: no errors."""
+    fmt = 'nv12' if kind == 'sdr' else 'p010'
+    src = TEXTURE.format(size='1280x720') + ',scroll=h=0.003125'
+    r = Run(fmt, size='1280x720', fps=60, game_fps=30,
+            sets=['video.mode=' + kind, 'video.rtx_hdr=0', 'frames.dedup=1', 'framegen.enabled=1',
+                  'framegen.multiplier=2', 'dlss5.enabled=on', 'dlss5.resolution_scale=50', 'dlss5.local_tone=0.3',
+                  'dlss5.structure=0.7', 'dlss5.color=0.5', 'dlss5.character_mask=1', 'dlss5.skin=0.2',
+                  'dlss5.ui_correction=1', 'dlss5.passes=2', 'dlss5.style=natural'],
+            source=src, vf='scale=out_color_matrix=bt709:out_range=tv' if kind == 'sdr' else HDR10_MASTER,
+            env={'GLASIR_D3D12_DEBUG': '1'})
+    time.sleep(1.5)
+    r.ipc('set_property', 'geometry', '1280x720')
+    on = wait_for(r, 'dlss5', 'on', 20)
+    time.sleep(4.0)
+    size, passes = r.ipc.user('dlss5-size'), r.ipc.user('dlss5-passes-now')
+    e0 = r.ipc.user('dlss5-evaluates') or 0
+    time.sleep(2.0)
+    e1 = r.ipc.user('dlss5-evaluates') or 0
+    shot = take_screenshot(r)
+    r.ipc('script-message', 'glasir-dlss5-scale', '100', 'now')  # back to full size, live
+    full = wait_for(r, 'dlss5-size', '1280x720', 15)
+    r.ipc('script-message', 'glasir-dlss5-passes', '1')
+    one = wait_for(r, 'dlss5-passes-now', 1, 10)
+    time.sleep(1.0)
+    errors = r.ipc.user('d3d12-errors')
+    code = r.finish()
+    debug_on = any('debug layer on' in line for line in log_lines())
+    for line in [line for line in log_lines() if 'D3D12 ERROR' in line][:5]:
+        print('   log: ' + line)
+    good = (on and debug_on and errors == 0 and size == '640x360' and passes == 2 and e1 - e0 > 40 and
+            valid_picture(shot) and full and one and clean_exit(code))
+    print(f'  {kind} debug layer {"on" if debug_on else "NOT on"}: 50 % at {size}, {passes} passes, look and UI '
+          f'correction on, 2x frame generation: {(e1 - e0) / 2:.0f} frames a second through DLSS 5, picture '
+          f'{"valid" if valid_picture(shot) else "NOT valid"}; back to 100 % {full}, to 1 pass {one}; D3D12 errors '
+          f'{errors}; exit {code}: {"ok" if good else "FAIL"}')
+    return good
+
+
+def check_dlss5_scale(_):
+    return keep_ini(lambda: all([dlss5_scale_speed(), dlss5_scale_debug('sdr'), dlss5_scale_debug('hdr')]))
+
+
+def dlss5_look(kind):
+    fmt = 'nv12' if kind == 'sdr' else 'p010'
+    # Every frame new (dedup off): the model and UI correction's stillness run on each.
+    r = Run(fmt, size='1280x720', sets=['video.mode=' + kind, 'video.rtx_hdr=0', 'frames.dedup=0',
+                                        'framegen.enabled=0', 'dlss5.enabled=on'],
+            source=SOFT_STILL.format(size='1280x720'),
+            vf='scale=out_color_matrix=bt709:out_range=tv' if kind == 'sdr' else HDR10_MASTER)
+    time.sleep(1.5)
+    r.ipc('set_property', 'geometry', '1280x720')
+    on = wait_for(r, 'dlss5', 'on', 15)
+    time.sleep(2.5)
+    shots = {'default': take_screenshot(r)}
+
+    def look(name, settle, *messages):
+        for m in messages:
+            r.ipc('script-message', *m)
+        time.sleep(settle)
+        shots[name] = take_screenshot(r)
+
+    def back():
+        for m in (('glasir-dlss5-tone', '100'), ('glasir-dlss5-structure', '100'), ('glasir-dlss5-color', '100'),
+                  ('glasir-dlss5-style', 'default'), ('glasir-dlss5-mask', 'off'), ('glasir-dlss5-skin', '45'),
+                  ('glasir-dlss5-ui', 'off'), ('glasir-dlss5-passes', '1')):
+            r.ipc('script-message', *m)
+        time.sleep(1.0)
+
+    look('tone 0', 1.5, ('glasir-dlss5-tone', '0'))
+    back()
+    look('structure 0', 1.5, ('glasir-dlss5-structure', '0'))
+    back()
+    look('colour 0', 1.0, ('glasir-dlss5-color', '0'))
+    back()
+    look('natural', 1.5, ('glasir-dlss5-style', 'natural'))
+    look('cinematic', 1.5, ('glasir-dlss5-style', 'cinematic'))
+    back()
+    look('mask, skin 0', 1.5, ('glasir-dlss5-mask', 'on'), ('glasir-dlss5-skin', '0'))
+    back()
+    look('UI correction', 2.5, ('glasir-dlss5-ui', 'on'))  # still for over a second: the edges keep the original
+    back()
+    r.ipc('script-message', 'glasir-dlss5-scale', '50', 'now')
+    half = wait_for(r, 'dlss5-size', '640x360', 15)
+    look('scale 50 %', 2.0)
+    r.ipc('script-message', 'glasir-dlss5-scale', '100', 'now')
+    wait_for(r, 'dlss5-size', '1280x720', 15)
+    time.sleep(1.0)
+    r.ipc('script-message', 'glasir-dlss5-passes', '2')
+    two = wait_for(r, 'dlss5-passes-now', 2, 15)
+    look('2 passes', 1.5)
+    tune = {k: r.ipc.user('dlss5-' + k) for k in ('tone', 'structure', 'color', 'style', 'passes', 'ui')}
+    # Kept in glasir.ini: switches at once, sliders at the end.
+    r.ipc('script-message', 'glasir-dlss5-tone', '30')
+    r.ipc('script-message', 'glasir-dlss5-style', 'cinematic')
+    time.sleep(0.5)
+    r.ipc('keypress', 'F6')
+    wait_for(r, 'dlss5', 'off')
+    time.sleep(2.5)
+    off = take_screenshot(r)
+    code = r.finish()
+    ini = ini_dlss5()
+    if off is None or any(v is None for v in shots.values()):
+        print(f'  {kind}: a screenshot is missing: FAIL')
+        return False
+    hdr = kind == 'hdr'
+    loff = luma_levels(off, hdr)
+    d_off = {k: float(np.abs(v - off).mean()) for k, v in shots.items()}
+    d_def = {k: float(np.abs(v - shots['default']).mean()) for k, v in shots.items()}
+    # A style and stacked passes are another look (Natural is brighter, two passes twice the change): a
+    # valid picture; the rest keep the picture's levels.
+    looks = ('natural', 'cinematic', '2 passes')
+    valid = {k: valid_picture(v) and (k in looks or all(abs(a - b) <= max(6.0, 0.05 * b) for a, b in
+                                                        zip(luma_levels(v, hdr)[1:], loff[1:])))
+             for k, v in shots.items()}
+    nearer = {k: d_off[k] < d_off['default'] * 0.95 for k in ('tone 0', 'structure 0', 'colour 0')}
+    # UI correction acts on sharp edges that stay still: measured there (the strongest tenth of the edges).
+    y = off @ np.array([0.2126, 0.7152, 0.0722])
+    grad = np.zeros_like(y)
+    grad[1:-1, 1:-1] = np.maximum(np.abs(y[2:, 1:-1] - y[:-2, 1:-1]), np.abs(y[1:-1, 2:] - y[1:-1, :-2]))
+    edges = grad >= np.percentile(grad, 90)
+    ui_edges = {k: float(np.abs(shots[k] - off)[edges].mean()) for k in ('default', 'UI correction')}
+    nearer['UI correction (on edges)'] = ui_edges['UI correction'] < ui_edges['default'] * 0.8
+    print(f'  {kind} on the edges, vs F6 off: default look {ui_edges["default"]:.2f}, UI correction '
+          f'{ui_edges["UI correction"]:.2f}')
+    changed = {k: d_def[k] > 0.05 for k in ('natural', 'cinematic', '2 passes')}
+    # At 50 %: still DLSS 5's change (not the picture back), about as large as at 100 %.
+    changed['scale 50 % (a change like 100 %\'s)'] = half and 0.4 * d_off['default'] < d_off['scale 50 %'] < 2.0 * d_off['default']
+    for k in shots:
+        print(f'  {kind} {k}: vs F6 off {d_off[k]:.2f}, vs the default look {d_def[k]:.2f}, '
+              f'luma p1/p50/p99/p99.9 {[round(x, 1) for x in luma_levels(shots[k], hdr)]}, '
+              f'{"valid" if valid[k] else "NOT valid"}')
+    good = (on and two and all(valid.values()) and all(nearer.values()) and all(changed.values()) and
+            ini.get('style') == 'cinematic' and ini.get('local_tone') == '0.30' and clean_exit(code))
+    print(f'  {kind}: nearer the original {nearer}; changed {changed}; 2 passes ran {two}; IPC {tune}; glasir.ini '
+          f'[dlss5] at the end {ini}; exit {code}: {"ok" if good else "FAIL"}')
+    return good
+
+
+def check_dlss5_look(_):
+    return keep_ini(lambda: all([dlss5_look('sdr'), dlss5_look('hdr')]))
+
+
+def check_menu_look(a):
+    src = 'smptehdbars=size=1920x1080:rate=30'
+    r = Run('nv12', size='1920x1080', sets=['video.mode=sdr', 'dlss5.enabled=on', 'framegen.enabled=1',
+                                            'frames.dedup=1'], source=src)
+    time.sleep(1.5)
+    r.ipc('set_property', 'geometry', '1920x1080')
+    wait_for(r, 'dlss5', 'on', 15)
+    time.sleep(3.0)
+    hwnd = int(r.ipc.get('window-id'))
+    r.ipc('script-message', 'glasir-menu-tab', 'quick')
+    r.ipc('keypress', 'TAB')
+    time.sleep(1.0)
+    saved, ok = [], True
+    tabs = ['quick', 'dlss5', 'frames', 'display']
+    for tab in tabs:
+        r.ipc('script-message', 'glasir-menu-tab', tab)
+        time.sleep(1.2)
+        shot = print_window(hwnd)
+        drawn = shot[:, int(shot.shape[1] * 0.72):].std() > 10 and r.ipc.user('menu-tab') == tabs.index(tab)
+        ok = ok and drawn
+        path = os.path.join(tempfile.gettempdir(), f'glasir_menu_{tab}.png')
+        Image.fromarray(shot).save(path)
+        saved.append(path)
+        print(f'  {tab}: {"drawn" if drawn else "NOT drawn"}{", " + path if getattr(a, "keep", False) else ""}')
+    r.ipc('keypress', 'TAB')
+    code = r.finish()
+    if not getattr(a, 'keep', False):
+        for p in saved:
+            os.remove(p)
+    good = ok and clean_exit(code)
+    print(f'  menu at 1920x1080: exit {code}: {"ok" if good else "FAIL"}')
+    return good
+
+
 def shown_per_second(r, seconds):
     a = (r.ipc.user('presented') or 0, r.ipc.user('generated') or 0, r.ipc.get('estimated-frame-number') or 0,
          time.time())
@@ -1306,7 +1576,8 @@ def check_nvidia_dlss5(_):
 CHECKS = {'play': check_play, 'hdr': check_hdr, 'switch': check_switch, 'colours': check_colours,
           'overlay': check_overlay, 'seam': check_seam, 'order': check_order, 'scaling': check_scaling,
           'framegen': check_framegen, 'fg_overlay': check_fg_overlay, 'heap': check_heap, 'dlss5': check_dlss5,
-          'dlss5_tune': check_dlss5_tune, 'reflex': check_reflex,
+          'dlss5_tune': check_dlss5_tune, 'dlss5_scale': check_dlss5_scale, 'dlss5_look': check_dlss5_look,
+          'menu_look': check_menu_look, 'reflex': check_reflex,
           'vsr': check_vsr, 'rtx': check_rtx, 'nvsr': check_nvsr, 'vfg': check_vfg, 'nvidia_dlss5': check_nvidia_dlss5}
 
 
@@ -1314,17 +1585,24 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument('checks', nargs='*', choices=[[]] + sorted(CHECKS), default=[])
     p.add_argument('--each', type=float, default=6, help='switch: seconds of each kind of signal')
+    p.add_argument('--keep', action='store_true', help='menu_look: keep the captures in %%TEMP%%')
     a = p.parse_args()
     names = a.checks or list(CHECKS)
     failed = []
-    for name in names:
-        print(f'{name}:')
-        try:
-            if not CHECKS[name](a):
+
+    def run_all():
+        for name in names:
+            print(f'{name}:', flush=True)
+            try:
+                if not CHECKS[name](a):
+                    failed.append(name)
+            except Exception as e:  # noqa: BLE001 - a broken check is a failed one
+                print(f'  {type(e).__name__}: {e}')
                 failed.append(name)
-        except Exception as e:  # noqa: BLE001 - a broken check is a failed one
-            print(f'  {type(e).__name__}: {e}')
-            failed.append(name)
+
+    # glasir.ini is the owner's: what the checks' --set values leave in it at
+    # exit goes back to how it was.
+    keep_ini(run_all)
     print('FAIL: ' + ', '.join(failed) if failed else 'PASS')
     return 1 if failed else 0
 

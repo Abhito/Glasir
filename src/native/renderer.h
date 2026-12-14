@@ -114,7 +114,7 @@ struct RenderSettings {
     int nvidia_quality = 3;        // its model: 0 low, 1 medium, 2 high, 3 auto
     bool enhance_first = false;  // [video] enhance_before_upscale
     bool dlss5 = false;          // DLSS 5 switched on (F6, the menu, [dlss5] enabled)
-    Dlss5Tuning dlss5_tuning;    // [dlss5] intensity, preset, hdr_white_nits
+    Dlss5Tuning dlss5_tuning;    // [dlss5]: strength, model, look, resolution scale, stack passes, HDR white
     bool framegen = true;
     int multiplier = 2;
     bool framegen_fast = false;
@@ -155,9 +155,13 @@ struct RenderStatus {
     std::string dlss5 = "off";          // off, on, unavailable
     std::string dlss5_why;              // why unavailable (words)
     std::string dlss5_way;              // "R10G10B10A2" or "PQ proxy"
-    UINT dlss5_w = 0, dlss5_h = 0;      // the size it runs at
+    UINT dlss5_w = 0, dlss5_h = 0;      // the size the model runs at
+    UINT dlss5_out_w = 0, dlss5_out_h = 0;  // the picture's (larger at a resolution scale under 100 %)
     UINT64 dlss5_evaluates = 0, dlss5_resets = 0;
     int dlss5_preset_now = -1;          // the preset its feature was made with (-1: none made)
+    int dlss5_passes_now = 0;           // evaluates a frame (stack passes made)
+    // DLSS 5's GPU time (ms) a second for the last 30 s, oldest first (0: it did not run that second).
+    std::vector<float> dlss5_history;
     // GPU time (ms, median of the last second's frames): DLSS 5 (all of it,
     // its motion vectors, its evaluate), the scaling, and the stages together
     // (-1 for the last two while NVIDIA's scaling or RTX Video HDR runs).
@@ -253,6 +257,7 @@ private:
         double upscale = 0, stages = 0, dlss5 = 0, motion = 0, evaluate = 0;
     } medians_;
     UINT64 dlss5_logged_ = 0;
+    std::vector<float> dlss5_history_;  // RenderStatus::dlss5_history
     bool follows_ = false;    // the newest new frame follows the one before (meter_)
     FrameDesc picture_;       // the stages' result for the newest frame (kept)
     bool rerun_ = false;      // a setting changed: the stages again on the same frame

@@ -52,6 +52,22 @@ bool parse_double(const std::wstring &v, double lo, double hi, double &out) {
     return true;
 }
 
+// 0.00-1.00 (or N %) as hundredths.
+bool parse_fraction(const std::wstring &v, int &out) {
+    std::wstring l = trim(v);
+    double d = 0;
+    if (!l.empty() && l.back() == L'%') {
+        l.pop_back();
+        long n = 0;
+        if (!parse_int(trim(l), 0, 100, n)) return false;
+        out = int(n);
+        return true;
+    }
+    if (!parse_double(l, 0.0, 1.0, d)) return false;
+    out = int(d * 100.0 + 0.5);
+    return true;
+}
+
 // false: bad value (error set). Unknown keys are logged (unless quiet) and accepted.
 bool apply(Settings &s, const std::wstring &section, const std::wstring &key, const std::wstring &value,
            std::wstring &error, bool quiet = false) {
@@ -192,8 +208,41 @@ bool apply(Settings &s, const std::wstring &section, const std::wstring &key, co
         else if (l == L"1") s.dlss5_preset = 1;
         else return bad(L"default or 1");
     } else if (name == L"dlss5.hdr_white_nits") {
-        if (!parse_int(value, 203, 1000, n)) return bad(L"203 to 1000");
-        s.dlss5_white_nits = int(n);
+        if (lower(value) == L"auto") s.dlss5_white_nits = 0;
+        else if (parse_int(value, 203, 1000, n)) s.dlss5_white_nits = int(n);
+        else return bad(L"auto, or 203 to 1000");
+    } else if (name == L"dlss5.style") {
+        const std::wstring l = lower(value);
+        if (l == L"default" || l == L"0") s.dlss5_style = 0;
+        else if (l == L"natural" || l == L"1") s.dlss5_style = 1;
+        else if (l == L"cinematic" || l == L"2") s.dlss5_style = 2;
+        else return bad(L"default, natural or cinematic");
+    } else if (name == L"dlss5.local_tone" || name == L"dlss5.structure" || name == L"dlss5.skin" ||
+               name == L"dlss5.color") {
+        int f = 0;
+        if (!parse_fraction(value, f)) return bad(L"0.00 to 1.00");
+        (name == L"dlss5.local_tone" ? s.dlss5_local_tone
+         : name == L"dlss5.structure" ? s.dlss5_structure
+         : name == L"dlss5.skin"      ? s.dlss5_skin
+                                      : s.dlss5_color) = f;
+    } else if (name == L"dlss5.character_mask" || name == L"dlss5.skin_independent" ||
+               name == L"dlss5.ui_correction") {
+        if (!parse_bool(value, b)) return bad(L"1 or 0");
+        (name == L"dlss5.character_mask" ? s.dlss5_character_mask
+         : name == L"dlss5.skin_independent" ? s.dlss5_skin_independent
+                                             : s.dlss5_ui_correction) = b;
+    } else if (name == L"dlss5.passes") {
+        if (!parse_int(value, 1, 4, n)) return bad(L"1 to 4");
+        s.dlss5_passes = int(n);
+    } else if (name == L"dlss5.resolution_scale") {
+        std::wstring l = lower(value);
+        if (!l.empty() && l.back() == L'%') l.pop_back();
+        if (l == L"full") s.dlss5_scale = 100;
+        else if (l == L"quality") s.dlss5_scale = 67;
+        else if (l == L"balanced") s.dlss5_scale = 58;
+        else if (l == L"performance") s.dlss5_scale = 50;
+        else if (parse_int(trim(l), 50, 100, n)) s.dlss5_scale = int(n);
+        else return bad(L"50 to 100 (%), or full, quality, balanced, performance");
     } else if (name == L"audio.enabled") {
         if (!parse_bool(value, b)) return bad(L"1 or 0");
         s.audio = b;
@@ -272,6 +321,8 @@ const wchar_t *scaling_quality_name(int quality) {
 std::wstring scale_to_name(int scale_to) { return scale_to > 0 ? std::to_wstring(scale_to) : L"screen"; }
 
 const wchar_t *dlss5_preset_name(int preset) { return preset == 1 ? L"1" : L"default"; }
+
+const wchar_t *dlss5_style_name(int style) { return style == 2 ? L"cinematic" : style == 1 ? L"natural" : L"default"; }
 
 const wchar_t *sharpen_name(int sharpen) {
     return sharpen >= 3 ? L"high" : sharpen == 2 ? L"medium" : sharpen == 1 ? L"low" : L"off";

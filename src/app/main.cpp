@@ -995,6 +995,16 @@ int play_native(const Settings &s, Source &src, const MpvPlan &plan, PictureMode
     c.dlss5_intensity = s.dlss5_intensity;
     c.dlss5_preset = s.dlss5_preset;
     c.dlss5_white_nits = s.dlss5_white_nits;
+    c.dlss5_style = s.dlss5_style;
+    c.dlss5_local_tone = s.dlss5_local_tone;
+    c.dlss5_structure = s.dlss5_structure;
+    c.dlss5_skin = s.dlss5_skin;
+    c.dlss5_color = s.dlss5_color;
+    c.dlss5_character_mask = s.dlss5_character_mask;
+    c.dlss5_skin_independent = s.dlss5_skin_independent;
+    c.dlss5_ui_correction = s.dlss5_ui_correction;
+    c.dlss5_passes = s.dlss5_passes;
+    c.dlss5_scale = s.dlss5_scale;
     // As in the classic engine: frame generation needs dedup's word on which
     // frames are new (without it every frame is, repeats included).
     c.framegen = s.framegen && s.dedup;

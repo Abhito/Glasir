@@ -97,6 +97,31 @@ What stood in the way, and what got past it:
   input back to the byte, 0.25 / 0.5 / 1 change it by 1.45 / 2.96 / 5.94.
   The native engine offers presets 0 and 1 and the intensity
   (`[dlss5] preset`, `intensity`; dlss5_stage.h).
+- **The look's parameters** (`--eval NAME=V`, `--create NAME=V`,
+  `--color-size WxH`; 2026-12-13, the same card, driver and clip, 40
+  frames, mean |out - stock out| of 255; names from RenoDX-DLSS5's
+  `dlssnr.hpp`). Each frame's `EvaluateFeature` takes:
+  - `DLSSNR.Style`: 0, 1 and 2 are three looks (1: 9.68, 2: 5.24; RenoDX
+    calls them Default, Natural, Cinematic); 3, 4 and 9 give 2's output.
+    Set at `CreateFeature` it changes nothing.
+  - `DLSSNR.LocalToneStrength` (stock 1): 0 gives 4.13, 0.5 2.30, 2 3.07.
+  - `DLSSNR.LocalStructureStrength` (stock 1): 0 gives 2.96, 2 5.15.
+  - `DLSSNR.UseAutoMask` = 1: 0.95. `DLSSNR.SkinStructureStrength` acts
+    only with the mask on (stock behaves as 1).
+  - Nothing at all, to the byte, at create or evaluate, with or without the
+    mask, also on a clip with a HUD: `DLSSNR.UICorrection`,
+    `DLSSNR.MaskBlendMode`, `DLSSNR.ScalingRatio`, `PerfQualityValue`.
+    RenoDX's own `ScalingRatio` callback answers 1 whatever is asked.
+  - Preset 1 costs about 1.75 times preset 0's GPU time.
+  - A smaller `Color` (evaluate at 2560x1440 3.58 ms, 1716x966 2.03,
+    1484x836 1.74, 1280x720 1.51): the runtime has no scaling of its own,
+    so the native engine's resolution scale (50-100 %) evaluates a smaller
+    copy and adds the model's change back at full size, upsampled guided by
+    the full picture (`CSResolve` in `src/native/dlss5.hlsl`).
+  The engine's colour strength, UI correction (keeps the source's own
+  pixels at sharp edges that stay still: a HUD) and stacked passes (one
+  feature per pass) are its own, in that shader and dlss5_stage.cpp, since
+  the runtime has none that works.
 
 ## B. The D3D12 presenter (`spike_presenter`)
 
