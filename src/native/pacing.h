@@ -135,9 +135,13 @@ public:
     // lighter_first: the generator can take a lighter model of its own
     // (NVIDIA's, quality auto): where the GPU does not keep up, the rate the
     // display allows is kept and why says Gpu (the generator steps down), no
-    // pause, as the add-on takes a smaller model before fewer frames.
-    int choose(int wanted, double interval, double refresh_hz, double now, Why &why, bool lighter_first = false) {
+    // pause, as the add-on takes a smaller model before fewer frames; where
+    // the display allowed fewer than wanted, why still says Display (that is
+    // what holds the rate) and gpu_short says the generator steps down too.
+    int choose(int wanted, double interval, double refresh_hz, double now, Why &why, bool lighter_first = false,
+               bool *gpu_short = nullptr) {
         why = Why::None;
+        if (gpu_short) *gpu_short = false;
         if (wanted <= 1) return 1;
         if (interval <= 0) {
             why = Why::Rate;
@@ -145,6 +149,7 @@ public:
         }
         if (paused_until_ > now) {
             why = Why::Gpu;
+            if (gpu_short) *gpu_short = true;
             return 1;
         }
         if (paused_until_ >= 0) {  // the pause is over: measure again
@@ -156,12 +161,14 @@ public:
         if (m <= 1) return 1;
         const double g = gen_time(), st = stage_time();
         if (lighter_first && !gpu_fits(m, interval, g, st)) {
-            why = Why::Gpu;
+            if (gpu_short) *gpu_short = true;
+            if (why == Why::None) why = Why::Gpu;
             return m;
         }
         while (m > 1 && !gpu_fits(m, interval, g, st)) {
             --m;
             why = Why::Gpu;
+            if (gpu_short) *gpu_short = true;
         }
         if (m <= 1) paused_until_ = now + kRetry;
         return m;

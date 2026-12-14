@@ -184,7 +184,6 @@ void Renderer::apply_settings(double now) {
         rw = resize_w_;
         rh = resize_h_;
     }
-    (void)now;
     // keep_enhancer: a new window size, DLSS 5's feature stays (it is made
     // again only if its own input's size changed: dlss5_stage.h).
     auto release_stages = [&](bool keep_enhancer) {
@@ -240,8 +239,17 @@ void Renderer::apply_settings(double now) {
         island_ok_ = island_.init(presenter_.device(), why);
         if (!island_ok_) log(L"native: NVIDIA's scaling and RTX Video HDR cannot run here ({})", widen(why));
     }
+    // RTX Video HDR only where the swap chain is HDR10: with Windows HDR off
+    // its HDR would only be tone-mapped back down.
+    IslandConfig island = s_.island;
+    island.rtx_hdr = island.rtx_hdr && presenter_.output_hdr();
+    if (island.rtx_hdr != island_.config().rtx_hdr && !first && s_.island == old.island) {
+        island_.configure(island);  // Windows HDR switched: the same settings, another swap chain
+        rerun_ = true;
+        log(L"native: RTX Video HDR {}", island.rtx_hdr ? L"on again (Windows HDR is on)" : L"skipped: Windows HDR is off");
+    }
     if (first || !(s_.island == old.island)) {
-        island_.configure(s_.island);
+        island_.configure(island);
         rerun_ = true;
         if (!first && !(s_.island.mode == old.island.mode && s_.island.target_lines == old.island.target_lines &&
                         s_.island.rtx_hdr == old.island.rtx_hdr))
@@ -252,7 +260,7 @@ void Renderer::apply_settings(double now) {
                 s_.island.mode == IslandMode::Sr
                     ? std::format(L" (quality {})", widen(scaling_quality_word(s_.island.sr_level)))
                     : std::wstring(),
-                s_.island.rtx_hdr ? L"asked for" : L"off");
+                !s_.island.rtx_hdr ? L"off" : island.rtx_hdr ? L"asked for" : L"skipped (Windows HDR is off)");
     }
     if (first || s_.low_latency != old.low_latency) apply_low_latency(first);
     if (s_.dlss5 && !dlss5_tried_) {
@@ -266,12 +274,18 @@ void Renderer::apply_settings(double now) {
         dlss5_.set_tuning(s_.dlss5_tuning);
         if (!first) {
             tuning_pending_ = true;
-            const Dlss5Tuning &t = s_.dlss5_tuning;
-            log(L"native: DLSS 5 strength {:.2f}, preset {}, style {}, local tone {:.2f}, structure {:.2f}, skin {:.2f}"
-                L"{}{}, colour {:.2f}, UI correction {}, {} pass(es), {} %, HDR white {} nits",
-                t.intensity, t.preset, t.style, t.local_tone, t.structure, t.skin,
-                t.character_mask ? L", character mask" : L"", t.skin_independent ? L"" : L" (follows structure)",
-                t.color, t.ui_correction ? L"on" : L"off", t.passes, t.scale, std::lround(t.white_nits));
+            const Dlss5Tuning &t = s_.dlss5_tuning, &o = old.dlss5_tuning;
+            // Another model, size or number of passes costs the GPU another time: measured again.
+            const bool work = t.preset != o.preset || t.scale != o.scale || t.passes != o.passes;
+            if (work) governor_.forget_stage_time();
+            // A switch or a choice is logged at once; a slider once it has rested (periodic), not
+            // on every step of a drag.
+            if (work || t.style != o.style || t.character_mask != o.character_mask ||
+                t.skin_independent != o.skin_independent || t.ui_correction != o.ui_correction) {
+                log_tuning();
+            } else {
+                tuning_log_due_ = now + kTuningLogRest;
+            }
         }
     }
     if (first || s_.dlss5 != old.dlss5) {
@@ -317,7 +331,18 @@ void Renderer::apply_settings(double now) {
     if (first || s_.framegen_fast != old.framegen_fast) framegen_.set_fast(s_.framegen_fast);
 }
 
+void Renderer::log_tuning() {
+    tuning_log_due_ = 0;
+    const Dlss5Tuning &t = s_.dlss5_tuning;
+    log(L"native: DLSS 5 strength {:.2f}, preset {}, style {}, local tone {:.2f}, structure {:.2f}, skin {:.2f}"
+        L"{}{}, colour {:.2f}, UI correction {}, {} pass(es), {} %, HDR white {} nits",
+        t.intensity, t.preset, t.style, t.local_tone, t.structure, t.skin, t.character_mask ? L", character mask" : L"",
+        t.skin_independent ? L"" : L" (follows structure)", t.color, t.ui_correction ? L"on" : L"off", t.passes, t.scale,
+        std::lround(t.white_nits));
+}
+
 void Renderer::periodic(double now) {
+    if (tuning_log_due_ > 0 && now >= tuning_log_due_) log_tuning();  // a slider has rested
     if (now - last_periodic_ >= 0.5) {
         last_periodic_ = now;
         if (nv_ok_) {
@@ -391,6 +416,9 @@ void Renderer::publish(double now) {
     st.sr_why = island_.sr_why();
     if (!s_.island.rtx_hdr) {
         st.rtx_hdr = "off";
+    } else if (!presenter_.output_hdr()) {
+        st.rtx_hdr = "unavailable";  // skipped: its HDR would only be tone-mapped back down
+        st.rtx_hdr_why = "Windows HDR is off on this display";
     } else if (island_.hdr_ran()) {
         st.rtx_hdr = "on";
     } else if (island_tried_ && !(island_ok_ && island_.processor_ok())) {
@@ -586,6 +614,8 @@ bool Renderer::process(Presenter::Upload &upload) {
                 f.input = island_.record(f);
                 scaled = island_.scaled();
                 island_way_ = island_.way();
+            } else {
+                island_.idle();  // NVIDIA's scaling left: its timings come back once it is quiet
             }
             scaler_.configure(scaled ? ScalerConfig{ScaleMode::Lanczos, 0, s_.scaler.sharpen} : s_.scaler);
             if (scaler_ok_ && scaler_.active()) f.input = scaler_.record(f);
@@ -782,12 +812,16 @@ void Renderer::run() {
                     if (framegen_.active()) {
                         // NVIDIA's quality auto with a smaller model to take: that first, not fewer frames.
                         const bool lighter = framegen_.vfg_lighter();
-                        m = governor_.choose(framegen_.multiplier(), meter_.interval(), refresh_hz_, now, why_, lighter);
-                        const bool strained = why_ == FrameGenGovernor::Why::Gpu && (lighter || m < framegen_.multiplier());
+                        bool gpu_short = false;
+                        m = governor_.choose(framegen_.multiplier(), meter_.interval(), refresh_hz_, now, why_, lighter,
+                                             &gpu_short);
+                        const bool strained = gpu_short && (lighter || why_ == FrameGenGovernor::Why::Gpu);
                         // nvidia_quality = auto: how the pair before went (fg_vfg_auto.h).
                         framegen_.vfg_frame(now, follows ? meter_.interval() : 0, m, strained, dlss5_.active());
                         if (framegen_.take_model_changed()) governor_.forget_gen_time();
-                        if (lighter && m == framegen_.multiplier()) why_ = FrameGenGovernor::Why::None;
+                        // The lighter model is the answer to the GPU: no reason shown while the rate holds.
+                        if (lighter && m == framegen_.multiplier() && why_ == FrameGenGovernor::Why::Gpu)
+                            why_ = FrameGenGovernor::Why::None;
                     }
                     m_now_ = m;
                 }

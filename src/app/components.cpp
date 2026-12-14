@@ -3,6 +3,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <cctype>
 #include <ctime>
 #include <cwctype>
@@ -321,7 +322,10 @@ private:
     std::vector<std::pair<std::wstring, std::wstring>> files_, folders_;
 };
 
-constexpr const char *kDlss5Parts[] ={"feeder", "renodx", "dlssnr", "dlss", "reshade_fxh"};
+constexpr const char *kDlss5Parts[] = {"feeder", "renodx", "dlssnr", "dlss", "reshade_fxh"};
+// The native engine's part of DLSS 5 (Component::Dlss5Runtime): its parts and files.
+constexpr const char *kDlss5RuntimeParts[] = {"dlssnr", "dlss"};
+constexpr const wchar_t *kDlss5RuntimeFiles[] = {L"nvngx_dlssnr.dll", L"nvngx_dlss.dll"};
 
 // ---------------------------------------------------------------- mpv
 
@@ -421,6 +425,69 @@ std::optional<Asset> zip_asset(const Json &release) {
     return std::nullopt;
 }
 
+// A part of DLSS 5 from RHI's mirror (RankFTW/rhi-repo): its release zip.
+struct RhiPart {
+    const char *part;
+    const wchar_t *prefix, *label, *file, *key;
+};
+constexpr RhiPart kRenodxPart{"renodx", L"renodx-dlss5", L"RenoDX-DLSS5", L"renodx-dlss5.addon64", L"renodx"};
+constexpr RhiPart kDlssnrPart{"dlssnr", L"dlssnr", L"DLSS neural rendering", L"nvngx_dlssnr.dll", L"dlssnr"};
+
+using Parts = std::vector<std::pair<std::wstring, Got>>;
+
+// Copies into the stage; any failure (a full disk) stops there.
+bool stage_copy(const std::wstring &from, const std::wstring &to, std::wstring &error) {
+    std::error_code ec;
+    fs::copy_file(from, to, fs::copy_options::overwrite_existing, ec);
+    if (ec) error = L"DLSS 5: could not copy " + fs::path(from).filename().wstring() + L": " + widen(ec.message());
+    return !ec;
+}
+
+// Downloads an RHI part and puts its file into stage. rhi: the mirror's
+// releases, asked for once (only for the newest).
+bool fetch_rhi_part(Fetcher &f, std::optional<Json> &rhi, const RhiPart &part, const std::wstring &stage, Parts &parts,
+                    std::wstring &error) {
+    const Lookup newest = [&](Source &s, std::wstring &e) {
+        if (!rhi) rhi = f.dl().json(kGitHubApi + L"RankFTW/rhi-repo/releases?per_page=100", e);
+        if (!rhi) return false;
+        const Json *release = newest_rhi(*rhi, part.prefix);
+        if (!release) return e = std::wstring(L"no ") + part.prefix + L" release on RankFTW/rhi-repo", false;
+        const auto zip = zip_asset(*release);
+        if (!zip) return e = std::wstring(L"the ") + part.prefix + L" release has no download", false;
+        s = {widen(release->str("tag_name")), zip->url, zip->sha256, zip->size};
+        return true;
+    };
+    Got got;
+    if (!f.fetch(part.part, part.label, newest, got, error)) return false;
+    const std::wstring unpacked = f.work() + L"\\" + part.prefix;
+    if (!unpack(got.file, unpacked, {}, error)) return error = L"DLSS 5: " + error, false;
+    const std::wstring found = find_file(unpacked, part.file);
+    if (found.empty())
+        return error = std::wstring(L"DLSS 5: no ") + part.file + L" in the " + part.label + L" download", false;
+    if (!stage_copy(found, stage + L"\\" + part.file, error)) return false;
+    parts.push_back({part.key, got});
+    return true;
+}
+
+// DLSS itself from NVIDIA's SDK, as published there, signed by NVIDIA, into stage.
+bool fetch_dlss(Fetcher &f, const std::wstring &stage, Parts &parts, std::wstring &error) {
+    const Lookup newest_dlss = [&](Source &s, std::wstring &e) {
+        const auto release = f.dl().json(kGitHubApi + L"NVIDIA/DLSS/releases/latest", e);
+        if (!release) return false;
+        const std::wstring tag = widen(release->str("tag_name"));
+        s = {tag, L"https://github.com/NVIDIA/DLSS/raw/" + tag + L"/lib/Windows_x86_64/rel/nvngx_dlss.dll", "", 0};
+        return true;
+    };
+    Got dlss;
+    if (!f.fetch("dlss", L"NVIDIA DLSS", newest_dlss, dlss, error)) return false;
+    std::wstring signer;
+    if (!signed_by(dlss.file, L"NVIDIA Corporation", signer))
+        return error = L"DLSS 5: nvngx_dlss.dll is not signed by NVIDIA (" + signer + L")", false;
+    if (!stage_copy(dlss.file, stage + L"\\nvngx_dlss.dll", error)) return false;
+    parts.push_back({L"dlss", dlss});
+    return true;
+}
+
 bool install_dlss5(const std::wstring &engine, Fetcher &f, std::wstring &error) {
     // Everything is downloaded and checked into stage first; only then is
     // anything in engine replaced.
@@ -429,18 +496,10 @@ bool install_dlss5(const std::wstring &engine, Fetcher &f, std::wstring &error) 
     const std::wstring shaders = stage + L"\\reshade-shaders\\Shaders";
     std::error_code ec;
     fs::create_directories(shaders + L"\\DLSS5Feeder", ec);
-    std::vector<std::pair<std::wstring, Got>> parts;
+    Parts parts;
     auto fail = [&](const std::wstring &what) {
         error = L"DLSS 5: " + what;
         return false;
-    };
-    // Into the stage; any failure (a full disk) stops here.
-    auto stage_copy = [&](const std::wstring &from, const std::wstring &to) {
-        std::error_code copy_ec;
-        fs::copy_file(from, to, fs::copy_options::overwrite_existing, copy_ec);
-        if (copy_ec) error = L"DLSS 5: could not copy " + fs::path(from).filename().wstring() + L": " +
-                             widen(copy_ec.message());
-        return !copy_ec;
     };
 
     // DLSS5-Feeder: the add-on and its ReShade shader.
@@ -458,54 +517,16 @@ bool install_dlss5(const std::wstring &engine, Fetcher &f, std::wstring &error) 
     const std::wstring addon = find_file(work + L"\\feeder", L"dlss5-feed.addon64");
     const std::wstring feed_fx = find_file(work + L"\\feeder", L"DLSS5_Feed.fx");
     if (addon.empty() || feed_fx.empty()) return fail(L"the DLSS5-Feeder zip is missing its add-on or shader");
-    if (!stage_copy(addon, stage + L"\\dlss5-feed.addon64") ||
-        !stage_copy(feed_fx, shaders + L"\\DLSS5Feeder\\DLSS5_Feed.fx"))
+    if (!stage_copy(addon, stage + L"\\dlss5-feed.addon64", error) ||
+        !stage_copy(feed_fx, shaders + L"\\DLSS5Feeder\\DLSS5_Feed.fx", error))
         return false;
     parts.push_back({L"feeder", feeder});
 
-    // RenoDX-DLSS5 and the neural rendering runtime, from RHI's mirror.
-    struct RhiPart {
-        const char *part;
-        const wchar_t *prefix, *label, *file, *key;
-    };
-    std::optional<Json> rhi;  // its releases, asked for once
-    for (const RhiPart part : {RhiPart{"renodx", L"renodx-dlss5", L"RenoDX-DLSS5", L"renodx-dlss5.addon64", L"renodx"},
-                               RhiPart{"dlssnr", L"dlssnr", L"DLSS neural rendering", L"nvngx_dlssnr.dll", L"dlssnr"}}) {
-        const Lookup newest = [&](Source &s, std::wstring &e) {
-            if (!rhi) rhi = f.dl().json(kGitHubApi + L"RankFTW/rhi-repo/releases?per_page=100", e);
-            if (!rhi) return false;
-            const Json *release = newest_rhi(*rhi, part.prefix);
-            if (!release) return e = std::wstring(L"no ") + part.prefix + L" release on RankFTW/rhi-repo", false;
-            const auto zip = zip_asset(*release);
-            if (!zip) return e = std::wstring(L"the ") + part.prefix + L" release has no download", false;
-            s = {widen(release->str("tag_name")), zip->url, zip->sha256, zip->size};
-            return true;
-        };
-        Got got;
-        if (!f.fetch(part.part, part.label, newest, got, error)) return false;
-        const std::wstring unpacked = work + L"\\" + part.prefix;
-        if (!unpack(got.file, unpacked, {}, error)) return fail(error);
-        const std::wstring found = find_file(unpacked, part.file);
-        if (found.empty()) return fail(std::wstring(L"no ") + part.file + L" in the " + part.label + L" download");
-        if (!stage_copy(found, stage + L"\\" + part.file)) return false;
-        parts.push_back({part.key, got});
-    }
-
-    // DLSS itself from NVIDIA's SDK, as published there, signed by NVIDIA.
-    const Lookup newest_dlss = [&](Source &s, std::wstring &e) {
-        const auto release = f.dl().json(kGitHubApi + L"NVIDIA/DLSS/releases/latest", e);
-        if (!release) return false;
-        const std::wstring tag = widen(release->str("tag_name"));
-        s = {tag, L"https://github.com/NVIDIA/DLSS/raw/" + tag + L"/lib/Windows_x86_64/rel/nvngx_dlss.dll", "", 0};
-        return true;
-    };
-    Got dlss;
-    if (!f.fetch("dlss", L"NVIDIA DLSS", newest_dlss, dlss, error)) return false;
-    std::wstring signer;
-    if (!signed_by(dlss.file, L"NVIDIA Corporation", signer))
-        return fail(L"nvngx_dlss.dll is not signed by NVIDIA (" + signer + L")");
-    if (!stage_copy(dlss.file, stage + L"\\nvngx_dlss.dll")) return false;
-    parts.push_back({L"dlss", dlss});
+    // RenoDX-DLSS5 and the neural rendering runtime, from RHI's mirror; DLSS from NVIDIA.
+    std::optional<Json> rhi;
+    if (!fetch_rhi_part(f, rhi, kRenodxPart, stage, parts, error) ||
+        !fetch_rhi_part(f, rhi, kDlssnrPart, stage, parts, error) || !fetch_dlss(f, stage, parts, error))
+        return false;
 
     // ReShade.fxh, which DLSS5_Feed.fx includes: as of the commit that last
     // changed it (the branch moves on with other files).
@@ -521,7 +542,7 @@ bool install_dlss5(const std::wstring &engine, Fetcher &f, std::wstring &error) 
     };
     Got fxh;
     if (!f.fetch("reshade_fxh", L"ReShade.fxh", newest_fxh, fxh, error)) return false;
-    if (!stage_copy(fxh.file, shaders + L"\\ReShade.fxh")) return false;
+    if (!stage_copy(fxh.file, shaders + L"\\ReShade.fxh", error)) return false;
     parts.push_back({L"reshade_fxh", fxh});
 
     // All there: replace what engine has, all together (EngineSwap). The
@@ -549,6 +570,27 @@ bool install_dlss5(const std::wstring &engine, Fetcher &f, std::wstring &error) 
     for (const auto &[key, got] : parts) record.set(L"dlss5", key, got);
     record.set(L"dlss5", L"installed", today());
     log(L"installed DLSS 5 components");
+    return true;
+}
+
+// The native engine's DLSS 5: the neural rendering runtime and DLSS alone,
+// which it loads itself (src/native/dlss5_stage.cpp); no add-ons, no shaders.
+bool install_dlss5_runtime(const std::wstring &engine, Fetcher &f, std::wstring &error) {
+    const std::wstring stage = f.work() + L"\\dlss5-runtime";
+    std::error_code ec;
+    fs::create_directories(stage, ec);
+    Parts parts;
+    std::optional<Json> rhi;
+    if (!fetch_rhi_part(f, rhi, kDlssnrPart, stage, parts, error) || !fetch_dlss(f, stage, parts, error)) return false;
+    f.dl().step(L"Installing DLSS 5's runtime");
+    EngineSwap swap;
+    for (const wchar_t *file : kDlss5RuntimeFiles) swap.file(stage + L"\\" + file, engine + L"\\" + file);
+    if (!swap.run(error)) return error = L"DLSS 5: " + error, false;
+    // In DLSS 5's section, where the classic engine's parts (if there) keep their lines.
+    Record record(engine);
+    for (const auto &[key, got] : parts) record.set(L"dlss5", key, got);
+    record.set(L"dlss5", L"installed", today());
+    log(L"installed DLSS 5's runtime (the native engine's)");
     return true;
 }
 
@@ -654,9 +696,55 @@ const wchar_t *component_name(Component c) {
     case Component::Mpv: return L"mpv";
     case Component::ReShade: return L"ReShade";
     case Component::Dlss5: return L"DLSS 5";
+    case Component::Dlss5Runtime: return L"DLSS 5's runtime";
     case Component::Vfg: return L"NVIDIA Video Frame Generation";
     }
     return L"?";
+}
+
+bool parse_component(const std::wstring &name, Component &c) {
+    if (name == L"mpv") c = Component::Mpv;
+    else if (name == L"reshade") c = Component::ReShade;
+    else if (name == L"dlss5") c = Component::Dlss5;
+    else if (name == L"dlss5-runtime") c = Component::Dlss5Runtime;
+    else if (name == L"vfg") c = Component::Vfg;
+    else return false;
+    return true;
+}
+
+std::vector<Component> default_components(bool native, bool dlss5, bool vfg) {
+    std::vector<Component> which;
+    if (native) {
+        if (dlss5) which.push_back(Component::Dlss5Runtime);
+    } else {
+        which = {Component::Mpv, Component::ReShade};
+        if (dlss5) which.push_back(Component::Dlss5);
+    }
+    if (vfg) which.push_back(Component::Vfg);
+    return which;
+}
+
+bool setup_needed(bool native, bool mpv_and_reshade, bool dlss5_wanted, bool dlss5_runtime, bool declined) {
+    if (!native) return !mpv_and_reshade;
+    return dlss5_wanted && !dlss5_runtime && !declined;
+}
+
+bool parse_components(const std::wstring &list, std::vector<Component> &out, std::wstring &unknown) {
+    out.clear();
+    for (size_t at = 0; at < list.size();) {
+        size_t comma = list.find(L',', at);
+        if (comma == std::wstring::npos) comma = list.size();
+        const std::wstring name = list.substr(at, comma - at);
+        at = comma + 1;
+        Component c;
+        if (name.empty()) continue;
+        if (!parse_component(name, c)) {
+            unknown = name;
+            return false;
+        }
+        out.push_back(c);
+    }
+    return true;
 }
 
 bool component_installed(const std::wstring &engine_dir, Component c) {
@@ -667,6 +755,10 @@ bool component_installed(const std::wstring &engine_dir, Component c) {
         for (const wchar_t *file : {L"\\dlss5-feed.addon64", L"\\renodx-dlss5.addon64", L"\\nvngx_dlssnr.dll",
                                     L"\\nvngx_dlss.dll", L"\\reshade-shaders\\Shaders\\DLSS5Feeder\\DLSS5_Feed.fx"})
             if (!file_exists(engine_dir + file)) return false;
+        return true;
+    case Component::Dlss5Runtime:
+        for (const wchar_t *file : kDlss5RuntimeFiles)
+            if (!file_exists(engine_dir + L"\\" + file)) return false;
         return true;
     case Component::Vfg:
         for (const wchar_t *file : kVfgFiles)
@@ -764,6 +856,10 @@ bool component_as_tested(const std::wstring &engine_dir, Component c) {
         for (const char *part : kDlss5Parts)
             if (!part_as_tested(engine_dir, part, L"dlss5", widen(part))) return false;
         return true;
+    case Component::Dlss5Runtime:
+        for (const char *part : kDlss5RuntimeParts)
+            if (!part_as_tested(engine_dir, part, L"dlss5", widen(part))) return false;
+        return true;
     case Component::Vfg: return part_as_tested(engine_dir, "vfg", L"vfg", L"");
     }
     return true;
@@ -801,15 +897,22 @@ bool install_components(const std::wstring &engine_dir, const std::vector<Compon
     Fetcher fetcher(dl, versions, work.path());
     log(L"setup: {}", versions == Versions::Tested ? L"the versions this Glasir was tested with"
                                                    : L"the newest versions (--newest)");
+    // DLSS 5 brings its runtime with it: the runtime alone beside it would be downloaded twice.
+    std::vector<Component> todo;
+    for (Component c : which)
+        if (std::find(todo.begin(), todo.end(), c) == todo.end() &&
+            !(c == Component::Dlss5Runtime && std::find(which.begin(), which.end(), Component::Dlss5) != which.end()))
+            todo.push_back(c);
     int index = 0;
-    for (Component c : which) {
-        progress.set_index(++index, int(which.size()));
+    for (Component c : todo) {
+        progress.set_index(++index, int(todo.size()));
         progress.step(std::wstring(L"Getting ") + component_name(c));
         bool ok = false;
         switch (c) {
         case Component::Mpv: ok = install_mpv(engine_dir, fetcher, error); break;
         case Component::ReShade: ok = install_reshade(engine_dir, fetcher, error); break;
         case Component::Dlss5: ok = install_dlss5(engine_dir, fetcher, error); break;
+        case Component::Dlss5Runtime: ok = install_dlss5_runtime(engine_dir, fetcher, error); break;
         case Component::Vfg: ok = install_vfg(engine_dir, fetcher, error); break;
         }
         if (!ok) {

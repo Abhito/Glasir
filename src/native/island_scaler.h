@@ -165,6 +165,9 @@ public:
     // NVIDIA's software ran on a picture lately (the renderer then keeps its
     // stage timings out of the log and IPC: NVIDIA's licences).
     bool nvidia_ran() const { return nvidia_ran_; }
+    // A picture the island had nothing to do with (not active): nvidia_ran()
+    // goes false after as many such pictures as after ones it passed on.
+    void idle();
 
 private:
     bool make_processor(UINT in_w, UINT in_h, UINT out_w, UINT out_h, Encoding in, bool hdr, bool vsr);
@@ -211,6 +214,7 @@ private:
     UINT vp_frame_ = 0;
     bool processor_ok_ = false, processor_failed_ = false;
     std::string processor_why_;
+    std::string processor_init_why_;  // why it cannot run at all (init): what configure() goes back to
 
     std::unique_ptr<fg::Sr> sr_;
     std::unique_ptr<fg::Resample> resample_;

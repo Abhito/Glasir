@@ -436,8 +436,9 @@ dedup_keepalive_ms = 200
 
 [framegen]
 ; 1: frame generation doubles the frame rate (30 -> 60, 60 -> 120) when the
-; display can show it. Needs dedup = 1 and ReShade. F8 toggles it while playing;
-; the menu (Tab) switches it and keeps the choice here.
+; display can show it. Needs dedup = 1 (and ReShade with the classic engine).
+; F8 toggles it while playing; the menu (Tab) switches it and keeps the choice
+; here.
 enabled = 1
 ; How many frames are shown for each of the game's: 2 (30 fps looks like 60),
 ; 3 or 4. When the display cannot show that many, or the GPU cannot finish
@@ -471,7 +472,7 @@ all_frames_when_off = 1
 enabled = auto
 
 [audio]
-; 1: play the card's sound (low latency, through mpv). 0: no sound.
+; 1: play the card's sound (low latency). 0: no sound.
 enabled = 1
 ; The audio input to use. Empty: the card's own (found automatically).
 device =
@@ -491,20 +492,32 @@ auto_delay = 0
 period = minimum
 
 [window]
-; fullscreen (mpv's own full screen, as f or a double-click switches it),
+; fullscreen (full screen: mpv's own with the classic engine, as f or a
+; double-click switches it),
 ; borderless (a window without a frame that fills the screen) or windowed.
 ; The menu (Tab) switches it and keeps the choice here.
 mode = borderless
 ; Full screen on a screen of another shape than the picture (16:9 on an
-; ultrawide). 0: mpv covers the screen, black bars included. 1: mpv's window
-; takes the picture only, black around it, so DLSS 5 and frame generation skip
-; the bars. Some PCs then compose the window (no overlay plane for it):
+; ultrawide), classic engine only (the native engine draws the bars itself
+; and keeps the whole screen). 0: mpv covers the screen, black bars included.
+; 1: mpv's window takes the picture only, black around it, so DLSS 5 and frame
+; generation skip the bars. Some PCs then compose the window (no overlay plane for it):
 ; G-SYNC cannot follow it and frame generation falls short of double. The
 ; menu says when (its fps, and a line under the picture's Display).
 skip_black_bars = 0
 ; 1: show a small status strip (SDR/HDR, fps, G-SYNC) in the top-left corner.
 ; F7 toggles it while playing.
 hud = 0
+
+[engine]
+; What shows the picture. native: Glasir's own Direct3D 12 engine, with
+; DLSS 5, frame generation, the scalings (but cnn and anime4k: FSR 1 there)
+; and the in-game menu (Tab), without mpv or ReShade; only DLSS 5's runtime
+; is downloaded. classic: mpv with ReShade's add-ons, as Glasir up to 0.4
+; showed it (setup then downloads mpv and ReShade); it also plays cards that
+; Media Foundation cannot open (DirectShow only). The window's More options
+; switches it. Glasir.exe --engine classic|native does for one start.
+backend = native
 
 [launcher]
 ; 1: Glasir.exe opens its window first (card, picture, enhancements, sound).

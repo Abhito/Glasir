@@ -16,7 +16,7 @@
 //   scaling, or the capture's before it: [video] enhance_before_upscale).
 // - SDR: the picture (R10G10B10A2, display-referred) is the model's input
 //   as it is, and its output the stage's (the runtime takes R10G10B10A2,
-//   RGBA16F and RGBA8 alike: spike_ngx --format, 2026-12-13). HDR10 (PQ):
+//   RGBA16F and RGBA8 alike: docs/NATIVE-PHASE0.md, A, 2026-12-13). HDR10 (PQ):
 //   the model is trained on display-referred pictures, so the picture goes
 //   through a proxy (CSEncode) and back (CSDecode): see dlss5.hlsl.
 // - DLSSNR.Reset (the model's history starts again) on the first frame, a
@@ -28,7 +28,7 @@
 // - GPU time: timestamps around the motion vectors, the evaluate and the
 //   decode (gpu_timer.h), for the log, the HUD and IPC.
 // - Tuning (Dlss5Tuning: glasir.ini [dlss5], the menu, IPC). What the
-//   runtime is given with every evaluate (spike_ngx --eval, RTX 5070 Ti,
+//   runtime is given with every evaluate (docs/NATIVE-PHASE0.md, A; RTX 5070 Ti,
 //   driver 621.40, the runtime setup downloads, 2026-12-13; the names as
 //   RenoDX-DLSS5's dlssnr.hpp sends them): DLSSNR.Intensity (Strength: 0
 //   gives the picture back to the byte), DLSSNR.Style (0 Default, 1
@@ -205,7 +205,10 @@ private:
     // One dispatch: t0-t3 (null where absent), u0, constants; groups of g x g.
     void dispatch(ID3D12GraphicsCommandList *l, ID3D12PipelineState *pso, ID3D12Resource *const srv[4],
                   ID3D12Resource *uav, const Constants &c, UINT group);
-    void motion(ID3D12GraphicsCommandList *l, const FrameDesc &luma_source, bool pq_source, bool reset, bool still);
+    // still: UI correction's stillness is brought up to this frame, a still
+    // part gaining still_gain (0 to 1: 1 is fully still).
+    void motion(ID3D12GraphicsCommandList *l, const FrameDesc &luma_source, bool pq_source, bool reset, bool still,
+                float still_gain);
     void evaluate_params(ID3D12Resource *color, ID3D12Resource *output, bool reset);
     void release_features(int from);
 
@@ -232,6 +235,7 @@ private:
     int cur_ = 0;               // luma_[cur_] is this frame's pyramid
     int still_cur_ = 0;         // still_[still_cur_] is the newest
     bool still_valid_ = false;
+    double still_time_ = 0;     // capture time of the frame the stillness was last brought up to
     bool have_previous_ = false;
     UINT w_ = 0, h_ = 0, out_w_ = 0, out_h_ = 0;
     UINT failed_w_ = 0, failed_h_ = 0;

@@ -27,6 +27,7 @@ constexpr DXGI_FORMAT kPictureFormat = DXGI_FORMAT_R10G10B10A2_UNORM;
 constexpr DXGI_FORMAT kLumaFormat = DXGI_FORMAT_R16_FLOAT;
 constexpr DXGI_FORMAT kVectorFormat = DXGI_FORMAT_R16G16_FLOAT;
 constexpr DXGI_FORMAT kStillFormat = DXGI_FORMAT_R16_FLOAT;
+constexpr double kStillSeconds = 1.0;  // UI correction: how long a part is still before it counts as still
 constexpr D3D12_RESOURCE_STATES kSrv = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 constexpr D3D12_RESOURCE_STATES kUav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 constexpr UINT kDescriptorsPerDispatch = 5;  // t0-t3, u0
@@ -447,8 +448,9 @@ void Dlss5Stage::dispatch(ID3D12GraphicsCommandList *l, ID3D12PipelineState *pso
 
 // This frame's luma pyramid, and the vectors from it to the frame before's
 // (zero when there is none, or the history starts again).
-// still: UI correction's stillness follows (CSStill).
-void Dlss5Stage::motion(ID3D12GraphicsCommandList *l, const FrameDesc &source, bool pq_source, bool reset, bool still) {
+// still: UI correction's stillness follows (CSStill), by still_gain.
+void Dlss5Stage::motion(ID3D12GraphicsCommandList *l, const FrameDesc &source, bool pq_source, bool reset, bool still,
+                        float still_gain) {
     Texture *cur = luma_[cur_], *prev = luma_[cur_ ^ 1];
     Constants c{};
     c.white_nits = tuning_.white_nits;
@@ -503,7 +505,7 @@ void Dlss5Stage::motion(ID3D12GraphicsCommandList *l, const FrameDesc &source, b
         k.size[0] = now.w;
         k.size[1] = now.h;
         k.mode = search && still_valid_ ? 0u : 1u;
-        k.gain = 1.0f / 30.0f;  // a second of new frames at 30 fps
+        k.gain = still_gain;
         dispatch(l, still_pso_.Get(), srv, now.r.Get(), k, 16);
         to(l, now, kSrv);
         still_cur_ ^= 1;
@@ -626,7 +628,19 @@ FrameDesc Dlss5Stage::record(const StageFrame &f) {
     // At the defaults the last evaluate writes the output itself; else the resolve does.
     const bool direct = !pq && !scaled && tuning_.color >= 0.999f && !tuning_.ui_correction;
     const bool reset = reset_ || !f.enhancer_follows;
+    // The same frame made again for a setting (a slider moved): the stillness
+    // is the frame's and stays as it was; only a new picture or a real reset
+    // (sizes, encoding, a cut) brings it up or starts it again.
+    const bool rerun = !f.enhancer_follows && !reset_ && still_valid_;
     reset_ = false;
+    // A part still for about a second counts as still, whatever the frame
+    // rate (keepalives of a still picture included): the gain is the time
+    // since the stillness was last brought up, a second's worth being 1.
+    float still_gain = 1.0f / 30.0f;  // the first frame: as at 30 fps
+    if (f.capture_time > 0 && still_time_ > 0 && f.capture_time > still_time_)
+        still_gain = float(std::min(f.capture_time - still_time_, 0.25) / kStillSeconds);
+    const bool still = tuning_.ui_correction && !rerun;
+    if (still) still_time_ = f.capture_time;
     ID3D12GraphicsCommandList *l = gpu.list();
     const bool timed = timer_.begin(gpu);
     if (timed) timer_.stamp(l, 0);
@@ -651,7 +665,7 @@ FrameDesc Dlss5Stage::record(const StageFrame &f) {
         color.height = h_;
         color.encoding = Encoding::Sdr;
     }
-    motion(l, color, false, reset, tuning_.ui_correction);
+    motion(l, color, false, reset, still, still_gain);
     if (timed) timer_.stamp(l, 1);
 
     // The evaluates: pass k reads pass k - 1's picture. f.input is in

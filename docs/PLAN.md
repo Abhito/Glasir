@@ -6,6 +6,9 @@ Decisions made 2026-10-31. This file is the reference for what v1 is and is not.
 Status (2026-11-01): all eight porting steps below are done; v1 is complete
 and not yet released.
 
+Status (2026-12-13): the native engine (below, "Native engine") is the
+default; mpv + ReShade stay as the classic engine.
+
 ## Goal
 
 Let people play modern consoles (PS5, Switch 2, Xbox Series, ...) through a
@@ -18,7 +21,10 @@ credit. MPV-SW-Capture stays the owner's daily app until this one replaces it.
 ## Platform
 
 - Windows 11 only (for now).
-- Engine: mpv + ReShade add-ons (kept for v1; a native renderer may come later).
+- Engine: Glasir's own Direct3D 12 engine (`src/native`, the default since
+  2026-12-13: `[engine] backend = native`); mpv + ReShade add-ons as the
+  classic engine (`backend = classic`, `--engine classic`), for ArtCNN /
+  Anime4K and cards offered through DirectShow only.
 - One GPU. Second-GPU offload (frame gen / depth on another GPU) is a later add-on.
   *(Frame generation on a second GPU was measured 2026-11-17 and not built:
   docs/FRAMEGEN-LEARNINGS.md, section 8.1.)*
@@ -127,12 +133,38 @@ old FSR1/NVScaler shader presets of MSC, TyRaS's version check, recording
 gave DLSS5_Feed its motion vectors up to 0.1.3; DLSS5-Feeder 2.0 makes its own) and its extras
 beyond what DLSS5_Feed needs.
 
+## Native engine
+
+Phase 0 (three spikes, measured 2026-12-12, docs/NATIVE-PHASE0.md: DLSS 5
+hosted directly through a relay named `nvngx.dll`, a D3D12 presenter with
+independent flip and G-SYNC over the whole monitor, a zero-copy D3D11
+island for the driver's VSR and NVIDIA's SDK); built in phases 1-3 and made
+the default 2026-12-13 (`src/native/native.h` describes it).
+
+- What it does: the capture's frames come through the same capture thread
+  and FrameSlot; a Direct3D 12 presenter draws them into their rectangle
+  with black bars of its own (the window keeps the whole monitor, so no
+  `skip_black_bars`), a render thread runs the stages (scaling: Lanczos,
+  FSR 1, RCAS, Supersample; NVIDIA's VSR / SR and RTX Video HDR on the D3D11
+  island, G-SYNC kept; DLSS 5 through Glasir's own NGX calls; fg_interp or
+  NVIDIA Video Frame Generation; NVIDIA Reflex), and the menu (tabs: Quick,
+  DLSS 5 with its tuning, Frame gen & scaling, Display & sound), toasts,
+  HUD and screenshots are its own. An IPC server on Glasir's pipe answers
+  enough of mpv's protocol for the tools (`tools/native_smoke.py`).
+- What it needs: DLSS 5's runtime only (`nvngx_dlssnr.dll`,
+  `nvngx_dlss.dll`: setup's `dlss5-runtime`, offered on the first start on
+  an RTX 30, 40 or 50); no mpv, ReShade, DLSS5-Feeder or RenoDX.
+- Classic only: ArtCNN and Anime4K (FSR 1 in the native engine), and cards
+  offered through DirectShow only (played by the classic engine when mpv is
+  there, else Glasir says how to switch).
+
 ## Third-party components
 
 Nothing third-party that is restricted goes into the repo or our release zip.
 Glasir's setup (in Glasir.exe) fetches on the user's PC, each in the version
 that Glasir was tested with (`src/app/components.json`, since 2026-11-14;
-before, the newest of each):
+before, the newest of each). The native engine needs only DLSS 5's runtime
+(nvngx_dlssnr.dll and nvngx_dlss.dll); the rest is the classic engine's:
 
 | Component | Source |
 |---|---|

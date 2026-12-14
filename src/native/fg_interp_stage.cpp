@@ -282,7 +282,8 @@ bool FgInterpStage::generate(Gpu &gpu, float t, int index, int multiplier, Frame
             else if (vfg_busy_ >= 0)
                 vfg_busy_ += after - before;
         } else {
-            // The target is as it was: fg_interp draws this one, and the filter is made again at the next.
+            // The target is as it was: fg_interp draws this one and the ones after. The filter is
+            // not made again at this size; another size, model or method tries it again (use_vfg).
             vfg_->release();
             vfg_failed_ = true;
             vfg_failed_w_ = w_;

@@ -74,6 +74,7 @@ bool IslandScaler::init(ID3D12Device *device, std::string &why) {
     } else {
         processor_ok_ = true;
     }
+    processor_init_why_ = processor_why_;
     sr_folder_ = nvidia_runtime_folder();
     sr_installed_ = vendor == 0x10DE && fg::Sr::runtime_present(sr_folder_);
     if (vendor != 0x10DE)
@@ -85,8 +86,9 @@ bool IslandScaler::init(ID3D12Device *device, std::string &why) {
 }
 
 void IslandScaler::configure(const IslandConfig &c) {
-    if (!(c == config_)) {  // what failed is tried again
+    if (!(c == config_)) {  // what failed is tried again, and why it failed is no longer said
         processor_failed_ = false;
+        processor_why_ = processor_init_why_;
         sr_failed_w_ = sr_failed_h_ = 0;
     }
     config_ = c;
@@ -252,6 +254,11 @@ bool IslandScaler::run_processor(ID3D11Texture2D *source, ID3D11Texture2D *targe
         return false;
     }
     return true;
+}
+
+void IslandScaler::idle() {
+    ++frames_;
+    if (frames_ - last_nvidia_ > kNvidiaQuiet) nvidia_ran_ = false;
 }
 
 FrameDesc IslandScaler::record(const StageFrame &f) {

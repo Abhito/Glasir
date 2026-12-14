@@ -121,6 +121,13 @@ void pacing_tests() {
     for (int i = 0; i < 9; ++i) lighter.add_gen_time(0.030);
     expect(lighter.choose(2, I, 120, 0, why, true) == 2 && why == Why::Gpu,
            "governor: a generator with a lighter model keeps 2x and is told the GPU is behind");
+    {
+        FrameGenGovernor shown;
+        for (int i = 0; i < 9; ++i) shown.add_gen_time(0.030);
+        bool short_of_gpu = false;
+        expect(shown.choose(4, 1.0 / 60, 120, 0, why, true, &short_of_gpu) == 2 && why == Why::Display && short_of_gpu,
+               "governor: a lighter model held by the display: the display is the reason, the GPU short too");
+    }
     expect(lighter.choose(2, I, 120, 0.1, why, false) == 1 && why == Why::Gpu, "governor: ... without one, it pauses");
     lighter.forget_gen_time();
     expect(close_to(lighter.gen_time(), 0), "governor: forget_gen_time (another model) measures again");
@@ -350,7 +357,10 @@ int main() {
 
     Settings s;
     std::wstring error;
-    expect(s.engine == Settings::Engine::Classic, "engine.backend defaults to classic");
+    expect(s.engine == Settings::Engine::Native, "engine.backend defaults to native");
+    expect(std::string(default_settings_text()).find("\n[engine]\n") != std::string::npos &&
+               std::string(default_settings_text()).find("\nbackend = native\n") != std::string::npos,
+           "the default glasir.ini: [engine] backend = native");
     expect(apply_override(s, L"engine.backend=native", error) && s.engine == Settings::Engine::Native,
            "engine.backend=native");
     expect(apply_override(s, L"engine.backend=classic", error) && s.engine == Settings::Engine::Classic,
@@ -480,8 +490,8 @@ int main() {
         expect(st == 0.6f && sk == 0.6f, "skin steering: skin follows structure when not independent");
     }
     Settings peeked;
-    expect(peek_settings(L"C:\\nonexistent-glasir-dir\\glasir.ini", {L"engine.backend=native", L"bad"}, peeked) &&
-               peeked.engine == Settings::Engine::Native && GetFileAttributesW(L"C:\\nonexistent-glasir-dir") ==
+    expect(peek_settings(L"C:\\nonexistent-glasir-dir\\glasir.ini", {L"engine.backend=classic", L"bad"}, peeked) &&
+               peeked.engine == Settings::Engine::Classic && GetFileAttributesW(L"C:\\nonexistent-glasir-dir") ==
                                                                 INVALID_FILE_ATTRIBUTES,
            "peek_settings: a missing file is not written, overrides apply");
 

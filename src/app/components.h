@@ -7,6 +7,8 @@
 //   DLSS 5     DLSS5-Feeder (jlrouzies-fr), RenoDX-DLSS5 and       engine\...
 //              nvngx_dlssnr.dll (RHI's mirror, RankFTW/rhi-repo),
 //              nvngx_dlss.dll (NVIDIA/DLSS), ReShade.fxh
+//   DLSS 5's runtime, for the native engine: nvngx_dlssnr.dll and
+//              nvngx_dlss.dll alone (the same two as in DLSS 5)  engine\...
 //   NVIDIA Video Frame Generation and Video Super Resolution, only when the
 //              user asks and has accepted NVIDIA's licences: the Video
 //              Effects SDK's runtime,
@@ -34,14 +36,31 @@
 
 namespace glasir {
 
-enum class Component { Mpv, ReShade, Dlss5, Vfg };
+// Dlss5 is the classic engine's set (the add-ons and the runtime);
+// Dlss5Runtime the two NVIDIA DLLs the native engine loads itself, a part of
+// Dlss5 (installing Dlss5 installs it too).
+enum class Component { Mpv, ReShade, Dlss5, Dlss5Runtime, Vfg };
 
 const wchar_t *component_name(Component c);
+// --setup --components' name: mpv, reshade, dlss5, dlss5-runtime, vfg. False if unknown.
+bool parse_component(const std::wstring &name, Component &c);
 bool component_installed(const std::wstring &engine_dir, Component c);
 // NVIDIA's Video Super Resolution is in engine\nvidia-vfg (video.scaling =
 // nvidia): it comes with the Vfg component, from the same package, but an
 // install made before Glasir had it lacks its two files.
 bool nvidia_sr_installed(const std::wstring &engine_dir);
+// What --setup --no-dialogs downloads without --components. The native
+// engine: DLSS 5's runtime where DLSS 5 runs (dlss5); the classic engine:
+// mpv, ReShade and, where DLSS 5 runs, DLSS 5 (the add-ons and the runtime).
+// vfg: NVIDIA's package is there (its licences accepted then): kept up to date.
+std::vector<Component> default_components(bool native, bool dlss5, bool vfg);
+// Whether a start asks for downloads before it plays. The classic engine:
+// without mpv or ReShade. The native engine needs neither: only when DLSS 5
+// is wanted on a GPU that runs it, its runtime is missing, and the offer was
+// not turned down before (the window's Download DLSS 5 stays).
+bool setup_needed(bool native, bool mpv_and_reshade, bool dlss5_wanted, bool dlss5_runtime, bool declined);
+// --components' comma-separated names: false with the name not known.
+bool parse_components(const std::wstring &list, std::vector<Component> &out, std::wstring &unknown);
 // "name version" lines from components.ini, for the log.
 std::vector<std::wstring> installed_versions(const std::wstring &engine_dir);
 

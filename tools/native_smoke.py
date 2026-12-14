@@ -1440,6 +1440,13 @@ def check_rtx(a):
         if now[1] == 'on' and len(shots) < 1 and t > 2:
             shots.append(take_screenshot(r))
         time.sleep(0.2)
+    if windows_hdr != 'on':
+        # An SDR swap chain: RTX Video HDR is skipped (its HDR would only be tone-mapped back down).
+        code = r.finish()
+        skipped = all(c[1][1] == 'unavailable' and c[1][2] == 'sdr' for c in changes)
+        good = skipped and clean_exit(code)
+        print(f'  Windows HDR off: RTX Video HDR skipped throughout: {skipped}; exit {code}: {"ok" if good else "FAIL"}')
+        return good
     # RTX Video HDR and VSR in one pass: the 1280x720 capture in a 1920x1080 window, at the next SDR part.
     r.ipc('script-message', 'glasir-scaling', 'vsr')
     r.ipc('set_property', 'geometry', '1920x1080')

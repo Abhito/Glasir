@@ -862,6 +862,14 @@ int main() {
             }
         expect(component_as_tested(engine, Component::Dlss5),
                "DLSS 5: every part in its tested version (LumeniteFX, from before, does not count)");
+        expect(component_as_tested(engine, Component::Dlss5Runtime),
+               "DLSS 5's runtime: its two parts in DLSS 5's section, tested");
+        if (const Pin *pin = tested.find("dlss")) {
+            set(L"dlss5", L"dlss", L"v0.0.1");
+            expect(!component_as_tested(engine, Component::Dlss5Runtime) && pin,
+                   "DLSS 5's runtime: another nvngx_dlss.dll is not the tested one");
+            set(L"dlss5", L"dlss", pin->version);
+        }
         bool hidden = true, shown = false;
         for (const auto &line : installed_versions(engine)) {
             hidden = hidden && line.find(L"https://") == std::wstring::npos && line.find(widen(sha)) == std::wstring::npos;
@@ -869,6 +877,48 @@ int main() {
         }
         expect(hidden && shown, "installed versions: no addresses or SHA-256s, the stand-in said");
         DeleteFileW(ini.c_str());
+        RemoveDirectoryW(engine.c_str());
+    }
+    {
+        // What setup downloads, by engine (the native engine needs neither mpv nor ReShade).
+        using C = Component;
+        expect(default_components(true, true, false) == std::vector<C>{C::Dlss5Runtime},
+               "setup, native engine: DLSS 5's runtime only");
+        expect(default_components(true, false, false).empty(), "setup, native engine without an RTX 30-50: nothing");
+        expect(default_components(true, true, true) == std::vector<C>{C::Dlss5Runtime, C::Vfg},
+               "setup, native engine: NVIDIA's package kept up to date when there");
+        expect(default_components(false, true, false) == std::vector<C>{C::Mpv, C::ReShade, C::Dlss5},
+               "setup, classic engine: mpv, ReShade and DLSS 5 as before");
+        expect(default_components(false, false, false) == std::vector<C>{C::Mpv, C::ReShade},
+               "setup, classic engine without an RTX 30-50: mpv and ReShade");
+        expect(!setup_needed(true, false, false, false, false), "first start, native: nothing needed without DLSS 5");
+        expect(setup_needed(true, false, true, false, false), "first start, native: DLSS 5's runtime offered");
+        expect(!setup_needed(true, false, true, true, false), "first start, native: the runtime is there");
+        expect(!setup_needed(true, false, true, false, true), "first start, native: turned down before, not asked");
+        expect(setup_needed(false, false, false, true, true), "first start, classic: mpv and ReShade missing");
+        expect(!setup_needed(false, true, true, false, false), "first start, classic: mpv and ReShade there");
+        std::vector<C> listed;
+        std::wstring unknown;
+        expect(parse_components(L"mpv,reshade,dlss5", listed, unknown) &&
+                   listed == std::vector<C>{C::Mpv, C::ReShade, C::Dlss5},
+               "--components mpv,reshade,dlss5");
+        expect(parse_components(L"dlss5-runtime,vfg", listed, unknown) &&
+                   listed == std::vector<C>{C::Dlss5Runtime, C::Vfg},
+               "--components dlss5-runtime,vfg");
+        expect(!parse_components(L"mpv,obs", listed, unknown) && unknown == L"obs", "--components with an unknown name");
+    }
+    {
+        // The native engine's DLSS 5 is two files; the classic engine's needs its add-ons too.
+        wchar_t tmp[MAX_PATH];
+        GetTempPathW(MAX_PATH, tmp);
+        const std::wstring engine = std::wstring(tmp) + L"glasir_test_runtime";
+        CreateDirectoryW(engine.c_str(), nullptr);
+        expect(!component_installed(engine, Component::Dlss5Runtime), "DLSS 5's runtime: not there");
+        for (const wchar_t *f : {L"\\nvngx_dlssnr.dll", L"\\nvngx_dlss.dll"})
+            std::ofstream(engine + f, std::ios::binary) << "x";
+        expect(component_installed(engine, Component::Dlss5Runtime) && !component_installed(engine, Component::Dlss5),
+               "DLSS 5's runtime: its two DLLs, without the classic engine's add-ons");
+        for (const wchar_t *f : {L"\\nvngx_dlssnr.dll", L"\\nvngx_dlss.dll"}) DeleteFileW((engine + f).c_str());
         RemoveDirectoryW(engine.c_str());
     }
     // Auto audio delay, status HUD, and Windows HDR state helper.

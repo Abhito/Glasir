@@ -1,19 +1,22 @@
 // SPDX-License-Identifier: MIT
-// Glasir.exe: reads glasir.ini, opens the capture card, starts mpv and passes
-// the card's frames to it.
+// Glasir.exe: reads glasir.ini, opens the capture card and shows its frames:
+// with its own Direct3D 12 engine (native, the default) or through mpv
+// (classic).
 //
 // Media Foundation first: Glasir reads the card's frames (NV12, YUY2 or UYVY
-// for SDR, 10-bit P010 for HDR) and writes them, tightly packed, to mpv's
-// standard input, minus repeats with dedup. That is what frame generation
-// needs. Cards Media Foundation cannot use fall back to mpv's own DirectShow
-// input: every frame, no dedup, no frame generation.
+// for SDR, 10-bit P010 for HDR), minus repeats with dedup, and hands them to
+// the native engine or writes them, tightly packed, to mpv's standard input.
+// That is what frame generation needs. Cards Media Foundation cannot use fall
+// back to mpv's own DirectShow input (classic engine only: the native engine
+// plays them through mpv when it is downloaded): every frame, no dedup, no
+// frame generation.
 //
 // Usage:
 //   Glasir.exe [--play] [--engine classic|native] [--settings FILE] [--set section.key=value ...] [--no-dialogs]
 //   Glasir.exe --input-raw FILE|- [--raw-format nv12|p010|yuy2|uyvy] --set capture.width=W ...
 //   Glasir.exe --list
 //   Glasir.exe --version
-//   Glasir.exe --setup [--components mpv,reshade,dlss5,vfg] [--newest] [--no-dialogs]
+//   Glasir.exe --setup [--components mpv,reshade,dlss5,dlss5-runtime,vfg] [--newest] [--no-dialogs]
 //                      [--accept-nvidia-licence]
 //   Glasir.exe --update [--no-dialogs]
 //   Glasir.exe --update-from Glasir-x.y.z.zip [--no-dialogs]
@@ -24,19 +27,22 @@
 // set), for testing the same path without one.
 //
 // --engine (or glasir.ini's [engine] backend) says what shows the picture:
-// classic, the default, is mpv with ReShade's add-ons; native is Glasir's own
-// Direct3D 12 presenter (src/native/native.h), a preview with its own
-// scaling, DLSS 5 and frame generation, without NVIDIA's scaling and frame
-// generation yet. Both get the frames from the same capture thread.
+// native, the default, is Glasir's own Direct3D 12 presenter
+// (src/native/native.h) with its scaling, DLSS 5 hosted directly and frame
+// generation; classic is mpv with ReShade's add-ons. Both get the frames
+// from the same capture thread.
 //
 // Glasir.exe opens its window first (launcher.cpp) unless glasir.ini says
 // [launcher] show = 0 (Shift held at start shows it anyway), --play is given,
 // or nothing may be shown (--no-dialogs, --input-raw).
 //
 // --setup downloads (or updates) the programs Glasir runs on: it asks which,
-// or with --no-dialogs takes --components (default: mpv, ReShade, and DLSS 5
-// if it is there already or the GPU is an RTX 30, 40 or 50). The first start
-// does the same when mpv or ReShade is missing. What is downloaded is the
+// or with --no-dialogs takes --components (default, native engine: DLSS 5's
+// runtime, nvngx_dlssnr.dll and nvngx_dlss.dll, if it is there already or
+// the GPU is an RTX 30, 40 or 50; classic engine: mpv, ReShade, and DLSS 5's
+// add-ons and runtime on such a GPU). The first start does the same when the
+// classic engine lacks mpv or ReShade, and offers the native engine's DLSS 5
+// runtime once where it would run (components.h). What is downloaded is the
 // version of each this Glasir was tested with (components.h); --newest takes
 // the newest instead, to try before it is made the tested one.
 // vfg is NVIDIA Video Frame Generation, with NVIDIA's Video Super Resolution
@@ -646,53 +652,73 @@ std::wstring capture_end_error(HRESULT ended, const std::wstring &device) {
 
 enum class SetupResult { Play, Stop, Failed };
 
-// Downloads what Glasir runs on: when mpv or ReShade is missing, or with
-// --setup (which then ends Glasir). Play: go on (with what is there).
-SetupResult setup(const Args &args, const std::wstring &dir, const std::wstring &engine, bool native = false) {
-    // The native engine plays without mpv and ReShade: nothing is asked for unless --setup.
-    const bool need = !native && (!component_installed(engine, Component::Mpv) ||
-                                  !component_installed(engine, Component::ReShade));
+// Whether the native engine's offer of DLSS 5's runtime was turned down
+// (engine\components.ini [setup] dlss5_declined): a start does not ask again,
+// the window's Download DLSS 5 still offers it.
+bool dlss5_declined(const std::wstring &engine) {
+    return GetPrivateProfileIntW(L"setup", L"dlss5_declined", 0, (engine + L"\\components.ini").c_str()) != 0;
+}
+
+// Downloads what Glasir runs on: what the engine in use needs to start
+// (setup_needed: the classic engine's mpv and ReShade, the native engine's
+// DLSS 5 runtime offered once), or with --setup (which then ends Glasir).
+// want: glasir.ini as this start reads it (engine, DLSS 5). Play: go on
+// (with what is there).
+SetupResult setup(const Args &args, const std::wstring &dir, const std::wstring &engine, const Settings &want) {
+    const bool native = want.engine == Settings::Engine::Native;
+    const bool runs_dlss5 = dlss5_gpu(display_gpu());
+    const bool dlss5_wanted =
+        want.dlss5 == Settings::Dlss5::On || (want.dlss5 == Settings::Dlss5::Auto && runs_dlss5);
+    const bool need = setup_needed(native,
+                                   component_installed(engine, Component::Mpv) &&
+                                       component_installed(engine, Component::ReShade),
+                                   dlss5_wanted, component_installed(engine, Component::Dlss5Runtime),
+                                   dlss5_declined(engine));
     if (!args.setup && !need) return SetupResult::Play;
-    const bool dlss5_default = component_installed(engine, Component::Dlss5) || dlss5_gpu(display_gpu());
+    const bool dlss5_default = component_installed(engine, native ? Component::Dlss5Runtime : Component::Dlss5) ||
+                               (runs_dlss5 && want.dlss5 != Settings::Dlss5::Off);
     std::vector<Component> which;
     if (!args.dialogs) {
         // Nothing is downloaded unasked when no one can be asked.
         if (!args.setup) return SetupResult::Play;
         if (args.components.empty()) {
-            which = {Component::Mpv, Component::ReShade};
-            if (dlss5_default) which.push_back(Component::Dlss5);
-            // Asked for before, with NVIDIA's licences accepted then.
-            if (component_installed(engine, Component::Vfg)) which.push_back(Component::Vfg);
-        }
-        for (size_t at = 0; at < args.components.size();) {
-            size_t comma = args.components.find(L',', at);
-            if (comma == std::wstring::npos) comma = args.components.size();
-            const std::wstring name = args.components.substr(at, comma - at);
-            at = comma + 1;
-            if (name == L"mpv") which.push_back(Component::Mpv);
-            else if (name == L"reshade") which.push_back(Component::ReShade);
-            else if (name == L"dlss5") which.push_back(Component::Dlss5);
-            else if (name == L"vfg") {
-                if (!args.accept_nvidia) {
-                    report(L"vfg is NVIDIA Video Frame Generation and Video Super Resolution, under NVIDIA's licences (the NVIDIA Software License "
-                           L"Agreement, the Product-Specific Terms for NVIDIA AI Products and the NVIDIA Open Model "
-                           L"License, on nvidia.com/en-us/agreements). Add --accept-nvidia-licence if you accept them.");
-                    return SetupResult::Failed;
-                }
-                which.push_back(Component::Vfg);
-            } else {
-                report(L"Unknown component " + name + L" (mpv, reshade, dlss5 or vfg).");
-                return SetupResult::Failed;
+            // Vfg: asked for before, with NVIDIA's licences accepted then.
+            which = default_components(native, dlss5_default, component_installed(engine, Component::Vfg));
+            if (which.empty()) {
+                print(L"Nothing to download: the native engine needs no other program, and DLSS 5 needs an NVIDIA "
+                      L"RTX 30, 40 or 50 series GPU. --components mpv,reshade,dlss5 downloads the classic engine's.\n",
+                      false);
+                return SetupResult::Stop;
             }
         }
+        std::wstring unknown;
+        std::vector<Component> listed;
+        if (!parse_components(args.components, listed, unknown)) {
+            report(L"Unknown component " + unknown + L" (mpv, reshade, dlss5, dlss5-runtime or vfg).");
+            return SetupResult::Failed;
+        }
+        if (std::find(listed.begin(), listed.end(), Component::Vfg) != listed.end() && !args.accept_nvidia) {
+            report(L"vfg is NVIDIA Video Frame Generation and Video Super Resolution, under NVIDIA's licences (the NVIDIA Software License "
+                   L"Agreement, the Product-Specific Terms for NVIDIA AI Products and the NVIDIA Open Model "
+                   L"License, on nvidia.com/en-us/agreements). Add --accept-nvidia-licence if you accept them.");
+            return SetupResult::Failed;
+        }
+        which.insert(which.end(), listed.begin(), listed.end());
     } else {
         SetupChoice choice;
         choice.first_run = !args.setup;
+        choice.native = native;
         choice.dlss5_checked = dlss5_default;
         choice.notices_file = dir + L"\\THIRD-PARTY-NOTICES.md";
         const auto chosen = ask_setup(choice);
         if (!chosen) {
             log(L"setup: not now");
+            if (native && !args.setup) {
+                // Not asked again at the next start: the window offers it.
+                CreateDirectoryW(engine.c_str(), nullptr);
+                WritePrivateProfileStringW(L"setup", L"dlss5_declined", L"1", (engine + L"\\components.ini").c_str());
+                return SetupResult::Play;
+            }
             return args.setup || !component_installed(engine, Component::Mpv) ? SetupResult::Stop : SetupResult::Play;
         }
         which = *chosen;
@@ -712,7 +738,8 @@ SetupResult setup(const Args &args, const std::wstring &dir, const std::wstring 
             else report(text);
         }
         if (args.setup) return error == L"cancelled" ? SetupResult::Stop : SetupResult::Failed;
-        return component_installed(engine, Component::Mpv) ? SetupResult::Play : SetupResult::Stop;
+        // The native engine plays without DLSS 5; the classic one not without mpv.
+        return native || component_installed(engine, Component::Mpv) ? SetupResult::Play : SetupResult::Stop;
     }
     if (args.setup) {
         if (args.dialogs) {
@@ -907,17 +934,15 @@ void stop_reader(std::thread &reader, Source &src, FrameSlot &slot, bool &stuck)
     }
 }
 
-// Whether this start plays with the native engine: --engine, else glasir.ini
-// with its --set overrides (read again by run(); this is for setup, which
-// comes first).
-bool native_wanted(const Args &args) {
-    Settings::Engine e = Settings::Engine::Classic;
-    if (!args.engine.empty()) return parse_engine(args.engine, e) && e == Settings::Engine::Native;
+// glasir.ini with its --set overrides and --engine, for setup, which comes
+// first (run() reads it again): which engine, and DLSS 5.
+Settings wanted_settings(const Args &args) {
     // A look only: nothing written (setup may be what makes the folder),
     // nothing logged twice (run() reads it again and logs what is unknown).
     Settings s;
     peek_settings(args.settings_path.empty() ? app_dir() + L"\\glasir.ini" : args.settings_path, args.overrides, s);
-    return s.engine == Settings::Engine::Native;
+    if (!args.engine.empty()) parse_engine(args.engine, s.engine);
+    return s;
 }
 
 // engine.backend = native: the native engine shows the frames (native.h).
@@ -925,9 +950,10 @@ bool native_wanted(const Args &args) {
 // generation's link. Returns the exit code; errors go to report().
 int play_native(const Settings &s, Source &src, const MpvPlan &plan, PictureMode mode, const std::wstring &dir,
                 const std::wstring &settings_path, HANDLE quit_event, bool &stuck, bool &restart) {
-    if (!src.raw) {
+    if (!src.raw) {  // run() plays it with the classic engine when mpv is there
         report(L"The native engine reads capture cards through Media Foundation, and \"" + src.device_name +
-               L"\" is offered through DirectShow only. Set [engine] backend = classic in glasir.ini.");
+               L"\" is offered through DirectShow only. Pick Engine: Classic (mpv) under More options in Glasir's "
+               L"window (it downloads mpv and ReShade), or set [engine] backend = classic in glasir.ini.");
         return 1;
     }
     const bool live = src.layout.format == PixelFormat::P010;
@@ -1083,13 +1109,13 @@ int run(const Args &args, bool again, bool &stuck, bool &restart) {
     }
 
     const std::wstring engine = dir + L"\\engine";
-    switch (setup(args, dir, engine, native_wanted(args))) {
+    switch (setup(args, dir, engine, wanted_settings(args))) {
     case SetupResult::Play: break;
     case SetupResult::Stop: return 0;
     case SetupResult::Failed: return 1;
     }
     for (const auto &line : installed_versions(engine)) log(L"{}", line);
-    for (Component c : {Component::Mpv, Component::ReShade, Component::Dlss5, Component::Vfg})
+    for (Component c : {Component::Mpv, Component::ReShade, Component::Dlss5, Component::Dlss5Runtime, Component::Vfg})
         if (component_installed(engine, c) && !component_as_tested(engine, c))
             log(L"{} is not the version this Glasir was tested with (Update in Glasir's window installs it)",
                 component_name(c));
@@ -1107,7 +1133,7 @@ int run(const Args &args, bool again, bool &stuck, bool &restart) {
             return 2;
         }
     if (!args.engine.empty()) parse_engine(args.engine, s.engine);
-    const bool native = s.engine == Settings::Engine::Native;
+    bool native = s.engine == Settings::Engine::Native;
     if (g_found_hdr) s.auto_found_hdr = *g_found_hdr;
     // As glasir.ini says; open_source makes s.hdr what the frames are shown as.
     PictureMode mode = s.hdr_auto ? PictureMode::Auto : s.hdr ? PictureMode::Hdr : PictureMode::Sdr;
@@ -1126,32 +1152,36 @@ int run(const Args &args, bool again, bool &stuck, bool &restart) {
     CreateDirectoryW(plan.screenshot_dir.c_str(), nullptr);
     const GpuInfo gpu = display_gpu();
     plan.vsr = vsr_kind(gpu);
-    if (native) {
-        log(L"engine: native (Direct3D 12)");
-    } else if (reshade_installed(engine)) {
-        // DLSS 5: auto runs it on an RTX 30, 40 or 50 GPU; on tries any GPU.
-        const bool installed = dlss5_installed(engine);
-        const bool loaded = installed && (s.dlss5 == Settings::Dlss5::On || dlss5_gpu(gpu));
-        const bool dlss5 = loaded && s.dlss5 != Settings::Dlss5::Off;
-        write_reshade_config(engine, s, loaded, dlss5);
-        log(L"ReShade: on; frame generation {}{}", s.framegen ? L"on" : L"off",
-            s.framegen && !s.dedup ? L" but needs dedup = 1: it stays off" : L"");
-        if (s.framegen && s.framegen_nvidia)
-            log(L"frame generation by NVIDIA Video Frame Generation{}",
-                !component_installed(engine, Component::Vfg)
-                    ? L": not downloaded (Glasir's window offers it), Glasir's own makes the frames"
-                    : !vfg_gpu(gpu) ? L": it needs an RTX 40 or 50 series GPU, Glasir's own makes the frames" : L"");
-        std::wstring why;
-        if (!installed)
-            why = L" (not downloaded; \"Glasir.exe --setup\" offers it)";
-        else if (loaded && !dlss5)
-            why = L" (glasir.ini; the menu can switch it on)";
-        else if (!dlss5)
-            why = L" (needs an RTX 30, 40 or 50 series GPU; [dlss5] enabled = on tries anyway)";
-        log(L"DLSS 5: {}{}; GPU: {}", dlss5 ? L"on" : L"off", why, gpu.found ? gpu.name : L"unknown");
-    } else {
-        log(L"ReShade is not in {}: no frame generation or DLSS 5", engine);
-    }
+    // The classic engine's ReShade.ini: before mpv starts (and when a card
+    // the native engine cannot read falls back to it).
+    auto configure_classic = [&] {
+        if (reshade_installed(engine)) {
+            // DLSS 5: auto runs it on an RTX 30, 40 or 50 GPU; on tries any GPU.
+            const bool installed = dlss5_installed(engine);
+            const bool loaded = installed && (s.dlss5 == Settings::Dlss5::On || dlss5_gpu(gpu));
+            const bool dlss5 = loaded && s.dlss5 != Settings::Dlss5::Off;
+            write_reshade_config(engine, s, loaded, dlss5);
+            log(L"ReShade: on; frame generation {}{}", s.framegen ? L"on" : L"off",
+                s.framegen && !s.dedup ? L" but needs dedup = 1: it stays off" : L"");
+            if (s.framegen && s.framegen_nvidia)
+                log(L"frame generation by NVIDIA Video Frame Generation{}",
+                    !component_installed(engine, Component::Vfg)
+                        ? L": not downloaded (Glasir's window offers it), Glasir's own makes the frames"
+                        : !vfg_gpu(gpu) ? L": it needs an RTX 40 or 50 series GPU, Glasir's own makes the frames" : L"");
+            std::wstring why;
+            if (!installed)
+                why = L" (not downloaded; \"Glasir.exe --setup\" offers it)";
+            else if (loaded && !dlss5)
+                why = L" (glasir.ini; the menu can switch it on)";
+            else if (!dlss5)
+                why = L" (needs an RTX 30, 40 or 50 series GPU; [dlss5] enabled = on tries anyway)";
+            log(L"DLSS 5: {}{}; GPU: {}", dlss5 ? L"on" : L"off", why, gpu.found ? gpu.name : L"unknown");
+        } else {
+            log(L"ReShade is not in {}: no frame generation or DLSS 5", engine);
+        }
+    };
+    if (native) log(L"engine: native (Direct3D 12)");
+    else configure_classic();
 
     // Declared in this order so they end in reverse: the watcher before mpv,
     // mpv before the card, the card before the one-instance lock.
@@ -1164,6 +1194,14 @@ int run(const Args &args, bool again, bool &stuck, bool &restart) {
     plan.dshow_mode = src.dshow_mode;
     plan.audio_log = dir + L"\\logs\\audio.log";
     if (s.audio) choose_audio(s, src, plan);
+    if (native && !src.raw && file_exists(plan.mpv_exe)) {
+        // A card offered through DirectShow only: mpv reads it, as engine.backend = classic would.
+        log(L"engine: \"{}\" is offered through DirectShow only, which the native engine cannot read: the classic "
+            L"engine (mpv) plays it",
+            src.device_name);
+        native = false;
+        configure_classic();
+    }
     if (native) return play_native(s, src, plan, mode, dir, settings_path, quit_event, stuck, restart);
 
     // A 10-bit capture carries SDR or HDR alike, so what it is shown as can
@@ -1572,7 +1610,7 @@ bool launcher(const Args &args, UpdateCheck &update) {
             Instance instance(quit_event);  // a Glasir playing closes first: setup replaces its files
             if (instance.take()) {
                 if (action == LauncherAction::SetupVfg) setup_vfg(dir + L"\\engine");
-                else setup(setup_args, dir, dir + L"\\engine");
+                else setup(setup_args, dir, dir + L"\\engine", wanted_settings(args));
             }
         }
         CloseHandle(quit_event);

@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
 """Runs Glasir.exe with the given arguments in a 1280x720 window, asks mpv what
 it is playing (size, format, colour, frames shown per second), closes it and
-prints Glasir's log. For checking a real card or the DirectShow fallback.
+prints Glasir's log. For checking a real card or the DirectShow fallback. The
+classic engine (--engine classic: it asks mpv).
 
     python tools/probe.py                                   # glasir.ini as it is
     python tools/probe.py --set video.mode=hdr
@@ -67,7 +68,7 @@ def main():
         i = argv.index('--grab')
         grabs = int(argv[i + 1])
         del argv[i:i + 2]
-    args = ['--no-dialogs', '--set', 'window.mode=windowed'] + argv
+    args = ['--no-dialogs', '--engine', 'classic', '--set', 'window.mode=windowed'] + argv
     glasir = subprocess.Popen([os.path.join(APP, 'Glasir.exe')] + args)
     pipe = connect(process=glasir)
     if pipe:

@@ -113,15 +113,14 @@ struct Settings {
     bool update_check = true;  // the launcher looks for a newer Glasir
     // [debug]
     bool mpv_log = false;
-    // [engine] backend: what shows the picture. classic (the default): mpv
-    // with ReShade's add-ons (DLSS 5, frame generation). native: Glasir's own
-    // Direct3D 12 presenter (src/native), a preview: Lanczos / FSR 1 / RTX VSR
-    // / NVIDIA SR scaling, Sharpen, Supersample, RTX Video HDR for SDR, DLSS 5,
-    // frame generation (fg_interp or NVIDIA's) and NVIDIA Reflex; ArtCNN and
-    // Anime4K are classic only. Not in the default file:
-    // --engine or a line in glasir.ini asks for it.
+    // [engine] backend: what shows the picture. native (the default):
+    // Glasir's own Direct3D 12 presenter (src/native): Lanczos / FSR 1 / RTX
+    // VSR / NVIDIA SR scaling, Sharpen, Supersample, RTX Video HDR for SDR,
+    // DLSS 5 hosted directly, frame generation (fg_interp or NVIDIA's) and
+    // NVIDIA Reflex, without mpv or ReShade. classic: mpv with ReShade's
+    // add-ons, for ArtCNN / Anime4K and cards offered through DirectShow only.
     enum class Engine { Classic, Native };
-    Engine engine = Engine::Classic;
+    Engine engine = Engine::Native;
     // [video] enhance_before_upscale (native engine only, not in the default
     // file): 1 runs the enhancer (DLSS 5) on the capture before it
     // is scaled to the window; 0 (the default) scales first.

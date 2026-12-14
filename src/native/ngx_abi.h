@@ -4,9 +4,10 @@
 // here so that Glasir builds with no NVIDIA SDK headers or libraries; the
 // runtime is found and bound when it runs (dlss5_stage.cpp), never linked.
 // Written from what the runtime's exports take, as RenoDX-DLSS5 (MIT) and
-// spikes/spike_ngx found them; the parameter interface's virtual functions
-// are declared in the order NGX's own is (MSVC builds the same table from
-// the same order), checked in a scratch build against NVIDIA's header
+// the phase 0 spike found them (docs/NATIVE-PHASE0.md, A); the parameter
+// interface's virtual functions are declared in the order NGX's own is
+// (MSVC builds the same table from the same order), checked in a scratch
+// build against NVIDIA's header
 // (each overload called through NVIDIA's type reached the same one here).
 // Re-check when a function is added.
 //

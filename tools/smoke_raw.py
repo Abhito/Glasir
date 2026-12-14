@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: MIT
 """End-to-end check without a capture card.
 
-Pipes ffmpeg's test pattern into Glasir.exe --input-raw (the same path a card's
-frames take), asks mpv over Glasir's IPC pipe what it is playing, then closes
+Pipes ffmpeg's test pattern into Glasir.exe --engine classic --input-raw (the
+classic engine, mpv and ReShade: tools/native_smoke.py checks the native one;
+the same path a card's frames take), asks mpv over Glasir's IPC pipe what it is playing, then closes
 it and prints Glasir's log. Opens a 1280x720 window for a few seconds.
 
     python tools/smoke_raw.py                      # NV12 1280x720, 30 fps game in 60
@@ -66,7 +67,7 @@ def main():
          '-vf', f'fps={a.fps:g},format={FFMPEG_FORMAT[a.format]}', '-f', 'rawvideo', '-'],
         stdout=subprocess.PIPE)
     glasir = subprocess.Popen(
-        [os.path.join(a.app, 'Glasir.exe'), '--no-dialogs', '--input-raw', '-', '--raw-format', a.format,
+        [os.path.join(a.app, 'Glasir.exe'), '--no-dialogs', '--engine', 'classic', '--input-raw', '-', '--raw-format', a.format,
          '--set', f'capture.width={width}', '--set', f'capture.height={height}', '--set', f'capture.fps={a.fps:g}',
          '--set', 'window.mode=windowed', '--set', f'video.mode={"hdr" if a.hdr else "sdr"}', '--set', 'video.rtx_hdr=0'] +
         [x for s in a.set for x in ('--set', s)],

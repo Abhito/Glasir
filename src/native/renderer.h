@@ -208,6 +208,10 @@ private:
     void present_now();
     void wait_until(double t, bool idle);
     void periodic(double now);
+    // DLSS 5's tuning in the log: at once for a switch or choice, after
+    // kTuningLogRest seconds without a change for a slider (tuning_log_due_).
+    void log_tuning();
+    static constexpr double kTuningLogRest = 1.0;
     void publish(double now);
     void apply_low_latency(bool first);
     void keep_device();
@@ -263,6 +267,7 @@ private:
     bool rerun_ = false;      // a setting changed: the stages again on the same frame
     bool redraw_ = true;      // resize, output, first frame: present the kept picture again at once
     bool overlay_dirty_ = false;  // a new overlay frame not yet drawn: with the next video frame, or alone when idle
+    double tuning_log_due_ = 0;   // when a slider's settled value is logged (0: nothing to log)
     bool tuning_pending_ = false; // DLSS 5's tuning changed: a still picture is made again with it
     bool drawn_video_ = false;    // what is drawn and not yet presented is a frame of the video
     double last_video_present_ = 0;

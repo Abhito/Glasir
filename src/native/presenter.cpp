@@ -182,7 +182,7 @@ bool Presenter::init(HWND hwnd, const FrameLayout &layout, std::wstring &error) 
     qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
     hr = device_->CreateCommandQueue(&qd, IID_PPV_ARGS(&present_queue_));
     if (SUCCEEDED(hr)) {
-        // For work that may overlap the present (spikes/README.md, B); not
+        // For work that may overlap the present (docs/NATIVE-PHASE0.md, B); not
         // used yet: DLSS 5 records into the present list (dlss5_stage.h).
         D3D12_COMMAND_QUEUE_DESC cd{};
         cd.Type = D3D12_COMMAND_LIST_TYPE_COMPUTE;

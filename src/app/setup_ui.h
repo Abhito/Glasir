@@ -13,8 +13,11 @@ namespace glasir {
 
 struct SetupChoice {
     bool first_run = false;      // something Glasir needs is missing
-    bool offer_dlss5 = true;     // show the "also DLSS 5" box
-    bool dlss5_checked = false;  // ticked to start with
+    // The native engine: DLSS 5's runtime is what is downloaded, and the box
+    // offers the classic engine's programs (mpv, ReShade, DLSS 5's add-ons).
+    bool native = false;
+    bool offer_dlss5 = true;     // classic: show the "also DLSS 5" box
+    bool dlss5_checked = false;  // classic: ticked to start with
     std::wstring notices_file;   // THIRD-PARTY-NOTICES.md, linked from the text
 };
 

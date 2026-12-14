@@ -87,6 +87,7 @@ private:
 // ---------------------------------------------------------------- the choices
 
 struct Choice {
+    bool native = true;   // [engine] backend: Glasir's own Direct3D 12 engine, else mpv (classic)
     std::wstring device;  // "" = automatic
     UINT32 width = 0, height = 0;
     double fps = 0;
@@ -360,6 +361,9 @@ void open_nvidia_settings() {
 // How a capture smaller than the screen is scaled up. sr_installed: NVIDIA's
 // Video Super Resolution is downloaded. True when its download was asked for.
 bool scaling_row(Choice &c, const Found *f, bool sr_installed) {
+    const auto classic_only = [&c](Settings::Scaling v) {
+        return c.native && (v == Settings::Scaling::Cnn || v == Settings::Scaling::Anime4k);
+    };
     bool download = false;
     const std::wstring vsr = f ? vsr_kind(f->gpu) : L"none";
     const char *vsr_label = vsr == L"intel" ? "Intel Video Super Resolution" : "NVIDIA RTX Video Super Resolution";
@@ -394,7 +398,7 @@ bool scaling_row(Choice &c, const Found *f, bool sr_installed) {
     if (ui::begin_combo("##scaling", current)) {
         for (const Option &o : options) {
             const bool off = (o.value == Settings::Scaling::Vsr && vsr == L"none") ||
-                             (o.value == Settings::Scaling::Nvidia && vsr != L"nvidia");
+                             (o.value == Settings::Scaling::Nvidia && vsr != L"nvidia") || classic_only(o.value);
             if (off) ImGui::BeginDisabled();
             if (ImGui::Selectable(o.label, o.value == c.scaling)) c.scaling = o.value;
             if (off) ImGui::EndDisabled();
@@ -407,7 +411,10 @@ bool scaling_row(Choice &c, const Found *f, bool sr_installed) {
                 "Glasir itself: with its models for clean pictures such as a console's, a choice among them, and "
                 "G-SYNC.");
     // Nothing for it to scale up: say so, or the choice looks as if it did something.
-    if (capture_h && capture_h >= place_h && !(c.scale_to > capture_h && c.scaling != Settings::Scaling::Mpv))
+    if (classic_only(c.scaling))
+        dim("Not in the native engine: FSR 1 scales instead. Pick another Scaling, or the classic engine (Engine, "
+            "below).");
+    else if (capture_h && capture_h >= place_h && !(c.scale_to > capture_h && c.scaling != Settings::Scaling::Mpv))
         dim(capture_h > place_h ? "Not used now: the capture is larger than the screen, and is scaled down to it."
                                 : "Not used now: the capture already fills the screen.");
     else if (capture_h && capture_h < place_h && c.scale_to && c.scale_to <= capture_h &&
@@ -477,7 +484,9 @@ struct Screen {
     Choice c;
     const Choice original;
     const Found *found = nullptr;
-    bool dlss5_installed = false;
+    bool dlss5_installed = false;  // the classic engine's DLSS 5 (add-ons and runtime)
+    bool dlss5_runtime = false;    // the native engine's: nvngx_dlssnr.dll and nvngx_dlss.dll
+    bool classic_installed = false;  // mpv and ReShade
     bool dlss5_forced = false;  // glasir.ini: [dlss5] enabled = on (try on any GPU)
     bool vfg_installed = false;  // NVIDIA Video Frame Generation is downloaded
     bool sr_installed = false;   // and NVIDIA's Video Super Resolution (the same download)
@@ -616,7 +625,8 @@ void draw(Screen &s) {
     ui::begin_card("enhancements");
     const bool nr_gpu = f && dlss5_gpu(f->gpu);
     const bool forced = s.dlss5_forced;
-    const bool nr_ready = s.dlss5_installed && (nr_gpu || forced);
+    const bool nr_installed = c.native ? s.dlss5_runtime : s.dlss5_installed;
+    const bool nr_ready = nr_installed && (nr_gpu || forced);
     if (!nr_ready) ImGui::BeginDisabled();
     bool dlss5 = c.dlss5 && nr_ready;
     if (ui::toggle("DLSS 5 neural rendering", &dlss5)) c.dlss5 = dlss5;
@@ -624,7 +634,7 @@ void draw(Screen &s) {
     if (f && !nr_gpu && !forced)
         dim("Needs an NVIDIA RTX 30, 40 or 50 series GPU" +
             (f->gpu.found ? " (this PC: " + utf8(f->gpu.name) + ")." : std::string(".")));
-    else if (f && !s.dlss5_installed) {
+    else if (f && !nr_installed) {
         dim("Not downloaded yet (about 250 MB).");
         if (ImGui::Button("Download DLSS 5")) {
             s.action = LauncherAction::Setup;
@@ -690,8 +700,9 @@ void draw(Screen &s) {
     ImGui::PopFont();
     ImGui::PopStyleVar();
     ImGui::PopStyleColor(4);
-    dim(s.versions.empty() ? "mpv and ReShade are downloaded when you press Play. While playing, Tab opens the menu."
-                           : "While playing, Tab opens the menu.");
+    dim(!c.native && !s.classic_installed
+            ? "mpv and ReShade are downloaded when you press Play. While playing, Tab opens the menu."
+            : "While playing, Tab opens the menu.");
 
     // What asks for a decision stays in sight: other versions installed, a newer Glasir.
     if (!s.versions.empty() && s.other_versions) {
@@ -723,6 +734,19 @@ void draw(Screen &s) {
     // the sound; then the downloads and a bug report.
     if (ui::disclosure("More options", &s.more)) {
         ui::begin_card("more");
+        // What shows the picture: Glasir's own engine, or mpv with ReShade (Glasir up to 0.4).
+        row("Engine");
+        if (ui::begin_combo("##engine", c.native ? "Native (Direct3D 12)" : "Classic (mpv)")) {
+            if (ImGui::Selectable("Native (Direct3D 12)", c.native)) c.native = true;
+            if (ImGui::Selectable("Classic (mpv)", !c.native)) c.native = false;
+            ImGui::EndCombo();
+        }
+        ui::tooltip("Native: Glasir shows the picture itself, with DLSS 5, frame generation and the scalings, and "
+                    "keeps G-SYNC on with the GPU's super resolution and RTX HDR. Needs no other program.\nClassic: "
+                    "through mpv with ReShade's add-ons, as Glasir up to 0.4 did: ArtCNN and Anime4K scaling, and "
+                    "capture cards offered through DirectShow only.");
+        if (!c.native && !s.classic_installed) dim("mpv and ReShade are downloaded when you press Play.");
+        ui::divider();
         ui::section("SHARPNESS AND SCALING");
         if (scaling_row(c, f, s.sr_installed)) {
             s.action = LauncherAction::SetupVfg;  // one package: frame generation and super resolution
@@ -732,12 +756,15 @@ void draw(Screen &s) {
         ui::section("DISPLAY");
         const int shown = ui::choice("Show as", {"Full screen", "Borderless", "Window"}, c.fullscreen ? 0 : c.borderless ? 1 : 2,
                                      column(),
-                                     "Full screen: mpv's own, as f or a double-click switches it.\nBorderless: a window "
-                                     "without a frame that fills the screen.");
+                                     c.native ? "Full screen: the screen is Glasir's alone.\nBorderless: a window without a "
+                                                "frame that fills the screen."
+                                              : "Full screen: mpv's own, as f or a double-click switches it.\nBorderless: a "
+                                                "window without a frame that fills the screen.");
         if (shown == 0) c.borderless = c.fullscreen = true;
         else if (shown == 1) c.borderless = true, c.fullscreen = false;
         else if (shown == 2) c.borderless = c.fullscreen = false;
-        if (c.borderless && !c.fullscreen)
+        // The native engine draws the bars itself and keeps the whole screen (independent flip): not needed there.
+        if (c.borderless && !c.fullscreen && !c.native)
             ui::toggle("Skip the black bars", &c.skip_bars,
                        "For a picture of another shape than the screen (16:9 on an ultrawide): DLSS 5 and frame "
                        "generation work on the picture only, a lighter load. On some PCs Windows then composes the "
@@ -826,6 +853,8 @@ void draw(Screen &s) {
 void save(const std::wstring &path, const Choice &c, const Choice &o, bool nr_gpu) {
     std::vector<SettingValue> v;
     auto num = [](double d) { return d == std::floor(d) ? std::format(L"{:.0f}", d) : std::format(L"{:.3f}", d); };
+    if (c.native != o.native)
+        v.push_back({L"engine", L"backend", engine_name(c.native ? Settings::Engine::Native : Settings::Engine::Classic)});
     if (c.device != o.device) v.push_back({L"capture", L"device", c.device});
     if (c.width != o.width || c.height != o.height || c.fps != o.fps) {
         v.push_back({L"capture", L"width", std::to_wstring(c.width)});
@@ -877,11 +906,15 @@ std::string versions_line(const std::wstring &engine_dir) {
     if (const std::wstring r = get(L"reshade", L"version"); !r.empty()) add(L"ReShade " + r);
     std::wstring renodx = get(L"dlss5", L"renodx");
     if (!renodx.empty()) add(L"DLSS 5 " + renodx.substr(renodx.find_last_of(L'-') + 1));
+    // The native engine's DLSS 5 alone: the runtime's version.
+    else if (std::wstring nr = get(L"dlss5", L"dlssnr"); !nr.empty())
+        add(L"DLSS 5 " + nr.substr(nr.find_last_of(L'-') + 1));
     return narrow(line);
 }
 
 Choice from(const Settings &s) {
     Choice c;
+    c.native = s.engine == Settings::Engine::Native;
     c.device = s.device;
     c.width = s.width;
     c.height = s.height;
@@ -954,11 +987,14 @@ LauncherAction run_launcher(const std::wstring &settings_path, const std::wstrin
 
     Screen screen{from(settings), from(settings)};
     screen.dlss5_installed = component_installed(engine_dir, Component::Dlss5);
+    screen.dlss5_runtime = component_installed(engine_dir, Component::Dlss5Runtime);
+    screen.classic_installed =
+        component_installed(engine_dir, Component::Mpv) && component_installed(engine_dir, Component::ReShade);
     screen.dlss5_forced = settings.dlss5 == Settings::Dlss5::On;
     screen.vfg_installed = component_installed(engine_dir, Component::Vfg);
     screen.sr_installed = nvidia_sr_installed(engine_dir);
     screen.versions = versions_line(engine_dir);
-    for (Component c : {Component::Mpv, Component::ReShade, Component::Dlss5, Component::Vfg})
+    for (Component c : {Component::Mpv, Component::ReShade, Component::Dlss5, Component::Dlss5Runtime, Component::Vfg})
         screen.other_versions = screen.other_versions || (component_installed(engine_dir, c) && !component_as_tested(engine_dir, c));
     screen.extras = &extras;
     screen.bug = &bug;

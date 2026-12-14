@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Checks that the picture goes from SDR to HDR and back while playing, without a capture card.
 
+The classic engine's (--engine classic).
 Pipes a 10-bit (P010) test pattern into Glasir.exe --input-raw that looks like
 an SDR signal for the first --each seconds, like an HDR one for the next, and
 SDR again (strong colours and white, then dim and pale: what signal_kind.h
@@ -91,7 +92,7 @@ def main():
          '-vf', filters, '-f', 'rawvideo', '-'], stdout=subprocess.PIPE)
     sets = [f'capture.width={width}', f'capture.height={height}', 'capture.fps=60', 'window.mode=windowed',
             f'video.mode={a.mode}', 'video.auto_found=sdr', f'video.rtx_hdr={0 if a.no_rtx_hdr else 1}'] + a.set
-    command = [os.path.join(a.app, 'Glasir.exe'), '--no-dialogs', '--input-raw', '-', '--raw-format', 'p010']
+    command = [os.path.join(a.app, 'Glasir.exe'), '--no-dialogs', '--engine', 'classic', '--input-raw', '-', '--raw-format', 'p010']
     for s in sets:
         command += ['--set', s]
     env = dict(os.environ, GLASIR_SIGNAL_LOG='1')

@@ -5,7 +5,7 @@
 //
 // Why: the runtime's Direct3D 12 entry points answer PlatformError
 // (0xBAD00002) unless the module they are called from is a file named
-// nvngx.dll (spikes/README.md, A). Calling from a module that really has
+// nvngx.dll (docs/NATIVE-PHASE0.md, A). Calling from a module that really has
 // that name needs no patching of anything. It lives in a folder of its own:
 // NGX's loader also looks for its core under that name beside the exe.
 //

@@ -87,8 +87,46 @@ HRESULT CALLBACK progress_events(HWND hwnd, UINT note, WPARAM wparam, LPARAM, LO
 
 }  // namespace
 
+namespace {
+
+// The native engine shows the picture itself: DLSS 5's runtime is all it downloads.
+std::optional<std::vector<Component>> ask_native_setup(const SetupChoice &choice, const std::wstring &notices) {
+    const std::wstring content =
+        L"Glasir shows the picture with its own engine. For DLSS 5 on an NVIDIA RTX 30, 40 or 50 series GPU it "
+        L"downloads NVIDIA's DLSS neural rendering (from RHI's mirror, github.com/RankFTW/rhi-repo) and NVIDIA DLSS "
+        L"(github.com/NVIDIA/DLSS), about 250 MB, in the versions this Glasir was tested with. Each keeps its own "
+        L"licence (" + notices + L").";
+    const wchar_t *footer =
+        L"The classic engine (Engine under More options) plays through mpv with ReShade's add-ons: ArtCNN and "
+        L"Anime4K scaling, and capture cards offered through DirectShow only.";
+    const TASKDIALOG_BUTTON buttons[] = {{kDownload, L"Download"}};
+    TASKDIALOGCONFIG c{};
+    c.cbSize = sizeof(c);
+    c.dwFlags = TDF_ENABLE_HYPERLINKS | TDF_ALLOW_DIALOG_CANCELLATION | TDF_SIZE_TO_CONTENT;
+    c.pszWindowTitle = L"Glasir setup";
+    c.pszMainIcon = TD_INFORMATION_ICON;
+    c.pszMainInstruction = choice.first_run ? L"Download DLSS 5?" : L"Download Glasir's components";
+    c.pszContent = content.c_str();
+    c.pButtons = buttons;
+    c.cButtons = 1;
+    c.nDefaultButton = kDownload;
+    c.dwCommonButtons = TDCBF_CANCEL_BUTTON;
+    c.pszVerificationText = L"Also download the classic engine: mpv, ReShade and DLSS 5's add-ons (about 45 MB more)";
+    c.pszFooter = footer;
+    c.pfCallback = links;
+    int button = 0;
+    BOOL classic = FALSE;
+    if (FAILED(TaskDialogIndirect(&c, &button, nullptr, &classic)) || button != kDownload) return std::nullopt;
+    // DLSS 5 (the classic engine's) brings the runtime with it.
+    if (classic) return std::vector<Component>{Component::Mpv, Component::ReShade, Component::Dlss5};
+    return std::vector<Component>{Component::Dlss5Runtime};
+}
+
+}  // namespace
+
 std::optional<std::vector<Component>> ask_setup(const SetupChoice &choice) {
     const std::wstring notices = L"<a href=\"" + choice.notices_file + L"\">THIRD-PARTY-NOTICES.md</a>";
+    if (choice.native) return ask_native_setup(choice, notices);
     const std::wstring content =
         L"Glasir runs on programs made by others. They are downloaded from where their authors publish them, in "
         L"the versions this Glasir was tested with, and each keeps its own licence (" + notices + L"):\n\n"

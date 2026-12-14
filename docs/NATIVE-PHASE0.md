@@ -1,11 +1,14 @@
-# Phase 0 spikes: the native renderer's D3D12 spine
+<!-- SPDX-License-Identifier: MIT -->
+# The native engine's phase 0: what the spikes found
 
-Three throw-away programs that answer whether Glasir can drop mpv + ReShade
-for a Direct3D 12 presenter of its own ("P"), with DLSS 5 hosted directly
-and the existing Direct3D 11 code (fg_interp, fg_nvfx, the driver's VSR)
-kept for now as an island ("E11") beside it. Nothing here is part of
-Glasir.exe, the add-ons or the zip: `spikes/` is a CMake project of its own
-that the root CMakeLists.txt never sees.
+Before the native engine (`src/native`) was written, three throw-away
+programs answered whether Glasir could drop mpv + ReShade for a Direct3D 12
+presenter of its own ("P"), with DLSS 5 hosted directly and the existing
+Direct3D 11 code (fg_interp, fg_nvfx, the driver's VSR) kept as an island
+("E11") beside it. The programs were removed once the native engine became
+the default; they are in the git history under `spikes/` (up to commit
+5541e4e, "Avoid retrying failed DLSS 5 stack pass creation on every frame").
+What they measured stays here, since the engine's code refers to it.
 
 Measured 2026-12-12 on the owner's PC: RTX 5070 Ti (driver 621.40), the
 3440x1440 165 Hz G-SYNC monitor with Windows HDR on. The PC was in use
@@ -13,19 +16,6 @@ Measured 2026-12-12 on the owner's PC: RTX 5070 Ti (driver 621.40), the
 times carry about a millisecond of noise; the queue benchmark was run
 four times and its tails differ from run to run. No capture card was used:
 the sources are test patterns and the prototype's clips.
-
-## Build
-
-```
-cmake -S spikes -B build/spikes -G "Visual Studio 18 2026" -A x64
-cmake --build build/spikes --config Release
-```
-
-Since the native engine's DLSS 5 (2026-12-13) spike_ngx needs no NVIDIA SDK:
-it uses Glasir's own declarations (`src/native/ngx_abi.h`), its own
-parameter block instead of NGX's core, and the engine's relay
-(`src/native/ngx_relay.cpp`). The measurements below were made with the
-SDK's core and library, as it was on 2026-12-12.
 
 ## A. DLSS 5 neural rendering hosted directly (`spike_ngx`)
 

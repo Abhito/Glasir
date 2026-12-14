@@ -8,8 +8,10 @@ GETTING STARTED
    and screenshots in its own folder.
 2. Plug in your capture card and turn the console on.
 3. Start Glasir.exe, pick your card and what you want in its window, and
-   press Play. The first time, it asks to download the programs it runs on
-   (mpv and ReShade, plus DLSS 5 on an NVIDIA RTX 30, 40 or 50 series GPU).
+   press Play. Glasir shows the picture with its own engine; the first
+   time, on an NVIDIA RTX 30, 40 or 50 series GPU, it offers to download
+   DLSS 5's runtime. The classic engine (mpv with ReShade, "Engine" under
+   More options) downloads mpv and ReShade the first time it plays.
    On an RTX 40 or 50 its window also offers NVIDIA Video Frame Generation
    ("Made by: NVIDIA" under Frame generation), a separate download under
    NVIDIA's licences.
@@ -43,12 +45,14 @@ KEYS
   F9                       save a bug report, with the frames on screen
   s                        screenshot (in Screenshots\)
   q, Esc                   quit (Esc closes the menu first if it is open)
-  Home                     ReShade's overlay (DLSS 5 and effect settings)
+  Home                     ReShade's overlay (classic engine)
 
-DLSS 5 starts with its authors' default settings. To tune it, open
-ReShade's overlay (Home): RenoDX-DLSS5's settings are on the Add-ons tab;
-DLSS5_Feed's on the Home tab (untick "Performance Mode" there to edit them).
-Your changes are kept in engine\ReShade.ini and engine\ReShadePreset.ini.
+DLSS 5 starts with the model's own settings. To tune it, open the menu's
+DLSS 5 tab (Tab): what you set is kept in glasir.ini. With the classic
+engine, ReShade's overlay (Home) tunes it instead: RenoDX-DLSS5's settings
+are on the Add-ons tab, DLSS5_Feed's on the Home tab (untick "Performance
+Mode" there to edit them), kept in engine\ReShade.ini and
+engine\ReShadePreset.ini.
 
 UPDATING
 
@@ -56,9 +60,10 @@ When a newer Glasir is out, its window says so under Play: "Update Glasir"
 installs it (your settings stay). [update] check = 0 in glasir.ini stops
 Glasir from asking GitHub.
 
-  Update (in the window)   downloads mpv, ReShade and DLSS 5 in the versions
-                           this Glasir was tested with (it says when yours
-                           are others)
+  Update (in the window)   downloads what Glasir runs on (DLSS 5's runtime;
+                           mpv and ReShade for the classic engine) in the
+                           versions this Glasir was tested with (it says
+                           when yours are others)
   Glasir.exe --setup       the same, from a command line
   Glasir.exe --update      installs the newest Glasir
 
@@ -74,4 +79,5 @@ delete the others whenever you like.
 
 To remove Glasir, delete its folder.
 
-Logs: logs\glasir.log, logs\audio.log, engine\ReShade.log.
+Logs: logs\glasir.log, logs\audio.log; engine\ReShade.log for the classic
+engine.

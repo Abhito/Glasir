@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // The native engine's Direct3D 12 presenter (the design measured in
-// spikes/README.md, B):
+// docs/NATIVE-PHASE0.md, B):
 //
 // - one device, on the GPU the window's monitor is connected to, with two
 //   queues: present (direct) and enhance (compute, not used yet), and

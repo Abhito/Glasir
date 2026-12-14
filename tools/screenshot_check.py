@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Checks Glasir's screenshot (the s key) end to end, without a capture card.
 
+The classic engine's (--engine classic).
 Pipes ffmpeg's test pattern into Glasir.exe --input-raw, makes mpv's window
 wider than the picture (black bars at the sides), presses s over IPC
 (keypress runs mpv's binding) and checks what the overlay saved in
@@ -80,7 +81,7 @@ def main():
          '-vf', f'format={"p010le" if a.hdr else "nv12"}', '-f', 'rawvideo', '-'],
         stdout=subprocess.PIPE)
     glasir = subprocess.Popen(
-        [os.path.join(a.app, 'Glasir.exe'), '--no-dialogs', '--input-raw', '-', '--raw-format', fmt,
+        [os.path.join(a.app, 'Glasir.exe'), '--no-dialogs', '--engine', 'classic', '--input-raw', '-', '--raw-format', fmt,
          '--set', 'capture.width=1280', '--set', 'capture.height=720', '--set', 'capture.fps=60',
          '--set', 'window.mode=windowed', '--set', f'video.mode={"hdr" if a.hdr else "sdr"}', '--set', 'video.rtx_hdr=0',
          '--set', f'dlss5.enabled={"on" if a.dlss5 else "off"}'],

@@ -8,11 +8,39 @@
   from it, never modify it.
 - Build and test: `build.cmd` (CMake presets, VS 2026; `build.cmd vs2022`).
   Output: `out\Glasir`. `out\Glasir\Glasir.exe --setup --no-dialogs` downloads
-  mpv, ReShade and DLSS 5 into `out\Glasir\engine` (`--components mpv,reshade,dlss5`).
+  what the engine in glasir.ini needs into `out\Glasir\engine`: for the
+  native engine (the default) DLSS 5's runtime alone (`dlss5-runtime`:
+  nvngx_dlssnr.dll, nvngx_dlss.dll, on an RTX 30/40/50); the classic tools
+  need `--components mpv,reshade,dlss5`.
   `build.cmd package` also makes the release zip in `out\`.
   Only the owner's PC has a capture card; say what was and wasn't tested
   with real hardware.
-- End-to-end without a card: `python tools/smoke_raw.py [--format p010 --hdr]`
+- Two engines (`[engine] backend = native | classic`, `--engine`; launcher:
+  "Engine" under More options). native, the default since 2026-12-13, is
+  `src/native` (native.h describes it; its phase 0 findings are in
+  docs/NATIVE-PHASE0.md): Glasir's own Direct3D 12 presenter, DLSS 5 hosted
+  directly (its tuning in the menu's DLSS 5 tab, `[dlss5]`), fg_interp or
+  NVIDIA VFG, scaling, NVIDIA's VSR / SR and RTX Video HDR on a D3D11 island
+  (G-SYNC kept), a tabbed menu, the whole monitor with independent flip (no
+  skip_black_bars), no mpv or ReShade. classic is mpv + ReShade's add-ons:
+  ArtCNN / Anime4K, and DirectShow-only cards (a native start falls back to
+  classic for one when mpv is there). Most notes below on mpv, ReShade, the
+  add-on, ReShade.ini and `script-message` are the classic engine's; the
+  native engine answers many of the same `script-message`s over its own IPC
+  server (src/native/ipc_server.h, engine.cpp).
+  First start: classic asks for mpv and ReShade; native offers DLSS 5's
+  runtime once (`[setup] dlss5_declined` in engine\components.ini when
+  turned down; the launcher's Download DLSS 5 stays).
+- End-to-end without a card, native engine: `python tools/native_smoke.py
+  [check ...]` (ffmpeg test patterns -> `Glasir.exe --engine native
+  --input-raw -`, driven and checked over IPC and PrintWindow; the checks
+  are listed in its docstring: play, hdr, switch, overlay, colours, seam,
+  order, scaling, framegen, fg_overlay, heap, dlss5..., menu_look, reflex,
+  vsr, rtx, nvsr, vfg, nvidia_dlss5; all of them take a few minutes, each
+  opens a 1280x720 window for seconds). Its NVIDIA checks' output stays in
+  chat (NVIDIA's licences, below).
+- End-to-end without a card, classic engine (the tools below pass
+  `--engine classic`): `python tools/smoke_raw.py [--format p010 --hdr]`
   (ffmpeg test pattern -> `Glasir.exe --input-raw -` -> mpv, checked over
   IPC). Scaling modes: `python tools/scaling_check.py [--format p010 --hdr]
   [--window 2560x1440 --size 1920x1080]` (switches each mode, checks the
@@ -37,8 +65,9 @@
   make_sequences.sh` (FG_SEQ, FG_SRC: folders outside the repo).
 - Frame generation (`src/framegen`, MPL-2.0, design in its README.md): after a
   change to the shaders or `fg_interp.h`, compare `fg_eval.exe` scores before
-  and after (clips/captures stay outside the repo; the prototype's are in
-  `mpv_video\MPV-SW-Capture\framegen-addon\eval\seq` and `framegen-captures`).
+  and after (clips/captures stay outside the repo: in
+  `C:\Users\Abhinav\Documents\dlss5\glasir-data\`, `eval-seq` and
+  `framegen-captures`, copies of the prototype's).
   The prototype's captures are 3440 wide with the picture at x = 440-3000:
   `--picture 440 0 3000 1440` scores what the add-on draws there
   (`PictureOnly`). `fg_eval`'s defaults are the add-on's (edge rules, HUD
@@ -215,7 +244,8 @@
   and Glasir puts the borderless window back (the picture's size with
   skip_black_bars). Neither is exclusive full screen (`d3d11-exclusive-fs`
   is off). Check presentation
-  changes with PresentMon (`MPV-SW-Capture\tools\presentmon`).
+  changes with PresentMon (`glasir-data\presentmon`, beside the repo's
+  folder: `C:\Users\Abhinav\Documents\dlss5\glasir-data\presentmon`).
 - Downloaded programs are pinned (`src/app/components.h`): setup installs
   the versions in `src/app/components.json`, built into Glasir.exe, each
   checked against its SHA-256. A pinned download

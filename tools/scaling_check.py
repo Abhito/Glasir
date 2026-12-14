@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Checks every scaling mode end to end, without a capture card.
 
+The classic engine's (--engine classic: mpv's shaders and filters).
 Pipes ffmpeg's test pattern, smaller than mpv's window, into Glasir.exe
 --input-raw, switches the scaling modes the way the in-game menu does
 (script-message glasir-scaling), and checks over Glasir's IPC pipe what
@@ -128,7 +129,7 @@ def main():
          '-f', 'rawvideo', '-'],
         stdout=subprocess.PIPE)
     glasir = subprocess.Popen(
-        [os.path.join(a.app, 'Glasir.exe'), '--no-dialogs', '--input-raw', '-', '--raw-format', a.format,
+        [os.path.join(a.app, 'Glasir.exe'), '--no-dialogs', '--engine', 'classic', '--input-raw', '-', '--raw-format', a.format,
          '--set', f'capture.width={width}', '--set', f'capture.height={height}', '--set', 'capture.fps=60',
          '--set', 'window.mode=windowed', '--set', f'video.mode={"hdr" if a.hdr else "sdr"}', '--set', 'video.rtx_hdr=0',
          '--set', 'video.scaling=mpv', '--set', f'video.scale_to={a.target or "screen"}', '--set', 'video.sharpen=off',

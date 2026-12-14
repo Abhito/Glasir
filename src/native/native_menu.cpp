@@ -345,6 +345,8 @@ void tab_dlss5(const MenuModel &m, MenuChanges &c) {
                "changes the rest of the picture slightly.");
     ImGui::BeginDisabled(!d.character_mask);
     int skin = d.skin_independent ? d.skin : d.structure;
+    // While skin follows Structure there is nothing to set here (nor to reset).
+    ImGui::BeginDisabled(!d.skin_independent);
     if (ui::slider_reset("Character / skin", "##d5_skin", &skin, 0, 100, 5, defaults.skin,
                          d.skin_independent ? "%.2f" : "%.2f = Structure", 100.0f,
                          d.character_mask ? "How much the model reworks the skin of the people the mask finds: 0 is "
@@ -353,6 +355,7 @@ void tab_dlss5(const MenuModel &m, MenuChanges &c) {
                                             "this setting.") &&
         d.skin_independent)
         d.skin = skin;
+    ImGui::EndDisabled();
     ui::toggle("Independent skin", &d.skin_independent,
                "On: skin keeps its Character / skin value whatever Structure is. Off: skin follows Structure.");
     ImGui::EndDisabled();
@@ -605,7 +608,8 @@ void draw_menu(const MenuModel &m, MenuChanges &c, float scale, bool opened) {
         if (ImGui::IsKeyPressed(ImGuiKey_PageUp, false) || (ctrl && ImGui::IsKeyPressed(ImGuiKey_LeftArrow, false)))
             tab = (tab + kTabs - 1) % kTabs;
     }
-    const bool ring = tab != g_state.drawn_tab || ImGui::IsWindowAppearing();
+    // The ring on the tab when the menu has just opened: the caller's opened, as for the focus above.
+    const bool ring = tab != g_state.drawn_tab || opened;
     const int clicked = ui::tab_row("tabs", {"Quick", "DLSS 5", "Frame gen & scaling", "Display & sound"}, tab, ring);
     if (clicked >= 0) tab = clicked;
     const bool switched = tab != g_state.drawn_tab;

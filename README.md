@@ -22,6 +22,14 @@ for Windows 11 · [How to install](#-installing)
 
 ## ✨ Features
 
+- **Its own Direct3D 12 engine.** Glasir shows the picture itself: DLSS 5
+  run directly, frame generation, the scalings and a tabbed in-game menu,
+  with no other program to install (only DLSS 5's runtime, on an RTX GPU).
+  The window covers the whole screen and Windows flips it straight to the
+  display (Independent Flip), black bars included, at no extra GPU cost, and
+  G-SYNC stays on with RTX Video Super Resolution and RTX Video HDR. The
+  classic engine, mpv with ReShade's add-ons, is still there (see
+  [Engines](#engines)).
 - **30 fps games, smooth at 60.** Motion-compensated frame generation
   (30 → 60, 60 → 120 fps) on any GPU: NVIDIA, AMD or Intel. On an RTX 40 or
   50 series GPU, NVIDIA Video Frame Generation can make the frames instead,
@@ -42,7 +50,9 @@ for Windows 11 · [How to install](#-installing)
 - **NVIDIA Reflex** low latency mode on NVIDIA GPUs, as a choice (see
   [NVIDIA Reflex](#nvidia-reflex)).
 - **An in-game menu** (`Tab`), drawn after DLSS 5 and frame generation, so
-  it stays sharp and quick.
+  it stays sharp and quick: Quick, DLSS 5 (its tuning: strength, style,
+  structure, colour, UI correction and more), Frame gen & scaling, and
+  Display & sound.
 - **Screenshots** (`s`) of the picture on screen, in HDR too (`.jxr`).
 - **One-click updates**, and **bug reports** with one key (`F9`).
 
@@ -67,7 +77,7 @@ for Windows 11 · [How to install](#-installing)
 |---|---|
 | **System** | Windows 11, 64-bit |
 | **Capture card** | Any card Windows' own video capture can open gets every feature. Other cards run in a basic mode (no frame generation, no dropping of repeated frames), and Glasir tells you when that happens. |
-| **GPU** | Any DirectX 11 GPU for frame generation and upscaling. NVIDIA RTX or Intel for video super resolution. NVIDIA RTX 30, 40 or 50 series for DLSS 5 (it takes more GPU time on the older ones). NVIDIA RTX 40 or 50 series for NVIDIA Video Frame Generation, and NVIDIA RTX for NVIDIA Super Resolution: one optional download. |
+| **GPU** | Any DirectX 12 GPU for frame generation and upscaling. NVIDIA RTX or Intel for video super resolution. NVIDIA RTX 30, 40 or 50 series for DLSS 5 (it takes more GPU time on the older ones). NVIDIA RTX 40 or 50 series for NVIDIA Video Frame Generation, and NVIDIA RTX for NVIDIA Super Resolution: one optional download. |
 | **Screen** | A VRR screen (G-SYNC or FreeSync) is best for frame pacing, but not needed. |
 
 We can't promise that every capture card works.
@@ -94,9 +104,9 @@ Reports from other setups are welcome (see
 2. **Unzip it** into a folder you can write to, for example
    `C:\Games\Glasir`. Not Program Files: Glasir keeps its settings, logs
    and screenshots in its own folder.
-3. **Start `Glasir.exe`.** The first time, it offers to download the
-   programs it runs on, each from where its authors publish it (details
-   below).
+3. **Start `Glasir.exe`.** The first time, on an NVIDIA RTX 30, 40 or 50
+   series GPU, it offers to download DLSS 5's runtime from where its authors
+   publish it (details below). Nothing else is needed.
 4. **Pick your capture card and press Play.**
 
 To remove Glasir, delete its folder.
@@ -104,12 +114,17 @@ To remove Glasir, delete its folder.
 <details>
 <summary>What Glasir downloads on first start</summary>
 
+- DLSS 5, on an NVIDIA RTX 30, 40 or 50 series GPU: NVIDIA's neural
+  rendering from [RHI's mirror](https://github.com/RankFTW/rhi-repo) and
+  [NVIDIA DLSS](https://github.com/NVIDIA/DLSS) (about 250 MB). If you say
+  no, Glasir plays without it, and its window still offers it.
+
+The classic engine (Engine: Classic, under More options) also needs, and
+downloads when you press Play:
+
 - [mpv](https://github.com/zhongfly/mpv-winbuild)
 - [ReShade](https://reshade.me) with add-on support
-- DLSS 5, on an NVIDIA RTX 30, 40 or 50 series GPU: DLSS5-Feeder, RenoDX-DLSS5
-  and NVIDIA's neural rendering from
-  [RHI's mirror](https://github.com/RankFTW/rhi-repo),
-  [NVIDIA DLSS](https://github.com/NVIDIA/DLSS)
+- DLSS 5's add-ons for it: DLSS5-Feeder and RenoDX-DLSS5
 
 Only if you ask for it (Frame generation, "Made by: NVIDIA", or Scaling,
 "NVIDIA Super Resolution"; then "Download it"), and after you accept
@@ -166,6 +181,28 @@ under **More options**.
 - The card's own audio input is found automatically. DLSS 5 turns itself on
   with an NVIDIA RTX 30, 40 or 50 series GPU (`[dlss5] enabled = auto`).
 
+### Engines
+
+**Engine**, under More options (`[engine] backend`), says what shows the
+picture:
+
+- **Native (Direct3D 12)**, the default: Glasir's own engine. DLSS 5 is run
+  by Glasir itself, with its tuning in the menu's DLSS 5 tab; frame
+  generation (Glasir's own or NVIDIA's), Lanczos, FSR 1, VSR and NVIDIA
+  Super Resolution, Sharpen, Supersample, RTX HDR for SDR and NVIDIA Reflex
+  all work. The window covers the whole screen, black bars included, and
+  Windows flips it straight to the display (Independent Flip) with G-SYNC,
+  also while RTX Video Super Resolution or RTX Video HDR run. Needs no mpv
+  or ReShade.
+- **Classic (mpv)**: mpv with ReShade's add-ons, as Glasir up to 0.4 showed
+  the picture. It has ArtCNN and Anime4K scaling, and plays capture cards
+  that Windows' own video capture cannot open (DirectShow only). mpv and
+  ReShade are downloaded the first time you press Play with it.
+
+`Glasir.exe --engine classic` (or `native`) picks one for a single start. A
+card offered through DirectShow only is played by the classic engine when
+mpv is there; otherwise Glasir says how to switch.
+
 ### SDR and HDR
 
 **Picture** in Glasir's window, and in the menu, has three choices:
@@ -211,10 +248,10 @@ another mode.
 | `Ctrl+r` | Restart the sound (after changing the output device) |
 | `F6` | DLSS 5 on / off (this session) |
 | `F7` | Status HUD on / off (SDR/HDR, fps, G-SYNC in the top-left corner) |
-| `F8` | Frame generation on / off (this session; needs ReShade) |
+| `F8` | Frame generation on / off (this session) |
 | `F9` | Save a bug report, with the frames on screen |
 | `s` | Screenshot |
-| `Home` | ReShade's overlay |
+| `Home` | ReShade's overlay (classic engine) |
 | `q`, `Esc` | Quit (`Esc` closes the menu first when it is open) |
 
 While the menu is open, the keyboard and mouse go to it. What the keys
@@ -227,21 +264,26 @@ The menu's **Show as** switches at once and keeps the choice:
 
 - **Borderless**: a window without a frame that fills the screen (the
   default).
-- **Full screen**: mpv's own, what `f` or a double-click switches. Leaving
-  it goes back to the borderless window.
+- **Full screen**: what `f` or a double-click switches (with the classic
+  engine, mpv's own). Leaving it goes back to the borderless window.
 - **Window**: a normal window.
 
 Neither full screen is exclusive, but Windows flips both straight to the
 display (Independent Flip), which is as fast.
 
 On a screen of another shape than the picture (a 16:9 console on an
-ultrawide) the picture is as large as fits, with black bars beside it.
-DLSS 5 works on the bars too (on 3440x1440, about 9.7 ms a frame instead of
-5.5 for the picture alone). **Skip the black bars** in Glasir's window
-(`[window] skip_black_bars = 1`) makes the window the picture's size, so
-DLSS 5 and frame generation skip the bars. It is off by default: on some
-PCs Windows then composes the window, and frame generation falls short of
-double (see [Troubleshooting](docs/TROUBLESHOOTING.md)).
+ultrawide) the picture is as large as fits, with black bars beside it. The
+native engine draws the bars itself: DLSS 5 and frame generation work on
+the picture alone while the window keeps the whole screen (Independent
+Flip, G-SYNC), so there is nothing to set.
+
+With the classic engine DLSS 5 works on the bars too (on 3440x1440, about
+9.7 ms a frame instead of 5.5 for the picture alone). **Skip the black
+bars** in Glasir's window (classic engine; `[window] skip_black_bars = 1`)
+makes the window the picture's size, so DLSS 5 and frame generation skip
+the bars. It is off by default: on some PCs Windows then composes the
+window, and frame generation falls short of double (see
+[Troubleshooting](docs/TROUBLESHOOTING.md)).
 
 ### Scaling
 
@@ -255,8 +297,8 @@ the menu (it switches at once):
 | **AMD FSR 1** | any | Sharper edges |
 | **Video super resolution** (VSR) | NVIDIA RTX, Intel | The GPU's video engine; FSR 1 where it cannot run |
 | **NVIDIA Super Resolution** | NVIDIA RTX | NVIDIA's super resolution run by Glasir itself: a Quality you pick here, and G-SYNC stays. An optional download (below); FSR 1 where it cannot run |
-| **ArtCNN** | any | A small neural network that rebuilds fine detail; the sharpest, for some more GPU time |
-| **Anime4K** | any | Made for drawn and cel-shaded styles (can look painted on realistic games); the most GPU time |
+| **ArtCNN** | any | A small neural network that rebuilds fine detail; the sharpest, for some more GPU time. Classic engine (FSR 1 in the native one) |
+| **Anime4K** | any | Made for drawn and cel-shaded styles (can look painted on realistic games); the most GPU time. Classic engine (FSR 1 in the native one) |
 
 A capture mode of the screen's height (2560x1440 on a 1440p screen) needs no
 scaling at all.
@@ -287,11 +329,13 @@ or the NVIDIA Control Panel (Adjust video image settings). Glasir's window
 has a button that opens the app when VSR is chosen.
 
 > [!NOTE]
-> **G-SYNC does not run while NVIDIA's video super resolution does**: the
-> NVIDIA driver turns it off for a program that uses RTX VSR. For G-SYNC,
-> pick another scaling (NVIDIA Super Resolution keeps it). Switching away
-> from VSR in the menu starts the picture again (a second or two), which is
-> what brings G-SYNC back.
+> **With the classic engine, G-SYNC does not run while NVIDIA's video super
+> resolution does**: the NVIDIA driver turns it off for a program that uses
+> RTX VSR in its own Direct3D 11 device, as mpv does. For G-SYNC there, pick
+> another scaling (NVIDIA Super Resolution keeps it). Switching away from
+> VSR in the menu starts the picture again (a second or two), which is what
+> brings G-SYNC back. The native engine runs VSR beside its own device and
+> keeps G-SYNC.
 
 **NVIDIA Super Resolution** (`[video] scaling = nvidia`) is NVIDIA's Video
 Super Resolution from its Video Effects SDK, run by Glasir's add-on in
@@ -311,8 +355,8 @@ place of the driver's. What that changes:
 - **Supersample** (below) works with it as with the other scalings:
   NVIDIA's model makes the picture that size, and Glasir takes it to the
   screen from there. It makes the picture up to four times larger.
-- It needs an NVIDIA RTX GPU and ReShade (it is Glasir's add-on in mpv that
-  runs it), and works in SDR and HDR.
+- It needs an NVIDIA RTX GPU (and ReShade with the classic engine, where
+  Glasir's add-on in mpv runs it), and works in SDR and HDR.
 
 **Supersample** (under Scaling; `[video] scale_to`) is a switch, off by
 default: the picture is scaled to its place on your screen and no further.
@@ -383,8 +427,8 @@ window (not yet with a console and a card):
   name. DLSS 5 keeps the GPU busy, and there is no waiting left to cut.
 - **Neither**: no difference.
 
-Boost did no better than On. It needs ReShade (it is Glasir's add-on in mpv
-that asks the driver) and does nothing on other GPUs.
+Boost did no better than On. With the classic engine it needs ReShade (it is
+Glasir's add-on in mpv that asks the driver); it does nothing on other GPUs.
 
 ### Screenshots
 
@@ -399,11 +443,16 @@ Without ReShade, `s` saves the card's picture as it comes in.
 
 ### Tuning DLSS 5
 
-DLSS 5 starts with its authors' default settings. To tune it, open
-ReShade's overlay (`Home`): RenoDX-DLSS5 is on the Add-ons tab, DLSS5_Feed
-on the Home tab (untick "Performance Mode" to edit it). Your changes stay
-in `engine\ReShade.ini` and `engine\ReShadePreset.ini`; Glasir only switches
-DLSS 5 on or off there.
+DLSS 5 starts with the model's own settings. With the native engine, the
+menu's **DLSS 5** tab tunes it while you play: strength, the model (preset)
+and its style, local tone, structure, colour strength, the character mask
+and skin, UI correction (keeps a still HUD sharp), stack passes and the
+resolution scale. What you set is kept in `glasir.ini` (`[dlss5]`).
+
+With the classic engine, open ReShade's overlay (`Home`): RenoDX-DLSS5 is on
+the Add-ons tab, DLSS5_Feed on the Home tab (untick "Performance Mode" to
+edit it). Your changes stay in `engine\ReShade.ini` and
+`engine\ReShadePreset.ini`; Glasir only switches DLSS 5 on or off there.
 
 ---
 
@@ -429,8 +478,9 @@ is closed, in case they are asked for; delete the others whenever you like.
 saves one without frames. Paths in it have your user folder replaced by
 `%USERPROFILE%`, so your Windows user name is not in it.
 
-Logs are in `logs\` (`glasir.log`, `audio.log`). ReShade, frame generation
-and DLSS 5 log to `engine\ReShade.log` (and `engine\dlss5-feed.log`).
+Logs are in `logs\` (`glasir.log`, `audio.log`); the native engine logs
+there too. With the classic engine, ReShade, frame generation and DLSS 5
+log to `engine\ReShade.log` (and `engine\dlss5-feed.log`).
 
 ---
 
@@ -449,18 +499,22 @@ This configures, builds, runs the tests and puts the portable app folder in
 `out\Glasir`. Third-party programs are not in the repo:
 
 ```
-out\Glasir\Glasir.exe --setup --no-dialogs   # mpv, ReShade (and DLSS 5 on RTX 30/40/50) into out\Glasir\engine
+out\Glasir\Glasir.exe --setup --no-dialogs   # DLSS 5's runtime (RTX 30/40/50) into out\Glasir\engine
+out\Glasir\Glasir.exe --setup --no-dialogs --components mpv,reshade,dlss5   # the classic engine's
 out\Glasir\Glasir.exe --list                 # the capture cards and their modes
 ```
 
-`--setup --no-dialogs --components mpv,reshade,dlss5` picks what to download.
+`--components` picks what to download: `mpv`, `reshade`, `dlss5` (the
+classic engine's DLSS 5: the add-ons and the runtime), `dlss5-runtime` (the
+native engine's: the runtime alone) and `vfg`.
 Setup installs the versions in `src/app/components.json` (built into
 `Glasir.exe`); `--setup --newest` takes the newest of each instead.
 
 Testing without a capture card (needs ffmpeg and Python):
 
 ```
-python tools\smoke_raw.py                    # NV12, a 30 fps game captured at 60
+python tools\native_smoke.py                 # the native engine: every check (a few minutes)
+python tools\smoke_raw.py                    # the classic engine: NV12, a 30 fps game captured at 60
 python tools\smoke_raw.py --format p010 --hdr
 python tools\picture_check.py                # SDR, HDR and back while playing (--mode hdr: RTX HDR for SDR)
 python tools\probe.py --set video.mode=hdr   # with a real card, in a small window
