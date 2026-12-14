@@ -170,6 +170,7 @@ void Dlss5Stage::set_tuning(const Dlss5Tuning &t) {
     n.scale = std::clamp(t.scale, 50, 100);
     // Another preset or size may start where this one could not.
     if (UINT(n.preset) != preset_ || n.scale != tuning_.scale) failed_w_ = failed_h_ = 0;
+    if (UINT(n.preset) != preset_ || n.scale != tuning_.scale || n.passes != tuning_.passes) passes_failed_ = 0;
     if (n.ui_correction && !tuning_.ui_correction) still_valid_ = false;  // it starts again from nothing
     preset_ = UINT(n.preset);
     tuning_ = n;
@@ -284,6 +285,7 @@ void Dlss5Stage::release() {
     have_previous_ = false;
     w_ = h_ = out_w_ = out_h_ = 0;
     failed_w_ = failed_h_ = 0;
+    passes_failed_ = 0;
     reset_ = true;
 }
 
@@ -606,12 +608,16 @@ FrameDesc Dlss5Stage::record(const StageFrame &f) {
     if (passes_made_ > want) {
         gpu.flush();
         release_features(want);
+        passes_failed_ = 0;
     }
-    for (int i = passes_made_; i < want; ++i) {
-        std::string why;
-        if (!make_feature(gpu, i, why)) {
-            log(L"native: {}; {} pass(es) run", widen(why), passes_made_);
-            break;
+    if (want != passes_failed_) {
+        for (int i = passes_made_; i < want; ++i) {
+            std::string why;
+            if (!make_feature(gpu, i, why)) {
+                log(L"native: {}; {} pass(es) run", widen(why), passes_made_);
+                passes_failed_ = want;
+                break;
+            }
         }
     }
     const int passes = passes_made_;

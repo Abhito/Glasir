@@ -219,6 +219,7 @@ private:
     std::array<ngx::Handle *, Dlss5Tuning::kMaxPasses> features_{};
     std::array<bool, Dlss5Tuning::kMaxPasses> feature_reset_{};
     int passes_made_ = 0;
+    int passes_failed_ = 0;  // stack pass count that failed to start (not retried until changed)
     bool runtime_started_ = false;
     bool mv_log_ = false;
     ComPtr<ID3D12Resource> mv_readback_;
