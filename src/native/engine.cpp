@@ -83,6 +83,61 @@ private:
 };
 AudioLog g_audio_log;
 
+// Keeps the display and PC awake while the native window is showing video
+// (released when minimized and on exit). Uses Windows Power Requests so
+// `powercfg /requests` names Glasir and its reason, falling back to
+// SetThreadExecutionState if PowerCreateRequest fails.
+class KeepAwake {
+public:
+    KeepAwake() {
+        REASON_CONTEXT ctx{};
+        ctx.Version = POWER_REQUEST_CONTEXT_VERSION;
+        ctx.Flags = POWER_REQUEST_CONTEXT_SIMPLE_STRING;
+        wchar_t reason[] = L"Displaying capture video";
+        ctx.Reason.SimpleReasonString = reason;
+        req_ = PowerCreateRequest(&ctx);
+        if (req_ == INVALID_HANDLE_VALUE) req_ = nullptr;
+    }
+    ~KeepAwake() {
+        set(false);
+        if (req_) CloseHandle(req_);
+    }
+    KeepAwake(const KeepAwake &) = delete;
+    KeepAwake &operator=(const KeepAwake &) = delete;
+
+    void set(bool on) {
+        if (on == active_) return;
+        if (on) {
+            if (req_) {
+                display_ = PowerSetRequest(req_, PowerRequestDisplayRequired) != FALSE;
+                system_ = PowerSetRequest(req_, PowerRequestSystemRequired) != FALSE;
+            }
+            if (!display_ && !system_) {
+                SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+                fallback_ = true;
+            }
+        } else {
+            if (display_) PowerClearRequest(req_, PowerRequestDisplayRequired);
+            if (system_) PowerClearRequest(req_, PowerRequestSystemRequired);
+            display_ = system_ = false;
+            if (fallback_) {
+                SetThreadExecutionState(ES_CONTINUOUS);
+                fallback_ = false;
+            }
+        }
+        active_ = on;
+    }
+
+    bool active() const { return active_; }
+
+private:
+    HANDLE req_ = nullptr;
+    bool active_ = false;
+    bool display_ = false;
+    bool system_ = false;
+    bool fallback_ = false;
+};
+
 // What the IPC thread may read: copied from the engine's thread.
 struct Status {
     UINT64 new_frames = 0, presented = 0, dropped = 0, generated = 0, keepalives = 0, stage_runs = 0;
@@ -190,6 +245,7 @@ private:
     const Config &c_;
     Result &r_;
     HWND hwnd_ = nullptr;
+    KeepAwake awake_;
     UINT windows_made_ = 0;
     Presenter presenter_;
     std::unique_ptr<Renderer> renderer_;
@@ -353,10 +409,14 @@ LRESULT Engine::on_message(UINT msg, WPARAM wp, LPARAM lp) {
         }
         break;
     case WM_SIZE:
+        awake_.set(wp != SIZE_MINIMIZED);
         // The render thread resizes the swap chain: it goes on presenting
         // while Windows holds this thread in its loop for a drag or a resize.
         if (wp != SIZE_MINIMIZED && renderer_ && LOWORD(lp) && HIWORD(lp)) renderer_->resize(LOWORD(lp), HIWORD(lp));
         return 0;
+    case WM_SYSCOMMAND:
+        if ((wp & 0xFFF0) == SC_SCREENSAVE && awake_.active()) return 0;
+        break;
     case WM_DISPLAYCHANGE:
     case WM_MOVE:
         last_hdr_check_ = 0;  // which monitor, and its HDR, may have changed
@@ -1639,6 +1699,7 @@ int Engine::run(std::wstring &error) {
         DestroyWindow(hwnd_);
         return 1;
     }
+    awake_.set(!IsIconic(hwnd_));
     windows_hdr_ = window_hdr_state(hwnd_);
     {
         DXGI_ADAPTER_DESC1 desc{};
@@ -1785,6 +1846,7 @@ int Engine::run(std::wstring &error) {
         publish();
     }
     if (tick) CloseHandle(tick);
+    awake_.set(false);
 
     // Closing: frames, the render thread, IPC, sound, the menu's renderer,
     // the presenter, the window.
