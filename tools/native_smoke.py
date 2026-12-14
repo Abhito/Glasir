@@ -11,7 +11,7 @@ PrintWindow, never a copy of the screen.
     python tools/native_smoke.py                  # all of them
     python tools/native_smoke.py play colours     # some: play, hdr, switch, overlay, colours,
                                                   # seam, order, scaling, framegen, fg_overlay, heap,
-                                                  # dlss5, dlss5_tune, dlss5_scale, dlss5_look,
+                                                  # dlss5, dlss5_tune, dlss5_scale, dlss5_look, dlss5_dark,
                                                   # menu_look, reflex, vsr, rtx, nvsr, vfg,
                                                   # nvidia_dlss5, bug_report
 
@@ -63,9 +63,10 @@ dlss5_tune
           DLSS 5's tuning over IPC on a still picture (dedup's keepalives: it is
           made again with each change): intensity 0 is F6 off's picture, 50 about
           half of 100's change; preset 1 makes the feature again, and back; the
-          HDR white point changes the HDR picture, its highlights kept; the
-          preset is kept in glasir.ini at once, intensity and the white point
-          at the end (glasir.ini is put back after)
+          HDR white point (Auto, then 300 and 1000 nits) changes the HDR
+          picture, its highlights kept; the preset is kept in glasir.ini at
+          once, intensity and the white point at the end (glasir.ini is put
+          back after)
 dlss5_scale
           DLSS 5's resolution scale on a moving 1920x1080 picture: 100 % against
           50 % (the model at 960x540, its change brought back to full size):
@@ -84,6 +85,17 @@ dlss5_look
           run two evaluates and change it; each picture valid, the levels kept
           but by a style or stacked passes; what is kept in glasir.ini (put
           back after); clean exits
+dlss5_dark
+          DLSS 5 on a dark P010 HDR10 scene (a true black band, a band at
+          0.15 nits, dark texture around 1.4 nits, the capture's noise new
+          each frame) under the Direct3D 12 debug layer (GLASIR_D3D12_DEBUG=1):
+          HDR white Auto's governor brings the white down and holds it; the
+          black and near-black bands keep their levels against F6 off (no grey
+          floor), the dark texture is changed with its levels kept, and it
+          flickers no more than the source (the spread of five screenshots);
+          no D3D12 errors, clean exit. Then, to compare (not checked): the
+          black guard off (GLASIR_DLSS5_BLACK_GUARD=0), the white fixed at
+          515 nits (as before the governor), and both (as before)
 menu_look the menu at 1920x1080: each tab (glasir-menu-tab) drawn (PrintWindow);
           the captures go to %TEMP%\\glasir_menu_<tab>.png and are removed
           unless --keep
@@ -1017,7 +1029,7 @@ def dlss5_tune_hdr():
     r.ipc('set_property', 'geometry', '1280x720')
     on_state = wait_for(r, 'dlss5', 'on', 10)
     time.sleep(2.0)
-    shots = {515: take_screenshot(r)}
+    shots = {'auto': take_screenshot(r)}
     for nits in (300, 1000):
         r.ipc('script-message', 'glasir-dlss5-white', str(nits))
         time.sleep(1.0)
@@ -1039,7 +1051,7 @@ def dlss5_tune_hdr():
                for v in shots.values())
     good = (on_state and white == 1000 and moved > 0.1 and all(0.2 < v < 12 for v in d.values()) and kept and
             ini_end.get('hdr_white_nits') == '1000' and clean_exit(code))
-    print(f'  hdr still, against F6 off (mean |diff|, tone-mapped): white 515 {d[515]:.2f}, 300 {d[300]:.2f}, 1000 '
+    print(f'  hdr still, against F6 off (mean |diff|, tone-mapped): white auto {d["auto"]:.2f}, 300 {d[300]:.2f}, 1000 '
           f'{d[1000]:.2f}; 300 vs 1000 {moved:.2f}; levels kept {kept}; glasir.ini [dlss5] at the end {ini_end}; '
           f'exit {code}: {"ok" if good else "FAIL"}')
     return good
@@ -1263,6 +1275,130 @@ def dlss5_look(kind):
     print(f'  {kind}: nearer the original {nearer}; changed {changed}; 2 passes ran {two}; IPC {tune}; glasir.ini '
           f'[dlss5] at the end {ini}; exit {code}: {"ok" if good else "FAIL"}')
     return good
+
+
+# A dark HDR10 scene: SOFT_STILL with noise, a fifth of its level (sRGB),
+# a true black band (x 0-255) and one at 0.15 nits (x 256-511), mastered
+# with its white at 100 nits; the capture's noise (2 steps of 10 bits) new
+# each frame. Its key (log-average of the lit part) is about half a nit.
+DARK_SOURCE = 'testsrc2=size={size}:rate=30,hue=s=0.35,noise=alls=20,loop=loop=-1:size=1:start=0'
+DARK_HDR10 = ('format=gbrp16le,lutrgb=r=val*0.22:g=val*0.22:b=val*0.22,'
+              'drawbox=x=0:y=0:w=256:h=ih:color=black:t=fill,drawbox=x=256:y=0:w=256:h=ih:color=0x050505:t=fill,'
+              'format=gbrpf32le,zscale=tin=iec61966-2-1:pin=bt709:min=gbr:rin=full:t=smpte2084:p=bt2020:'
+              'm=bt2020nc:r=tv:npl=100,format=yuv420p10le,noise=alls=2:allf=t')
+DARK_REGIONS = {'black': np.s_[16:704, 16:240], 'near-black': np.s_[16:704, 272:496], 'texture': np.s_[16:704, 528:1264]}
+
+
+def screenshot_nits(img):
+    """An HDR screenshot's PNG (tone-mapped, 203-nit white) back to nits (luma; exact below the knee)."""
+    v = img / 255.0
+    lin = np.where(v <= 0.04045, v / 12.92, ((v + 0.055) / 1.055) ** 2.4)
+    return (lin @ np.array([0.2126, 0.7152, 0.0722])) * 203.0
+
+
+def dlss5_dark_run(sets=(), env=None, shots=5):
+    """The dark scene with DLSS 5 on (shots screenshots) and off (as many); the governor's white over 2 s."""
+    r = Run('p010', size='1280x720', fps=60, game_fps=30,
+            sets=['video.mode=hdr', 'video.rtx_hdr=0', 'frames.dedup=0', 'framegen.enabled=0', 'dlss5.enabled=on'] +
+            list(sets), source=DARK_SOURCE.format(size='1280x720'), vf=DARK_HDR10, env=env)
+    time.sleep(1.5)
+    r.ipc('set_property', 'geometry', '1280x720')
+    on_state = wait_for(r, 'dlss5', 'on', 10)
+    time.sleep(3.0)  # the governor (about 1.2 stops a second) and the model's history settle
+    whites, keys = [], []
+    for _ in range(9):
+        whites.append(r.ipc.user('dlss5-white-now') or 0)
+        keys.append(r.ipc.user('dlss5-key-nits') or 0)
+        time.sleep(0.25)
+    on = [take_screenshot(r) for _ in range(shots)]
+    r.ipc('keypress', 'F6')
+    off_state = wait_for(r, 'dlss5', 'off')
+    time.sleep(2.5)  # past the toast
+    off = [take_screenshot(r) for _ in range(shots)]
+    errors = r.ipc.user('d3d12-errors')
+    resets = r.ipc.user('dlss5-resets')
+    code = r.finish()
+    return {'on_state': on_state, 'off_state': off_state, 'whites': whites, 'keys': keys, 'on': on, 'off': off,
+            'errors': errors, 'resets': resets, 'code': code, 'exit_ok': clean_exit(code),
+            'debug_on': any('debug layer on' in line for line in log_lines()),
+            'd3d12_lines': [line for line in log_lines() if 'D3D12 ERROR' in line][:5]}
+
+
+def dark_stats(run):
+    """Per region: on and off mean / p10 / p90 (nits), mean |diff| (8-bit), temporal sd (8-bit) on and off."""
+    out = {}
+    on, off = run['on'], run['off']
+    if any(x is None for x in on + off):
+        return None
+    on_n, off_n = [screenshot_nits(x) for x in on], [screenshot_nits(x) for x in off]
+    on_mean, off_mean = np.mean(on, axis=0), np.mean(off, axis=0)
+    for name, sl in DARK_REGIONS.items():
+        a, b = np.concatenate([x[sl].ravel() for x in on_n]), np.concatenate([x[sl].ravel() for x in off_n])
+        out[name] = {
+            'on': (float(a.mean()), float(np.percentile(a, 10)), float(np.percentile(a, 90))),
+            'off': (float(b.mean()), float(np.percentile(b, 10)), float(np.percentile(b, 90))),
+            'diff': float(np.abs(on_mean[sl] - off_mean[sl]).mean()),
+            'level': (float(on_mean[sl].mean()), float(off_mean[sl].mean())),  # 8-bit, tone-mapped
+            'sd_on': float(np.std(np.stack([x[sl] for x in on]), axis=0).mean()),
+            'sd_off': float(np.std(np.stack([x[sl] for x in off]), axis=0).mean()),
+        }
+    return out
+
+
+def print_dark(label, run, st):
+    w = run['whites']
+    print(f'  {label}: HDR white now {[round(v) for v in w]} nits (key {round(float(np.median(run["keys"])), 2)} '
+          f'nits), history resets {run["resets"]}')
+    for name, v in st.items():
+        print(f'    {name:10s} nits mean/p10/p90 on {[round(x, 3) for x in v["on"]]} off {[round(x, 3) for x in v["off"]]}; '
+              f'8-bit mean on {v["level"][0]:.2f} off {v["level"][1]:.2f}, mean |diff| {v["diff"]:.2f}; flicker '
+              f'(temporal sd, 8-bit) on {v["sd_on"]:.2f} off {v["sd_off"]:.2f}')
+
+
+def dlss5_dark():
+    run = dlss5_dark_run(env={'GLASIR_D3D12_DEBUG': '1'})
+    st = dark_stats(run)
+    if st is None:
+        print('  dark hdr: a screenshot is missing: FAIL')
+        return False
+    print_dark('dark hdr (white auto, black guard on)', run, st)
+    for line in run['d3d12_lines']:
+        print('   log: ' + line)
+    w = run['whites']
+    governed = all(64 <= v <= 110 for v in w) and max(w) - min(w) <= 3
+    black, near, tex = st['black'], st['near-black'], st['texture']
+    # No grey floor: the black band within 0.02 nits of F6 off (mean and p90),
+    # the 0.15-nit band within a fifth of its level.
+    black_ok = black['on'][0] - black['off'][0] <= 0.02 and black['on'][2] - black['off'][2] <= 0.03
+    near_ok = abs(near['on'][0] - near['off'][0]) <= 0.2 * near['off'][0] and \
+        abs(near['on'][1] - near['off'][1]) <= 0.25 * max(near['off'][1], 0.02)
+    # The dark texture changed by the model, its level kept as the other DLSS 5
+    # checks keep it (tone-mapped 8-bit: within 2 steps or 8 %; in linear
+    # light the model's grain removal lowers the mean of a noisy texture),
+    # and no more flicker than the source has.
+    tex_ok = tex['diff'] > 0.3 and abs(tex['level'][0] - tex['level'][1]) <= max(2.0, 0.08 * tex['level'][1])
+    steady = all(v['sd_on'] <= v['sd_off'] * 1.25 + 0.3 for v in st.values())
+    good = (run['on_state'] and run['off_state'] and governed and black_ok and near_ok and tex_ok and steady and
+            run['debug_on'] and run['errors'] == 0 and run['exit_ok'])
+    print(f'  dark hdr: governed {governed}, black kept {black_ok}, near-black kept {near_ok}, texture enhanced and '
+          f'kept {tex_ok}, steady {steady}; debug layer {"on" if run["debug_on"] else "NOT on"}, D3D12 errors '
+          f'{run["errors"]}; exit {run["code"]}: {"ok" if good else "FAIL"}')
+    # To compare (not checked): each of the two alone, then neither (as before: a fixed 515-nit white).
+    for label, sets, env in (('black guard off', (), {'GLASIR_DLSS5_BLACK_GUARD': '0'}),
+                             ('white 515, black guard on', ('dlss5.hdr_white_nits=515',), None),
+                             ('white 515, black guard off: as before', ('dlss5.hdr_white_nits=515',),
+                              {'GLASIR_DLSS5_BLACK_GUARD': '0'})):
+        other = dlss5_dark_run(sets=sets, env=env, shots=3)
+        ost = dark_stats(other)
+        if ost is None:
+            print(f'  dark hdr ({label}): a screenshot is missing (not checked)')
+        else:
+            print_dark(f'dark hdr ({label}; not checked)', other, ost)
+    return good
+
+
+def check_dlss5_dark(_):
+    return keep_ini(dlss5_dark)
 
 
 def check_dlss5_look(_):
@@ -1718,7 +1854,7 @@ CHECKS = {'play': check_play, 'hdr': check_hdr, 'switch': check_switch, 'colours
           'overlay': check_overlay, 'seam': check_seam, 'order': check_order, 'scaling': check_scaling,
           'framegen': check_framegen, 'fg_overlay': check_fg_overlay, 'heap': check_heap, 'dlss5': check_dlss5,
           'dlss5_tune': check_dlss5_tune, 'dlss5_scale': check_dlss5_scale, 'dlss5_look': check_dlss5_look,
-          'menu_look': check_menu_look, 'reflex': check_reflex,
+          'dlss5_dark': check_dlss5_dark, 'menu_look': check_menu_look, 'reflex': check_reflex,
           'vsr': check_vsr, 'rtx': check_rtx, 'nvsr': check_nvsr, 'vfg': check_vfg, 'nvidia_dlss5': check_nvidia_dlss5,
           'bug_report': check_bug_report}
 

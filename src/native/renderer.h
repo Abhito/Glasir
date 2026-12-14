@@ -161,6 +161,8 @@ struct RenderStatus {
     UINT64 dlss5_evaluates = 0, dlss5_resets = 0;
     int dlss5_preset_now = -1;          // the preset its feature was made with (-1: none made)
     int dlss5_passes_now = 0;           // evaluates a frame (stack passes made)
+    float dlss5_white_now = 0;          // HDR10: the nits the proxy takes as white now (Auto: the governor's)
+    float dlss5_key_nits = 0;           // HDR white Auto: the scene's key (log-average, nits)
     // DLSS 5's GPU time (ms) a second for the last 30 s, oldest first (0: it did not run that second).
     std::vector<float> dlss5_history;
     // GPU time (ms, median of the last second's frames): DLSS 5 (all of it,

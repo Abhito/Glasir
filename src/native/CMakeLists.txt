@@ -25,6 +25,7 @@ foreach(_item IN ITEMS
         "dlss5.hlsl|cs_5_0|CSDown|g_native_dlss5_down_cs|native_dlss5_down_cs.h"
         "dlss5.hlsl|cs_5_0|CSSearch|g_native_dlss5_search_cs|native_dlss5_search_cs.h"
         "dlss5.hlsl|cs_5_0|CSMotion|g_native_dlss5_motion_cs|native_dlss5_motion_cs.h"
+        "dlss5.hlsl|cs_5_0|CSMeter|g_native_dlss5_meter_cs|native_dlss5_meter_cs.h"
         "../overlay/composite.hlsl|vs_5_0|VSMain|g_native_composite_vs|native_composite_vs.h"
         "../overlay/composite.hlsl|ps_5_0|PSMain|g_native_composite_ps|native_composite_ps.h")
     string(REPLACE "|" ";" _s "${_item}")

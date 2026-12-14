@@ -83,7 +83,8 @@ struct Settings {
     // passes: stack passes, 1-4. resolution_scale: 50-100 % (or full,
     // quality, balanced, performance: 100, 67, 58, 50).
     // hdr_white_nits: HDR10, the nits that become the model's white (203-1000),
-    // or auto (0 here: 515, RenoDX-DLSS5's legacy codec's).
+    // or auto (0 here: 203, lowered slowly in dark scenes: the native engine's
+    // exposure governor, src/native/dlss5_stage.h).
     int dlss5_intensity = 100;
     int dlss5_preset = 0;
     int dlss5_style = 0;

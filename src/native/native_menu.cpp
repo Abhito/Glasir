@@ -313,14 +313,14 @@ void tab_dlss5(const MenuModel &m, MenuChanges &c) {
         ui::divider();
         v = ui::choice("HDR white", {"Auto", "Manual"}, d.white_auto ? 0 : 1, column(),
                        "HDR only: the brightness DLSS 5 takes as white (its model is made for SDR pictures). Auto: "
-                       "515 nits, as RenoDX-DLSS5's HDR codec has it: the 203-nit diffuse white of HDR's reference "
-                       "with 2.5x room above it, so the scene goes to the model as SDR pictures do and highlights "
-                       "brighter than that are kept as they were. Manual sets it yourself.");
+                       "203 nits, HDR's diffuse white, lowered slowly in dark scenes (to 64 nits at the darkest) so "
+                       "DLSS 5 sees their shadows clearly; the picture's brightness stays the console's either way, "
+                       "and highlights brighter than the white are kept as they were. Manual sets a fixed white.");
         if (v >= 0) d.white_auto = v == 0;
         if (!d.white_auto) {
-            ui::slider_reset("HDR diffuse white", "##d5_white", &d.white, 203, 1000, 10, 515, "%d nits", 0.0f,
+            ui::slider_reset("HDR diffuse white", "##d5_white", &d.white, 203, 1000, 10, 203, "%d nits", 0.0f,
                              "Higher: DLSS 5 works on more of the highlights, and the rest of the picture looks "
-                             "darker to it. Lower: the other way. 515 is Auto's.");
+                             "darker to it. Lower: the other way. 203 is Auto's in a normal scene.");
         }
     }
     ImGui::PopID();

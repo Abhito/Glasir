@@ -21,8 +21,20 @@
 //   the side of an edge it belongs to). Color strength keeps that much of
 //   the change of colour (the luma change stays); UI correction gives the
 //   original back where the picture has been still a while and has sharp
-//   edges. Then SDR adds the change to the picture, HDR10 to the full
-//   picture's proxy and decodes as above.
+//   edges. The black guard (GuardLift) takes back what the model lifts near
+//   black: it makes a grey haze of true blacks and flattens dark shadows
+//   (its training pictures have few deep blacks). Then SDR adds the change
+//   to the picture, HDR10 to the full picture's proxy and decodes as above.
+// - CSMeter (HDR10, HDR white Auto): the exposure governor. One group
+//   measures the picture's key (the log-average of its light in nits, true
+//   blacks left out) on a 64 x 64 grid and moves the proxy's white towards
+//   the key's: 203 nits for a normal scene, lower (down to Lambda's) for a
+//   dark one, so the model sees a dark scene at the levels it was trained
+//   on, not crushed into its lowest codes. Slowly (Gain's seconds at
+//   kSlew stops a second, nothing inside kHold), at once on a cut or a new
+//   start. Its state is a 1 x 1 texture (t4 of CSEncode and CSResolve): both
+//   use the same white for a frame, so dividing it back out is exact and
+//   the picture's light stays the console's.
 // - CSStill: how long each part of the picture has been still (no motion
 //   vector, no change of luma), for UI correction: up a little each new
 //   frame it is still, down fast when it moves.
@@ -34,28 +46,31 @@
 //   it was in the frame before (DLSS's convention), in that level's pixels.
 // - CSMotion: the half-size vectors to DLSSNR.MVec's full size and pixels.
 //
-// One root signature: 16 constants (b0), t0-t3, u0-u1, one linear clamp sampler.
+// One root signature: 16 constants (b0), t0-t4, u0, one linear clamp sampler.
 
 cbuffer Constants : register(b0) {
     uint2 Size;        // what this pass writes
     uint2 SrcSize;     // what it reads (t0)
-    uint Mode;         // CSEncode/CSResolve: 1 PQ; CSLuma: 1 when t0 is PQ; CSSearch: 1 the finest level; CSStill: 1 start again
-    float WhiteNits;   // PQ: the nits that become the proxy's 1.0 before the shoulder
+    uint Mode;         // CSEncode/CSResolve: 1 PQ; CSLuma: 1 when t0 is PQ; CSSearch: 1 the finest level;
+                       // CSStill, CSMeter: 1 start again
+    float WhiteNits;   // PQ: the nits that become the proxy's 1.0 before the shoulder; CSMeter: Auto's (the most)
     uint Radius;       // CSSearch: candidates +-Radius around the prediction
     uint Window;       // CSSearch: the block is (2 Window + 1)^2
-    float Lambda;      // CSSearch: cost per pixel of a vector's distance from the prediction
+    float Lambda;      // CSSearch: cost per pixel of a vector's distance from the prediction; CSMeter: the least white
     uint HasPrediction;// CSSearch: t2 holds the level below's vectors (else they start at zero)
-    float Scale;       // CSMotion: t0's vectors to output pixels
+    float Scale;       // CSMotion: t0's vectors to output pixels; CSMeter: the key (nits) below which a scene is dark
     uint Ui;           // CSResolve: UI correction on
-    float ColorStrength; // CSResolve: how much of the model's change of colour is kept
-    float Gain;        // CSStill: what a still frame adds
-    float2 Pad;
+    float ColorStrength; // CSResolve: how much of the model's change of colour is kept; CSMeter: stops of white a stop of key
+    float Gain;        // CSStill: what a still frame adds; CSMeter: seconds since the frame before
+    uint AutoWhite;    // CSEncode/CSResolve (PQ): 1 the white is the governor's (t4), else WhiteNits
+    float BlackGuard;  // CSResolve: how much of the model's lift near black is taken back (0..1)
 };
 
 Texture2D<float4> T0 : register(t0);
 Texture2D<float4> T1 : register(t1);
 Texture2D<float4> T2 : register(t2);
 Texture2D<float4> T3 : register(t3);
+Texture2D<float4> T4 : register(t4);  // the exposure governor's state (CSMeter)
 RWTexture2D<float4> U0 : register(u0);
 SamplerState Linear : register(s0);
 
@@ -93,9 +108,13 @@ float3 Bt709ToBt2020(float3 c) {
 }
 float Luminance709(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 
+// The nits that become the proxy's 1.0 this frame: the governor's (log2 in
+// its state's x) with HDR white Auto, else the one set.
+float White() { return AutoWhite ? exp2(T4.Load(int3(0, 0, 0)).x) : WhiteNits; }
+
 // PQ to the proxy's linear light, BT.709 primaries (before the shoulder;
 // negative outside BT.709).
-float3 PqToProxyLinear(float3 pq) { return Bt2020ToBt709(PqToLinear(pq)) * (10000.0 / WhiteNits); }
+float3 PqToProxyLinear(float3 pq, float white) { return Bt2020ToBt709(PqToLinear(pq)) * (10000.0 / white); }
 
 float3 Shoulder(float3 c) {
     const float m = max(c.r, max(c.g, c.b));
@@ -104,23 +123,26 @@ float3 Shoulder(float3 c) {
 }
 
 // The picture (PQ: as the proxy, before the shoulder's sRGB) at what the model is given.
-float3 ModelEncode(float3 c) { return Mode == 1 ? SrgbEncode(Shoulder(max(PqToProxyLinear(c), 0.0))) : c; }
+float3 ModelEncode(float3 c, float white) {
+    return Mode == 1 ? SrgbEncode(Shoulder(max(PqToProxyLinear(c, white), 0.0))) : c;
+}
 
 // t0 the picture; u0 the model's input at Size (the picture's own or smaller).
 [numthreads(16, 16, 1)]
 void CSEncode(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= Size)) return;
+    const float white = White();
     float3 c;
     if (all(Size == SrcSize)) {
-        c = ModelEncode(T0.Load(int3(id.xy, 0)).rgb);
+        c = ModelEncode(T0.Load(int3(id.xy, 0)).rgb, white);
     } else {
         // Four bilinear taps a quarter of the scale apart: a box as large as one of Size's pixels.
         const float2 uv = (float2(id.xy) + 0.5) / float2(Size);
         const float2 d = 0.25 / float2(Size);
-        c = (ModelEncode(T0.SampleLevel(Linear, uv + float2(-d.x, -d.y), 0).rgb) +
-             ModelEncode(T0.SampleLevel(Linear, uv + float2(d.x, -d.y), 0).rgb) +
-             ModelEncode(T0.SampleLevel(Linear, uv + float2(-d.x, d.y), 0).rgb) +
-             ModelEncode(T0.SampleLevel(Linear, uv + float2(d.x, d.y), 0).rgb)) * 0.25;
+        c = (ModelEncode(T0.SampleLevel(Linear, uv + float2(-d.x, -d.y), 0).rgb, white) +
+             ModelEncode(T0.SampleLevel(Linear, uv + float2(d.x, -d.y), 0).rgb, white) +
+             ModelEncode(T0.SampleLevel(Linear, uv + float2(-d.x, d.y), 0).rgb, white) +
+             ModelEncode(T0.SampleLevel(Linear, uv + float2(d.x, d.y), 0).rgb, white)) * 0.25;
     }
     // Opaque: a colour input with alpha 0 makes the model put out black.
     U0[id.xy] = float4(c, 1.0);
@@ -172,26 +194,57 @@ float EdgeAt(int2 p) {
     return saturate((hi - lo - 0.035) * 8.0);
 }
 
+// The black guard. The model lifts what is near black (its training
+// pictures have few deep blacks): true blacks become a grey haze and dark
+// shadows lose their contrast, and the haze moves with its history. Its
+// lift (a positive change; darkening is kept) is taken back in two ways,
+// both nothing where the model changes nothing:
+// - model space: faded out below a luma of kShadowTop, all of it at black;
+// - linear light: what is added over the given light softly limited to
+//   kLiftRatio times its luminance (plus kLiftFloor), so it goes to nothing
+//   as the given light does; midtones are not touched (the limit is a
+//   fourth-power knee: 0.03 % less at a fifth of it).
+// Model space is sRGB-like for SDR and HDR10's proxy alike.
+static const float kShadowTop = 0.08;   // sRGB: about 0.7 % of white in linear light
+static const float kLiftRatio = 1.5;
+static const float kLiftFloor = 5e-5;   // linear: 0.01 nits at a 203-nit white
+float3 GuardLift(float3 given, float3 change) {
+    float3 guarded = change;
+    [branch] if (BlackGuard > 0.0) {
+        const float fade = smoothstep(0.0, kShadowTop, Luminance709(saturate(given)));
+        guarded = min(change, 0.0) + max(change, 0.0) * lerp(1.0, fade, BlackGuard);
+        const float3 base = SrgbDecode(given), made = SrgbDecode(given + guarded);
+        const float3 d = max(made - base, 0.0);
+        float3 t = d / (kLiftRatio * Luminance709(base) + kLiftFloor);
+        t *= t;
+        const float3 bounded = lerp(made, base + d * rsqrt(sqrt(1.0 + t * t)), BlackGuard);
+        guarded = d > 0.0 ? SrgbEncode(bounded) - given : guarded;
+    }
+    return guarded;
+}
+
 // t0 the picture (PQ or SDR) at Size, t1 what the model was given and t2
-// what it made (SrcSize), t3 the stillness (CSStill; with UI correction).
+// what it made (SrcSize), t3 the stillness (CSStill; with UI correction),
+// t4 the exposure governor's state (with AutoWhite).
 [numthreads(16, 16, 1)]
 void CSResolve(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= Size)) return;
     const int2 p = int2(id.xy);
+    const float white = White();
     const float3 src = T0.Load(int3(p, 0)).rgb;
-    const float3 given = ModelEncode(src);
+    const float3 given = ModelEncode(src, white);
     float3 change = Change(p, Luminance709(given));
     const float y = Luminance709(change);
-    change = y + (change - y) * ColorStrength;
+    change = GuardLift(given, y + (change - y) * ColorStrength);
     float3 result;
     if (Mode == 1) {
-        const float3 original = PqToProxyLinear(src);
+        const float3 original = PqToProxyLinear(src, white);
         const float3 neural = SrgbDecode(saturate(given + change));
         const float3 inside = max(original, 0.0);  // what the proxy holds of it
         // The model's light as it made it, plus what the shoulder took (zero
         // below it), plus the part outside BT.709 as it was.
         const float3 lin = neural + (inside - Shoulder(inside)) + (original - inside);
-        result = LinearToPq(max(Bt709ToBt2020(lin), 0.0) * (WhiteNits / 10000.0));
+        result = LinearToPq(max(Bt709ToBt2020(lin), 0.0) * (white / 10000.0));
     } else {
         result = saturate(src + change);
     }
@@ -218,6 +271,75 @@ void CSStill(uint3 id : SV_DispatchThreadID) {
     U0[id.xy] = float4(still ? min(1.0, was + Gain) : max(0.0, was - 0.34), 0, 0, 0);
 }
 
+// ---------------------------------------------------------------- exposure
+
+static const float kMeterFloor = 0.01;  // nits: below it a sample is black (bars, true blacks, their noise)
+static const float kMeterTop = 1000.0;  // nits: a highlight counts as this much at most
+static const float kKeySeconds = 0.5;   // the key's smoothing
+static const float kSlew = 1.2;         // stops a second the white moves at most (0.02 a frame at 60 fps)
+static const float kHold = 0.1;         // stops: nearer the target than this, the white stays
+static const float kCut = 1.5;          // stops the key jumps from one frame to the next: a cut
+
+// log2 of the white for a key (log2 nits): WhiteNits from Scale's key up,
+// ColorStrength stops lower a stop darker, never below Lambda.
+float AutoTarget(float key) {
+    const float stops = clamp(ColorStrength * (log2(Scale) - key), 0.0, log2(WhiteNits / Lambda));
+    return log2(WhiteNits) - stops;
+}
+
+groupshared float g_sum[256];
+groupshared float g_count[256];
+
+// t0 the picture (PQ), t1 the governor's state so far; u0 its new state
+// (1 x 1): x log2 of the white (nits), y the smoothed key, z this frame's
+// key (log2 nits), w the cuts seen. Mode 1: start again (the white snaps).
+// Dispatched as one group.
+[numthreads(16, 16, 1)]
+void CSMeter(uint3 tid : SV_GroupThreadID, uint gi : SV_GroupIndex) {
+    float sum = 0, count = 0;
+    [unroll] for (uint j = 0; j < 4; ++j)
+        [unroll] for (uint i = 0; i < 4; ++i) {
+            const float2 uv = (float2(tid.xy * 4 + uint2(i, j)) + 0.5) / 64.0;
+            const float nits = dot(PqToLinear(T0.SampleLevel(Linear, uv, 0).rgb), float3(0.2627, 0.6780, 0.0593)) * 10000.0;
+            if (nits > kMeterFloor) {
+                sum += log2(min(nits, kMeterTop));
+                count += 1.0;
+            }
+        }
+    g_sum[gi] = sum;
+    g_count[gi] = count;
+    GroupMemoryBarrierWithGroupSync();
+    [unroll] for (uint s = 128; s > 0; s >>= 1) {
+        if (gi < s) {
+            g_sum[gi] += g_sum[gi + s];
+            g_count[gi] += g_count[gi + s];
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (gi != 0) return;
+    // The lit samples' log-average, taken towards black when fewer than a
+    // quarter of the picture is lit (a night scene; bars alone do not).
+    const float lit = g_count[0] / 4096.0;
+    const float floor_key = log2(kMeterFloor);
+    const float key = g_count[0] > 0.0 ? lerp(floor_key, g_sum[0] / g_count[0], saturate(lit * 4.0)) : floor_key;
+    const float4 was = T1.Load(int3(0, 0, 0));
+    const bool start = Mode == 1 || was.x <= 0.0;  // x is log2 of at least 64 nits once valid
+    float4 now = was;
+    now.z = key;
+    if (start || abs(key - was.z) > kCut) {
+        now.x = AutoTarget(key);
+        now.y = key;
+        if (!start) now.w += 1.0;
+    } else {
+        const float dt = clamp(Gain, 0.0, 0.1);
+        now.y = was.y + (key - was.y) * (1.0 - exp(-dt / kKeySeconds));
+        const float d = AutoTarget(now.y) - was.x;
+        const float step = kSlew * dt;
+        now.x = abs(d) <= kHold ? was.x : was.x + clamp(d - sign(d) * kHold, -step, step);
+    }
+    U0[uint2(0, 0)] = now;
+}
+
 // ---------------------------------------------------------------- motion
 
 // The first level: t0 (the picture, or its proxy) at half its size, as
@@ -227,7 +349,7 @@ void CSLuma(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= Size)) return;
     const float2 uv = (float2(id.xy) + 0.5) / float2(Size);
     float3 c = T0.SampleLevel(Linear, uv, 0).rgb;
-    if (Mode == 1) c = SrgbEncode(Shoulder(max(PqToProxyLinear(c), 0.0)));
+    if (Mode == 1) c = SrgbEncode(Shoulder(max(PqToProxyLinear(c, WhiteNits), 0.0)));
     U0[id.xy] = float4(Luminance709(c), 0, 0, 0);
 }
 
@@ -255,6 +377,25 @@ float Sad(int2 p, int2 v, int w, float cur_mean) {
             sad += abs((At(T0, p + int2(x, y), Size) - cur_mean) - (At(T1, p + v + int2(x, y), Size) - prev_mean));
     return sad / float((2 * w + 1) * (2 * w + 1));
 }
+// How much detail the block has: its mean absolute difference from its mean.
+float BlockDetail(Texture2D<float4> t, int2 p, int w, float mean) {
+    float sum = 0;
+    for (int y = -w; y <= w; ++y)
+        for (int x = -w; x <= w; ++x) sum += abs(At(t, p + int2(x, y), Size) - mean);
+    return sum / float((2 * w + 1) * (2 * w + 1));
+}
+
+// Flat blocks at the finest level (dark shadows, a clear sky): the
+// capture's noise is all there is to match, so any vector fits about as
+// well, a new one each frame, and DLSS 5's history shimmers with them. A
+// block with less detail than kFlatDetail whose zero vector costs no more
+// than the noise (kNoiseSad) is still; up to 2.5 times that detail, another
+// vector must beat zero by up to the noise, and its fraction of a pixel
+// fades. Luma in model space (sRGB-like); a 10-bit capture's noise in dark
+// parts of the picture is a few thousandths there.
+static const float kFlatDetail = 0.006;
+static const float kNoiseSad = 0.012;
+
 // Where the lowest of three costs (at -1, 0, +1) really is, within half a
 // pixel: the two lines of a V through them (block differences grow in a V
 // with the distance, not a parabola).
@@ -281,6 +422,16 @@ void CSSearch(uint3 id : SV_DispatchThreadID) {
     const int2 base = int2(round(predicted));
     const int r = int(Radius), w = int(Window);
     const float cur_mean = BlockMean(T0, p, w);
+    float flat = 0;
+    if (Mode == 1) {
+        flat = 1.0 - smoothstep(kFlatDetail, 2.5 * kFlatDetail, BlockDetail(T0, p, w, cur_mean));
+        [branch] if (flat >= 1.0) {
+            [branch] if (Sad(p, int2(0, 0), w, cur_mean) <= kNoiseSad) {
+                U0[id.xy] = float4(0, 0, 0, 0);
+                return;
+            }
+        }
+    }
     float best = 1e9, best_sad = 0;
     int2 best_v = 0;
     for (int dy = -r; dy <= r + 1; ++dy) {
@@ -295,7 +446,8 @@ void CSSearch(uint3 id : SV_DispatchThreadID) {
             // The zero-motion rescue (dy == r + 1) must not pay the distance penalty
             // against a fast-orbiting background, or still characters lose to the scenery.
             const float penalty = (dy == r + 1) ? (Lambda * 2.0)
-                                                : (Lambda * length(float2(v) - predicted) + (all(v == 0) ? 0.0 : Lambda * 0.5));
+                                                : (Lambda * length(float2(v) - predicted) +
+                                                   (all(v == 0) ? 0.0 : Lambda * 0.5 + flat * kNoiseSad));
             const float cost = sad + penalty;
             if (cost < best) {
                 best = cost;
@@ -305,9 +457,10 @@ void CSSearch(uint3 id : SV_DispatchThreadID) {
         }
     }
     float2 result = float2(best_v);
-    if (Mode == 1) {
-        result.x += Vertex(Sad(p, best_v - int2(1, 0), w, cur_mean), best_sad, Sad(p, best_v + int2(1, 0), w, cur_mean));
-        result.y += Vertex(Sad(p, best_v - int2(0, 1), w, cur_mean), best_sad, Sad(p, best_v + int2(0, 1), w, cur_mean));
+    if (Mode == 1 && flat < 1.0) {
+        const float keep = 1.0 - flat;
+        result.x += keep * Vertex(Sad(p, best_v - int2(1, 0), w, cur_mean), best_sad, Sad(p, best_v + int2(1, 0), w, cur_mean));
+        result.y += keep * Vertex(Sad(p, best_v - int2(0, 1), w, cur_mean), best_sad, Sad(p, best_v + int2(0, 1), w, cur_mean));
     }
     U0[id.xy] = float4(result, 0, 0);
 }

@@ -445,7 +445,7 @@ int main() {
                "dlss5.resolution_scale out of 50-100 is refused");
 
         Dlss5Tuning t;
-        expect(t.intensity == 1.0f && t.preset == 0 && t.white_nits == 515.0f && t.style == 0 && t.local_tone == 1.0f &&
+        expect(t.intensity == 1.0f && t.preset == 0 && t.white_nits == 0.0f && t.style == 0 && t.local_tone == 1.0f &&
                    t.structure == 1.0f && t.color == 1.0f && !t.ui_correction && t.passes == 1 && t.scale == 100 &&
                    t == Dlss5Tuning{},
                "Dlss5Tuning defaults are the stage's before tuning");
@@ -454,6 +454,26 @@ int main() {
         t = Dlss5Tuning{};
         t.passes = 2;
         expect(!(t == Dlss5Tuning{}), "Dlss5Tuning: another pass count differs");
+
+        // HDR white Auto: 203 nits for a normal or bright scene, lower for a
+        // darker one (0.7 stops a stop of key under 20 nits), never under 64.
+        auto close_to = [](float a, float b) { return std::abs(a - b) <= 0.01f * b; };
+        expect(Dlss5Tuning::kDefaultWhiteNits == 203.0f, "HDR white Auto: 203 nits");
+        expect(dlss5_auto_white(20.0f) == 203.0f && dlss5_auto_white(80.0f) == 203.0f &&
+                   dlss5_auto_white(5000.0f) == 203.0f,
+               "HDR white Auto: 203 nits for a key of 20 nits and up");
+        expect(close_to(dlss5_auto_white(10.0f), 203.0f * std::exp2(-0.7f)), "HDR white Auto: a stop darker, 0.7 stops lower");
+        expect(close_to(dlss5_auto_white(5.0f), 203.0f * std::exp2(-1.4f)), "HDR white Auto: a key of 5 nits gives ~77");
+        expect(dlss5_auto_white(1.0f) == 64.0f && dlss5_auto_white(0.0f) == 64.0f,
+               "HDR white Auto: never under 64 nits");
+        float last = 1e9f;
+        bool falls = true;
+        for (float key = 100.0f; key > 0.05f; key *= 0.8f) {
+            const float w = dlss5_auto_white(key);
+            falls = falls && w <= last && w >= 64.0f && w <= 203.0f;
+            last = w;
+        }
+        expect(falls, "HDR white Auto: falls with the key, between 64 and 203 nits");
 
         // The model's working size: even below 100 %, the picture's at 100 %.
         auto size_is = [](UINT w, UINT h, int scale, UINT ew, UINT eh) {

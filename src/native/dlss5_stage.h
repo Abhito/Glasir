@@ -18,7 +18,15 @@
 //   as it is, and its output the stage's (the runtime takes R10G10B10A2,
 //   RGBA16F and RGBA8 alike: docs/NATIVE-PHASE0.md, A, 2026-12-13). HDR10 (PQ):
 //   the model is trained on display-referred pictures, so the picture goes
-//   through a proxy (CSEncode) and back (CSDecode): see dlss5.hlsl.
+//   through a proxy (CSEncode) and back (CSResolve): see dlss5.hlsl.
+// - HDR white (HDR10): the nits that become the proxy's white. Set (203 to
+//   1000), it is that. Auto: 203 nits (HDR's diffuse white, as RenoDX-DLSS5's
+//   NRDiffuseWhiteNits has it) with an exposure governor on the GPU
+//   (CSMeter): darker scenes get a lower white, down to 64 nits, so the
+//   model sees them at the levels it is trained on; slowly (about 0.02
+//   stops a frame at 60 fps), at once on a cut or a reset. The proxy's
+//   encode and decode read the same white, so the picture's light is the
+//   console's whatever it is. dlss5_auto_white() is its rule, in nits.
 // - DLSSNR.Reset (the model's history starts again) on the first frame, a
 //   new size or encoding, the picture made again for a setting
 //   (StageFrame::enhancer_follows: not after a pause of the source),
@@ -51,9 +59,12 @@
 //   upsampled, not the picture). Stack passes: 1-4 evaluates a frame, each
 //   with a feature (and history) of its own, the next fed the one before's
 //   picture (RenoDX's stacking).
-// - At the defaults (SDR, 100 %, Color 1, UI correction off, one pass) the
-//   evaluate writes the stage's output itself, as before; anything else
-//   adds the resolve, one pass over the picture.
+// - The black guard (CSResolve, SDR and HDR10): what the model lifts near
+//   black, where it made true blacks a grey haze, is taken back
+//   (GLASIR_DLSS5_BLACK_GUARD=0 leaves it, to compare). So the resolve,
+//   one pass over the picture, always runs.
+// - Motion vectors in flat parts of the picture (dark shadows): zero where
+//   the capture's noise is all a block has, not a new random one each frame.
 #pragma once
 #include "d3d12_util.h"
 #include "gpu_timer.h"
@@ -61,6 +72,7 @@
 #include "seams.h"
 
 #include <array>
+#include <cmath>
 #include <string>
 
 namespace glasir::native {
@@ -70,7 +82,10 @@ using Microsoft::WRL::ComPtr;
 // DLSS 5's settings a player tunes (glasir.ini [dlss5]); the defaults are
 // what it did before they existed (the model's own look).
 struct Dlss5Tuning {
-    static constexpr float kDefaultWhiteNits = 515.0f;  // RenoDX-DLSS5's legacy codec: 203 x 2.5375 (515.1)
+    static constexpr float kDefaultWhiteNits = 203.0f;  // HDR white Auto: HDR's diffuse white, in a normal scene
+    static constexpr float kAutoLeastNits = 64.0f;      // ... and the least in a dark one
+    static constexpr float kAutoDarkKeyNits = 20.0f;    // a scene's key (log-average) below this is dark
+    static constexpr float kAutoFollow = 0.7f;          // stops of white lower for each stop of key darker
     static constexpr int kMaxPasses = 4;
     float intensity = 1.0f;          // Strength: DLSSNR.Intensity, 0..1
     int preset = 0;                  // DLSSNR.Hint.Render.Preset: 0 default, 1 the other model
@@ -84,9 +99,20 @@ struct Dlss5Tuning {
     bool ui_correction = false;      // Glasir's: still, sharp-edged parts (a HUD) keep the original
     int passes = 1;                  // stack passes, 1..4
     int scale = 100;                 // resolution scale, 50..100 %
-    float white_nits = kDefaultWhiteNits;  // HDR10: the nits that become the proxy's 1.0 (dlss5.hlsl)
+    float white_nits = 0;            // HDR10: the nits that become the proxy's 1.0 (dlss5.hlsl); 0 Auto
     bool operator==(const Dlss5Tuning &) const = default;
 };
+
+// HDR white Auto's white (nits) for a scene's key (the log-average of its
+// light, nits): CSMeter's rule (AutoTarget), once the key has settled.
+inline float dlss5_auto_white(float key_nits) {
+    using T = Dlss5Tuning;
+    const float key = key_nits > 1e-6f ? key_nits : 1e-6f;
+    float stops = T::kAutoFollow * std::log2(T::kAutoDarkKeyNits / key);
+    const float most = std::log2(T::kDefaultWhiteNits / T::kAutoLeastNits);
+    stops = stops < 0 ? 0 : stops > most ? most : stops;
+    return T::kDefaultWhiteNits * std::exp2(-stops);
+}
 
 // The resolution scale's presets (%), as RenoDX and DLSS name them.
 constexpr int kDlss5ScaleFull = 100, kDlss5ScaleQuality = 67, kDlss5ScaleBalanced = 58,
@@ -173,6 +199,11 @@ public:
     UINT out_height() const { return out_h_; }
     // How the picture goes to the model: "R10G10B10A2" (SDR) or "PQ proxy" (HDR10).
     const char *input_way() const { return encoding_ == Encoding::Pq ? "PQ proxy" : "R10G10B10A2"; }
+    // HDR10: the white the proxy has now (nits; Auto: the governor's, read
+    // back a few times a second; 0 before the first), and the scene's key
+    // (nits; Auto only). SDR: 0.
+    float white_now() const;
+    float key_now() const { return encoding_ == Encoding::Pq && tuning_.white_nits <= 0 ? key_now_ : 0.0f; }
 
 private:
     struct Texture {
@@ -198,13 +229,19 @@ private:
         float scale = 0;
         UINT ui = 0;            // CSResolve: UI correction
         float color = 1.0f;     // CSResolve: Color strength
-        float gain = 0;         // CSStill: what a still frame adds
-        float pad[2]{};
+        float gain = 0;         // CSStill: what a still frame adds; CSMeter: seconds since the frame before
+        UINT auto_white = 0;    // CSEncode/CSResolve: the white is the governor's (t4)
+        float black_guard = 0;  // CSResolve: how much of the model's lift near black is taken back
     };
     static_assert(sizeof(Constants) == 64);
     // One dispatch: t0-t3 (null where absent), u0, constants; groups of g x g.
+    // t4: the exposure governor's state (CSEncode, CSResolve with Auto).
     void dispatch(ID3D12GraphicsCommandList *l, ID3D12PipelineState *pso, ID3D12Resource *const srv[4],
-                  ID3D12Resource *uav, const Constants &c, UINT group);
+                  ID3D12Resource *uav, const Constants &c, UINT group, ID3D12Resource *t4 = nullptr);
+    // HDR white Auto: the governor brought up to this frame (CSMeter; snap: at once).
+    void meter(Gpu &gpu, ID3D12GraphicsCommandList *l, const FrameDesc &picture, bool snap, double capture_time);
+    // The governor's state read back (never waited on): white_now_, key_now_.
+    void take_exposure(Gpu &gpu);
     // still: UI correction's stillness is brought up to this frame, a still
     // part gaining still_gain (0 to 1: 1 is fully still).
     void motion(ID3D12GraphicsCommandList *l, const FrameDesc &luma_source, bool pq_source, bool reset, bool still,
@@ -214,7 +251,8 @@ private:
 
     ComPtr<ID3D12Device> device_;
     ComPtr<ID3D12RootSignature> rs_;
-    ComPtr<ID3D12PipelineState> encode_pso_, resolve_pso_, luma_pso_, down_pso_, search_pso_, motion_pso_, still_pso_;
+    ComPtr<ID3D12PipelineState> encode_pso_, resolve_pso_, luma_pso_, down_pso_, search_pso_, motion_pso_, still_pso_,
+        meter_pso_;
     ComPtr<ID3D12DescriptorHeap> heap_;
     UINT heap_size_ = 0, heap_next_ = 0;
     GpuTimer<4> timer_;
@@ -232,6 +270,17 @@ private:
 
     Texture out_, input_, neural_[2], mvec_;
     Texture luma_[2][kLevels], vectors_[kLevels], still_[2];
+    // HDR white Auto: the governor's state (1 x 1), exposure_[exposure_cur_] the newest.
+    Texture exposure_[2];
+    int exposure_cur_ = 0;
+    bool exposure_valid_ = false;
+    double exposure_time_ = 0;  // capture time of the frame the governor was last brought up to
+    ComPtr<ID3D12Resource> exposure_readback_;
+    UINT64 exposure_fence_ = 0;  // the copy into it is done once the fence is here (0: none pending)
+    double exposure_asked_ = 0, exposure_logged_time_ = 0;
+    float white_now_ = 0, key_now_ = 0, white_logged_ = 0;
+    float cuts_ = 0;
+    bool black_guard_ = true;  // GLASIR_DLSS5_BLACK_GUARD=0: off
     int cur_ = 0;               // luma_[cur_] is this frame's pyramid
     int still_cur_ = 0;         // still_[still_cur_] is the newest
     bool still_valid_ = false;

@@ -95,6 +95,7 @@ struct Status {
     int dlss5_preset_now = -1, dlss5_passes_now = 0;
     UINT dlss5_out_w = 0, dlss5_out_h = 0;
     double dlss5_ms = 0, dlss5_motion_ms = 0, dlss5_evaluate_ms = 0, upscale_ms = 0, stages_ms = 0;
+    double dlss5_white_now = 0, dlss5_key_nits = 0;
     int scale_to = 0, multiplier = 2, framegen_now = 1;
     std::string scaling = "mpv", scaling_quality = "medium", vsr = "unavailable", sr = "unavailable", vsr_why, sr_why;
     std::string rtx_hdr = "off", rtx_hdr_setting = "0", framegen_method = "glasir", vfg = "off", vfg_why;
@@ -621,7 +622,7 @@ RenderSettings Engine::render_settings() const {
     t.ui_correction = d5_.ui_correction;
     t.passes = d5_.passes;
     t.scale = d5_scale_applied_;
-    t.white_nits = d5_.white_auto ? Dlss5Tuning::kDefaultWhiteNits : float(d5_.white);
+    t.white_nits = d5_.white_auto ? 0.0f : float(d5_.white);  // 0: Auto (the exposure governor)
     s.framegen = framegen_;
     s.multiplier = multiplier_;
     s.framegen_fast = c_.framegen_fast;
@@ -1161,7 +1162,9 @@ std::optional<std::string> Engine::property(const std::string &name) {
     if (key == "dlss5-intensity") return num(d.intensity);             // %
     if (key == "dlss5-preset") return num(d.preset);                   // asked for
     if (key == "dlss5-preset-now") return num(s.dlss5_preset_now);     // the feature's (-1: none)
-    if (key == "dlss5-white-nits") return num(d.white_auto ? 515 : d.white);
+    if (key == "dlss5-white-nits") return num(d.white_auto ? double(Dlss5Tuning::kDefaultWhiteNits) : d.white);
+    if (key == "dlss5-white-now") return num(s.dlss5_white_now);       // HDR10: the proxy's white now (Auto: governed)
+    if (key == "dlss5-key-nits") return num(s.dlss5_key_nits);         // HDR white Auto: the scene's key
     if (key == "dlss5-white") return str(d.white_auto ? std::string("auto") : std::to_string(d.white));
     if (key == "dlss5-style") return num(d.style);
     if (key == "dlss5-tone") return num(d.local_tone);                 // hundredths
@@ -1254,6 +1257,8 @@ void Engine::publish() {
     s.dlss5_ms = rs_.dlss5_ms;
     s.dlss5_motion_ms = rs_.dlss5_motion_ms;
     s.dlss5_evaluate_ms = rs_.dlss5_evaluate_ms;
+    s.dlss5_white_now = rs_.dlss5_white_now;
+    s.dlss5_key_nits = rs_.dlss5_key_nits;
     s.upscale_ms = rs_.upscale_ms;
     s.stages_ms = rs_.stages_ms;
     s.tearing_now = rs_.tearing_now;
@@ -1606,7 +1611,7 @@ int Engine::run(std::wstring &error) {
     d5_.passes = std::clamp(c_.dlss5_passes, 1, Dlss5Tuning::kMaxPasses);
     d5_.scale = d5_scale_applied_ = std::clamp(c_.dlss5_scale, 50, 100);
     d5_.white_auto = c_.dlss5_white_nits <= 0;
-    d5_.white = d5_.white_auto ? 515 : std::clamp(c_.dlss5_white_nits, 203, 1000);
+    d5_.white = d5_.white_auto ? int(Dlss5Tuning::kDefaultWhiteNits) : std::clamp(c_.dlss5_white_nits, 203, 1000);
     framegen_ = c_.framegen;
     multiplier_ = std::clamp(c_.multiplier, 2, 4);
     scaling_quality_ = std::clamp(c_.scaling_quality, 0, 3);

@@ -345,10 +345,10 @@ void Renderer::log_tuning() {
     tuning_log_due_ = 0;
     const Dlss5Tuning &t = s_.dlss5_tuning;
     log(L"native: DLSS 5 strength {:.2f}, preset {}, style {}, local tone {:.2f}, structure {:.2f}, skin {:.2f}"
-        L"{}{}, colour {:.2f}, UI correction {}, {} pass(es), {} %, HDR white {} nits",
+        L"{}{}, colour {:.2f}, UI correction {}, {} pass(es), {} %, HDR white {}",
         t.intensity, t.preset, t.style, t.local_tone, t.structure, t.skin, t.character_mask ? L", character mask" : L"",
         t.skin_independent ? L"" : L" (follows structure)", t.color, t.ui_correction ? L"on" : L"off", t.passes, t.scale,
-        std::lround(t.white_nits));
+        t.white_nits > 0 ? std::format(L"{} nits", std::lround(t.white_nits)) : std::wstring(L"auto"));
 }
 
 void Renderer::periodic(double now) {
@@ -481,6 +481,8 @@ void Renderer::publish(double now) {
     st.dlss5_out_w = dlss5_.out_width();
     st.dlss5_out_h = dlss5_.out_height();
     st.dlss5_passes_now = dlss5_.passes_now();
+    st.dlss5_white_now = dlss5_.white_now();
+    st.dlss5_key_nits = dlss5_.key_now();
     st.dlss5_history = dlss5_history_;
     st.dlss5_ms = medians_.dlss5;
     st.dlss5_motion_ms = medians_.motion;

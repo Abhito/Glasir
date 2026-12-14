@@ -32,8 +32,8 @@ struct Dlss5Settings {
     bool character_mask = false, skin_independent = true, ui_correction = false;
     int passes = 1;               // stack passes, 1-4
     int scale = 100;              // resolution scale, 50-100 %
-    bool white_auto = true;       // HDR white: auto (515 nits) or white
-    int white = 515;              // the manual HDR white, nits
+    bool white_auto = true;       // HDR white: auto (203 nits, lower in dark scenes) or white
+    int white = 203;              // the manual HDR white, nits
     bool operator==(const Dlss5Settings &) const = default;
 };
 
