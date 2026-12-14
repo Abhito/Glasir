@@ -1026,6 +1026,7 @@ int play_native(const Settings &s, Source &src, const MpvPlan &plan, PictureMode
     c.dlss5_structure = s.dlss5_structure;
     c.dlss5_skin = s.dlss5_skin;
     c.dlss5_color = s.dlss5_color;
+    c.dlss5_stability = s.dlss5_stability;
     c.dlss5_character_mask = s.dlss5_character_mask;
     c.dlss5_skin_independent = s.dlss5_skin_independent;
     c.dlss5_ui_correction = s.dlss5_ui_correction;

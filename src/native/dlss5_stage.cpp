@@ -29,11 +29,13 @@ constexpr DXGI_FORMAT kLumaFormat = DXGI_FORMAT_R16_FLOAT;
 constexpr DXGI_FORMAT kVectorFormat = DXGI_FORMAT_R16G16_FLOAT;
 constexpr DXGI_FORMAT kStillFormat = DXGI_FORMAT_R16_FLOAT;
 constexpr DXGI_FORMAT kExposureFormat = DXGI_FORMAT_R32G32B32A32_FLOAT;
+constexpr DXGI_FORMAT kHistoryFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;  // the change (signed) and the source's luma
 constexpr double kExposureReadSeconds = 0.25;  // HDR white Auto: how often the governor's state is read back
 constexpr double kStillSeconds = 1.0;  // UI correction: how long a part is still before it counts as still
 constexpr D3D12_RESOURCE_STATES kSrv = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 constexpr D3D12_RESOURCE_STATES kUav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-constexpr UINT kDescriptorsPerDispatch = 6;  // t0-t4, u0
+constexpr UINT kSrvs = 7, kUavs = 2;          // t0-t6, u0-u1
+constexpr UINT kDescriptorsPerDispatch = kSrvs + kUavs;
 constexpr UINT kDispatchRing = 512;          // a ring: more than the dispatches of the frames in flight
 
 // The runtime and the relay: loaded once in the process and never unloaded
@@ -172,6 +174,7 @@ void Dlss5Stage::set_tuning(const Dlss5Tuning &t) {
     n.color = std::clamp(t.color, 0.0f, 1.0f);
     n.passes = std::clamp(t.passes, 1, Dlss5Tuning::kMaxPasses);
     n.scale = std::clamp(t.scale, 50, 100);
+    n.stability = std::clamp(t.stability, 0.0f, 1.0f);
     // Another preset or size may start where this one could not.
     if (UINT(n.preset) != preset_ || n.scale != tuning_.scale) failed_w_ = failed_h_ = 0;
     if (UINT(n.preset) != preset_ || n.scale != tuning_.scale || n.passes != tuning_.passes) passes_failed_ = 0;
@@ -215,8 +218,8 @@ bool Dlss5Stage::init(ID3D12Device *device, std::string &why) {
     }
 
     // The compute passes.
-    D3D12_DESCRIPTOR_RANGE ranges[2] = {{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 5, 0, 0, 0},
-                                        {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0}};
+    D3D12_DESCRIPTOR_RANGE ranges[2] = {{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kSrvs, 0, 0, 0},
+                                        {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kUavs, 0, 0, 0}};
     D3D12_ROOT_PARAMETER params[3]{};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[0].Constants.Num32BitValues = sizeof(Constants) / 4;
@@ -291,6 +294,8 @@ void Dlss5Stage::release() {
     for (auto &t : exposure_) t.reset();
     exposure_valid_ = false;
     exposure_time_ = 0;
+    for (auto &t : history_) t.reset();
+    history_valid_ = false;
     exposure_readback_.Reset();
     exposure_fence_ = 0;
     white_now_ = key_now_ = white_logged_ = 0;
@@ -353,7 +358,9 @@ bool Dlss5Stage::make(Gpu &gpu, UINT out_w, UINT out_h, UINT w, UINT h, Encoding
     release();
     bool ok = texture(out_, out_w, out_h, kPictureFormat, kReadState) && texture(mvec_, w, h, kVectorFormat, kSrv) &&
               texture(input_, w, h, kPictureFormat, kSrv) && texture(neural_[0], w, h, kPictureFormat, kUav) &&
-              texture(neural_[1], w, h, kPictureFormat, kUav);
+              texture(neural_[1], w, h, kPictureFormat, kUav) &&
+              texture(history_[0], out_w, out_h, kHistoryFormat, kSrv) &&
+              texture(history_[1], out_w, out_h, kHistoryFormat, kSrv);
     UINT lw = w, lh = h;
     for (int i = 0; ok && i < kLevels; ++i) {
         lw = std::max(1u, (lw + 1) / 2);
@@ -433,15 +440,15 @@ bool Dlss5Stage::make_feature(Gpu &gpu, int pass, std::string &why) {
 }
 
 void Dlss5Stage::dispatch(ID3D12GraphicsCommandList *l, ID3D12PipelineState *pso, ID3D12Resource *const srv[4],
-                          ID3D12Resource *uav, const Constants &c, UINT group, ID3D12Resource *t4) {
+                          ID3D12Resource *uav, const Constants &c, UINT group, const Extra &extra) {
     const UINT base = heap_next_ * kDescriptorsPerDispatch;
     heap_next_ = (heap_next_ + 1) % kDispatchRing;
     D3D12_CPU_DESCRIPTOR_HANDLE cpu = heap_->GetCPUDescriptorHandleForHeapStart();
     D3D12_GPU_DESCRIPTOR_HANDLE gpu = heap_->GetGPUDescriptorHandleForHeapStart();
     cpu.ptr += SIZE_T(base) * heap_size_;
     gpu.ptr += UINT64(base) * heap_size_;
-    for (UINT i = 0; i < 5; ++i) {
-        ID3D12Resource *r = i < 4 ? srv[i] : t4;
+    for (UINT i = 0; i < kSrvs; ++i) {
+        ID3D12Resource *r = i < 4 ? srv[i] : i == 4 ? extra.t4 : i == 5 ? extra.t5 : extra.t6;
         D3D12_SHADER_RESOURCE_VIEW_DESC v{};
         v.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
         v.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
@@ -450,17 +457,21 @@ void Dlss5Stage::dispatch(ID3D12GraphicsCommandList *l, ID3D12PipelineState *pso
         D3D12_CPU_DESCRIPTOR_HANDLE at{cpu.ptr + SIZE_T(i) * heap_size_};
         device_->CreateShaderResourceView(r, &v, at);
     }
-    D3D12_UNORDERED_ACCESS_VIEW_DESC u{};
-    u.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
-    u.Format = uav->GetDesc().Format;
-    device_->CreateUnorderedAccessView(uav, nullptr, &u, D3D12_CPU_DESCRIPTOR_HANDLE{cpu.ptr + SIZE_T(5) * heap_size_});
+    for (UINT i = 0; i < kUavs; ++i) {
+        ID3D12Resource *r = i == 0 ? uav : extra.u1;
+        D3D12_UNORDERED_ACCESS_VIEW_DESC u{};
+        u.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+        u.Format = r ? r->GetDesc().Format : kPictureFormat;
+        device_->CreateUnorderedAccessView(r, nullptr, &u,
+                                           D3D12_CPU_DESCRIPTOR_HANDLE{cpu.ptr + SIZE_T(kSrvs + i) * heap_size_});
+    }
     ID3D12DescriptorHeap *heaps[] = {heap_.Get()};
     l->SetDescriptorHeaps(1, heaps);
     l->SetComputeRootSignature(rs_.Get());
     l->SetPipelineState(pso);
     l->SetComputeRoot32BitConstants(0, sizeof(Constants) / 4, &c, 0);
     l->SetComputeRootDescriptorTable(1, gpu);
-    l->SetComputeRootDescriptorTable(2, D3D12_GPU_DESCRIPTOR_HANDLE{gpu.ptr + UINT64(5) * heap_size_});
+    l->SetComputeRootDescriptorTable(2, D3D12_GPU_DESCRIPTOR_HANDLE{gpu.ptr + UINT64(kSrvs) * heap_size_});
     l->Dispatch(groups(c.size[0], group), groups(c.size[1], group), 1);
 }
 
@@ -651,6 +662,14 @@ FrameDesc Dlss5Stage::record(const StageFrame &f) {
     // is the frame's and stays as it was; only a new picture or a real reset
     // (sizes, encoding, a cut) brings it up or starts it again.
     const bool rerun = !f.enhancer_follows && !reset_ && still_valid_;
+    // Temporal stability's history: a new frame reads the newest (the frame
+    // before's, along the motion vectors) and writes the other, which becomes
+    // the newest; the same frame made again for a setting reads that frame's
+    // own (its vectors are zero then) and writes the spare one, so the
+    // history stays the frame's whatever is dragged. A reset starts it again.
+    const bool same_frame = !f.enhancer_follows && !reset_;
+    if (reset_) history_valid_ = false;
+    const bool stabilize = tuning_.stability > 0 && history_valid_;
     reset_ = false;
     // A part still for about a second counts as still, whatever the frame
     // rate (keepalives of a still picture included): the gain is the time
@@ -683,7 +702,7 @@ FrameDesc Dlss5Stage::record(const StageFrame &f) {
         c.mode = pq ? 1u : 0u;
         c.white_nits = white;
         c.auto_white = governed ? 1u : 0u;
-        dispatch(l, encode_pso_.Get(), srv, input_.r.Get(), c, 16, exposure);
+        dispatch(l, encode_pso_.Get(), srv, input_.r.Get(), c, 16, {.t4 = exposure});
         to(l, input_, kSrv);
         color.resource = input_.r.Get();
         color.width = w_;
@@ -728,10 +747,13 @@ FrameDesc Dlss5Stage::record(const StageFrame &f) {
     failures_ = 0;
     if (timed) timer_.stamp(l, 2);
 
-    // The resolve: the model's change at the picture's size, the look, the
-    // black guard, back from the proxy.
+    // The resolve: the model's change at the picture's size, the look, its
+    // history, the black guard, back from the proxy.
     {
+        Texture &was = history_[history_cur_], &now = history_[history_cur_ ^ 1];
         to(l, out_, kUav);
+        to(l, was, kSrv);
+        to(l, now, kUav);
         ID3D12Resource *srv[4] = {f.input.resource, color.resource, made->r.Get(),
                                   tuning_.ui_correction ? still_[still_cur_].r.Get() : nullptr};
         Constants c{};
@@ -745,7 +767,14 @@ FrameDesc Dlss5Stage::record(const StageFrame &f) {
         c.color = tuning_.color;
         c.ui = tuning_.ui_correction ? 1u : 0u;
         c.black_guard = black_guard_ ? 1.0f : 0.0f;
-        dispatch(l, resolve_pso_.Get(), srv, out_.r.Get(), c, 16, exposure);
+        c.stability = stabilize ? tuning_.stability : 0.0f;
+        dispatch(l, resolve_pso_.Get(), srv, out_.r.Get(), c, 16,
+                 {.t4 = exposure, .t5 = mvec_.r.Get(), .t6 = was.r.Get(), .u1 = now.r.Get()});
+        to(l, now, kSrv);
+        if (!same_frame) {
+            history_cur_ ^= 1;
+            history_valid_ = true;
+        }
     }
     for (Texture &t : neural_) to(l, t, kUav);
     to(l, out_, kReadState);

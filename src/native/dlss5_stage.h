@@ -65,6 +65,14 @@
 //   one pass over the picture, always runs.
 // - Motion vectors in flat parts of the picture (dark shadows): zero where
 //   the capture's noise is all a block has, not a new random one each frame.
+// - Temporal stability (CSResolve, SDR and HDR10; Dlss5Tuning::stability):
+//   the model's change flickers in dark scenes from frame to frame on a
+//   still picture (the runtime's own: RenoDX's shows the same), so part of
+//   the change's history (history_, the picture's size) is kept, followed
+//   along the motion vectors, where the game's picture has not changed there
+//   (dlss5.hlsl, Stabilize). It starts again with the model's history (a
+//   reset); the same frame made again for a setting reads the frame's own
+//   history and leaves it as it was.
 #pragma once
 #include "d3d12_util.h"
 #include "gpu_timer.h"
@@ -100,6 +108,7 @@ struct Dlss5Tuning {
     int passes = 1;                  // stack passes, 1..4
     int scale = 100;                 // resolution scale, 50..100 %
     float white_nits = 0;            // HDR10: the nits that become the proxy's 1.0 (dlss5.hlsl); 0 Auto
+    float stability = 0.70f;         // Glasir's: how much of the model's change's history is kept, 0..1
     bool operator==(const Dlss5Tuning &) const = default;
 };
 
@@ -232,12 +241,17 @@ private:
         float gain = 0;         // CSStill: what a still frame adds; CSMeter: seconds since the frame before
         UINT auto_white = 0;    // CSEncode/CSResolve: the white is the governor's (t4)
         float black_guard = 0;  // CSResolve: how much of the model's lift near black is taken back
+        float stability = 0;    // CSResolve: how much of the change's history is kept (0: none read)
     };
-    static_assert(sizeof(Constants) == 64);
+    static_assert(sizeof(Constants) == 68);
     // One dispatch: t0-t3 (null where absent), u0, constants; groups of g x g.
-    // t4: the exposure governor's state (CSEncode, CSResolve with Auto).
+    // t4: the exposure governor's state (CSEncode, CSResolve with Auto);
+    // t5, t6, u1: CSResolve's motion vectors and the change's history.
+    struct Extra {
+        ID3D12Resource *t4 = nullptr, *t5 = nullptr, *t6 = nullptr, *u1 = nullptr;
+    };
     void dispatch(ID3D12GraphicsCommandList *l, ID3D12PipelineState *pso, ID3D12Resource *const srv[4],
-                  ID3D12Resource *uav, const Constants &c, UINT group, ID3D12Resource *t4 = nullptr);
+                  ID3D12Resource *uav, const Constants &c, UINT group, const Extra &extra = {});
     // HDR white Auto: the governor brought up to this frame (CSMeter; snap: at once).
     void meter(Gpu &gpu, ID3D12GraphicsCommandList *l, const FrameDesc &picture, bool snap, double capture_time);
     // The governor's state read back (never waited on): white_now_, key_now_.
@@ -272,6 +286,11 @@ private:
     Texture luma_[2][kLevels], vectors_[kLevels], still_[2];
     // HDR white Auto: the governor's state (1 x 1), exposure_[exposure_cur_] the newest.
     Texture exposure_[2];
+    // Temporal stability: the change's history (the picture's size),
+    // history_[history_cur_] the newest; valid once a frame has written it.
+    Texture history_[2];
+    int history_cur_ = 0;
+    bool history_valid_ = false;
     int exposure_cur_ = 0;
     bool exposure_valid_ = false;
     double exposure_time_ = 0;  // capture time of the frame the governor was last brought up to

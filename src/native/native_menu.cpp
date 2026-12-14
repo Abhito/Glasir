@@ -339,6 +339,12 @@ void tab_dlss5(const MenuModel &m, MenuChanges &c) {
     ui::slider_reset("Color strength", "##d5_color", &d.color, 0, 100, 5, defaults.color, "%.2f", 100.0f,
                      "How much of the model's change of colour is kept (Glasir's own blend after it): lower keeps the "
                      "game's colours and saturation, with the model's light and detail.");
+    ui::slider_reset("Temporal stability", "##d5_stability", &d.stability, 0, 100, 5, defaults.stability, "%.2f",
+                     100.0f,
+                     "Calms the flicker DLSS 5 makes in dark scenes: where the game's own picture has not changed, "
+                     "part of what the model did the frames before is kept (followed along the motion). Moving "
+                     "things, flashes and the game's own pixels are not blurred. Mostly in shadows; 0 is the model "
+                     "as it is.");
     ui::divider();
     ui::toggle("Character mask", &d.character_mask,
                "Lets the model find people, so Character / skin applies to their skin (DLSSNR.UseAutoMask). It also "
@@ -384,15 +390,16 @@ void tab_dlss5(const MenuModel &m, MenuChanges &c) {
         fresh.scale = d.scale;
         fresh.intensity = d.intensity;
         const bool look_default = d.local_tone == fresh.local_tone && d.structure == fresh.structure &&
-                                  d.color == fresh.color && d.skin == fresh.skin && d.style == fresh.style &&
+                                  d.color == fresh.color && d.stability == fresh.stability && d.skin == fresh.skin &&
+                                  d.style == fresh.style &&
                                   d.character_mask == fresh.character_mask &&
                                   d.skin_independent == fresh.skin_independent &&
                                   d.ui_correction == fresh.ui_correction && d.passes == fresh.passes;
         ImGui::BeginDisabled(look_default);
         if (ImGui::Button("Reset the look", ImVec2(ImGui::GetContentRegionAvail().x, 0))) d = fresh;
         ImGui::EndDisabled();
-        ui::tooltip("Style, Local tone, Structure, Color strength, the skin and mask, UI correction and Stack passes "
-                    "back to their defaults (the model's own look).");
+        ui::tooltip("Style, Local tone, Structure, Color strength, Temporal stability, the skin and mask, UI "
+                    "correction and Stack passes back to their defaults.");
     }
     ui::end_card();
     if (!(d == m.dlss5_set)) c.dlss5_set = d;

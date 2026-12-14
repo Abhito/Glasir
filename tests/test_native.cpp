@@ -18,6 +18,7 @@
 #include "dlss5_stage.h"
 #include "frame_slot.h"
 #include "island_scaler.h"
+#include "native_menu.h"
 #include "native_util.h"
 #include "pacing.h"
 #include "scaler_d3d12.h"
@@ -383,7 +384,7 @@ int main() {
                "UI correction off, 1 pass, 100 %");
         const std::string text = default_settings_text();
         for (const char *key : {"intensity", "hdr_white_nits", "preset", "style", "local_tone", "structure", "skin",
-                                "character_mask", "ui_correction", "passes", "resolution_scale"})
+                                "character_mask", "ui_correction", "passes", "resolution_scale", "stability"})
             expect(text.find(std::string("\n") + key + " =") == std::string::npos,
                    (std::string("dlss5.") + key + " is not in the default glasir.ini").c_str());
         expect(apply_override(d, L"dlss5.intensity=40", error) && d.dlss5_intensity == 40, "dlss5.intensity=40");
@@ -425,6 +426,14 @@ int main() {
                "dlss5.skin_independent=0");
         expect(apply_override(d, L"dlss5.ui_correction=on", error) && d.dlss5_ui_correction, "dlss5.ui_correction=on");
         expect(!apply_override(d, L"dlss5.ui_correction=maybe", error), "dlss5.ui_correction=maybe is refused");
+        // Temporal stability: 0.70 by default, 0.00-1.00 like the look's sliders.
+        expect(Settings{}.dlss5_stability == 70, "dlss5.stability defaults to 0.70");
+        expect(apply_override(d, L"dlss5.stability=0", error) && d.dlss5_stability == 0, "dlss5.stability=0");
+        expect(apply_override(d, L"dlss5.stability=1", error) && d.dlss5_stability == 100, "dlss5.stability=1 (1.00)");
+        expect(apply_override(d, L"dlss5.stability=0.35", error) && d.dlss5_stability == 35, "dlss5.stability=0.35");
+        expect(!apply_override(d, L"dlss5.stability=70", error) && !apply_override(d, L"dlss5.stability=-0.1", error) &&
+                   d.dlss5_stability == 35,
+               "dlss5.stability out of 0.00-1.00 is refused");
         expect(apply_override(d, L"dlss5.passes=2", error) && d.dlss5_passes == 2, "dlss5.passes=2");
         expect(!apply_override(d, L"dlss5.passes=5", error) && !apply_override(d, L"dlss5.passes=0", error) &&
                    d.dlss5_passes == 2,
@@ -447,13 +456,19 @@ int main() {
         Dlss5Tuning t;
         expect(t.intensity == 1.0f && t.preset == 0 && t.white_nits == 0.0f && t.style == 0 && t.local_tone == 1.0f &&
                    t.structure == 1.0f && t.color == 1.0f && !t.ui_correction && t.passes == 1 && t.scale == 100 &&
-                   t == Dlss5Tuning{},
+                   t.stability == 0.70f && t == Dlss5Tuning{},
                "Dlss5Tuning defaults are the stage's before tuning");
         t.white_nits = 300;
         expect(!(t == Dlss5Tuning{}), "Dlss5Tuning: another white point differs");
         t = Dlss5Tuning{};
         t.passes = 2;
         expect(!(t == Dlss5Tuning{}), "Dlss5Tuning: another pass count differs");
+        t = Dlss5Tuning{};
+        t.stability = 0.0f;
+        expect(!(t == Dlss5Tuning{}), "Dlss5Tuning: another stability differs");
+        expect(Dlss5Settings{}.stability == 70 && Dlss5Settings{}.stability == Settings{}.dlss5_stability &&
+                   Dlss5Tuning{}.stability == float(Dlss5Settings{}.stability) / 100.0f,
+               "Temporal stability's default is the same in the menu, glasir.ini and the stage");
 
         // HDR white Auto: 203 nits for a normal or bright scene, lower for a
         // darker one (0.7 stops a stop of key under 20 nits), never under 64.

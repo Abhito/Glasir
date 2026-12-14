@@ -623,6 +623,7 @@ RenderSettings Engine::render_settings() const {
     t.passes = d5_.passes;
     t.scale = d5_scale_applied_;
     t.white_nits = d5_.white_auto ? 0.0f : float(d5_.white);  // 0: Auto (the exposure governor)
+    t.stability = float(d5_.stability) / 100.0f;
     s.framegen = framegen_;
     s.multiplier = multiplier_;
     s.framegen_fast = c_.framegen_fast;
@@ -670,6 +671,7 @@ void Engine::set_dlss5_settings(const Dlss5Settings &want) {
     n.passes = std::clamp(n.passes, 1, Dlss5Tuning::kMaxPasses);
     n.scale = std::clamp(n.scale, 50, 100);
     n.white = std::clamp(n.white, 203, 1000);
+    n.stability = std::clamp(n.stability, 0, 100);
     if (n == d5_) return;
     const Dlss5Settings was = d5_;
     d5_ = n;
@@ -1010,8 +1012,8 @@ void Engine::command(const std::vector<std::string> &w) {
             const bool on = a == "toggle" ? !dlss5_ : yes(a);
             if (on != dlss5_) set_dlss5(on, arg(at + 2) != "quiet", false);
         } else if (m.starts_with("glasir-dlss5-")) {
-            // DLSS 5's settings: intensity (0-100 %), tone, structure, skin, color
-            // (0-100 hundredths), or +N / -N; preset, style, passes, scale, white
+            // DLSS 5's settings: intensity (0-100 %), tone, structure, skin, color,
+            // stability (0-100 hundredths), or +N / -N; preset, style, passes, scale, white
             // (nits or auto); mask, skin-independent, ui (on, off, toggle).
             Dlss5Settings n = d5_;
             const std::string k = m.substr(13);
@@ -1021,6 +1023,7 @@ void Engine::command(const std::vector<std::string> &w) {
             else if (k == "structure") n.structure = adjust(n.structure, a);
             else if (k == "skin") n.skin = adjust(n.skin, a);
             else if (k == "color") n.color = adjust(n.color, a);
+            else if (k == "stability") n.stability = adjust(n.stability, a);
             else if (k == "preset") n.preset = a == "1" || a == "alternate" ? 1 : a == "default" || a == "0" ? 0 : n.preset;
             else if (k == "style") n.style = a == "natural" || a == "1" ? 1 : a == "cinematic" || a == "2" ? 2
                                              : a == "default" || a == "0" ? 0 : n.style;
@@ -1171,6 +1174,7 @@ std::optional<std::string> Engine::property(const std::string &name) {
     if (key == "dlss5-structure") return num(d.structure);
     if (key == "dlss5-skin") return num(d.skin);
     if (key == "dlss5-color") return num(d.color);
+    if (key == "dlss5-stability") return num(d.stability);             // hundredths
     if (key == "dlss5-mask") return flag(d.character_mask);
     if (key == "dlss5-skin-independent") return flag(d.skin_independent);
     if (key == "dlss5-ui") return flag(d.ui_correction);
@@ -1612,6 +1616,7 @@ int Engine::run(std::wstring &error) {
     d5_.scale = d5_scale_applied_ = std::clamp(c_.dlss5_scale, 50, 100);
     d5_.white_auto = c_.dlss5_white_nits <= 0;
     d5_.white = d5_.white_auto ? int(Dlss5Tuning::kDefaultWhiteNits) : std::clamp(c_.dlss5_white_nits, 203, 1000);
+    d5_.stability = std::clamp(c_.dlss5_stability, 0, 100);
     framegen_ = c_.framegen;
     multiplier_ = std::clamp(c_.multiplier, 2, 4);
     scaling_quality_ = std::clamp(c_.scaling_quality, 0, 3);
@@ -1658,10 +1663,10 @@ int Engine::run(std::wstring &error) {
         widen(kSharpen[sharpen_]), scale_to_ > 0 ? std::to_wstring(scale_to_) : std::wstring(L"off"),
         c_.test_stage ? L"the test stage"
         : dlss5_      ? std::format(L"DLSS 5 (strength {}%, preset {}, style {}, local tone {}, structure {}, "
-                                    L"skin {}{}, colour {}, UI correction {}, {} pass(es), {} %, HDR white {})",
+                                    L"skin {}{}, colour {}, stability {}, UI correction {}, {} pass(es), {} %, HDR white {})",
                                     d5_.intensity, d5_.preset, widen(kDlss5Styles[d5_.style]),
                                     d5_.local_tone, d5_.structure, d5_.skin, d5_.character_mask ? L" with the mask" : L"",
-                                    d5_.color, d5_.ui_correction ? L"on" : L"off", d5_.passes, d5_.scale,
+                                    d5_.color, d5_.stability, d5_.ui_correction ? L"on" : L"off", d5_.passes, d5_.scale,
                                     d5_.white_auto ? std::wstring(L"auto") : std::to_wstring(d5_.white))
                       : std::wstring(L"none (DLSS 5 off)"),
         framegen_ ? L"on" : L"off",
@@ -1822,6 +1827,7 @@ int Engine::run(std::wstring &error) {
     if (d5_.structure != c_.dlss5_structure) values.push_back({"dlss5", "structure", hundredths(d5_.structure)});
     if (d5_.skin != c_.dlss5_skin) values.push_back({"dlss5", "skin", hundredths(d5_.skin)});
     if (d5_.color != c_.dlss5_color) values.push_back({"dlss5", "color", hundredths(d5_.color)});
+    if (d5_.stability != c_.dlss5_stability) values.push_back({"dlss5", "stability", hundredths(d5_.stability)});
     if (d5_.scale != c_.dlss5_scale) values.push_back({"dlss5", "resolution_scale", std::to_string(d5_.scale)});
     const int white_now = d5_.white_auto ? 0 : d5_.white;
     if (white_now != c_.dlss5_white_nits)

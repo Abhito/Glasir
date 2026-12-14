@@ -25,6 +25,15 @@
 //   black: it makes a grey haze of true blacks and flattens dark shadows
 //   (its training pictures have few deep blacks). Then SDR adds the change
 //   to the picture, HDR10 to the full picture's proxy and decodes as above.
+//   Temporal stability (before the black guard): the model's change is
+//   blended with its own history, followed along the motion vectors (t5;
+//   t6 the frame before's, u1 this frame's), where the game's picture there
+//   has not changed (the source's luma, kept in the history's alpha, against
+//   this frame's), mostly in the dark: there the model's change flickers
+//   from frame to frame on a still scene (its own output, not the capture's
+//   noise). A moving object, a flash, a part uncovered: the picture's luma
+//   changed, the history is not used. The history never strays far from
+//   this frame's change (kStableClamp): no trail even where it is trusted.
 // - CSMeter (HDR10, HDR white Auto): the exposure governor. One group
 //   measures the picture's key (the log-average of its light in nits, true
 //   blacks left out) on a 64 x 64 grid and moves the proxy's white towards
@@ -46,7 +55,7 @@
 //   it was in the frame before (DLSS's convention), in that level's pixels.
 // - CSMotion: the half-size vectors to DLSSNR.MVec's full size and pixels.
 //
-// One root signature: 16 constants (b0), t0-t4, u0, one linear clamp sampler.
+// One root signature: 17 constants (b0), t0-t6, u0-u1, one linear clamp sampler.
 
 cbuffer Constants : register(b0) {
     uint2 Size;        // what this pass writes
@@ -64,6 +73,7 @@ cbuffer Constants : register(b0) {
     float Gain;        // CSStill: what a still frame adds; CSMeter: seconds since the frame before
     uint AutoWhite;    // CSEncode/CSResolve (PQ): 1 the white is the governor's (t4), else WhiteNits
     float BlackGuard;  // CSResolve: how much of the model's lift near black is taken back (0..1)
+    float Stability;   // CSResolve: how much of the change's history is kept (0..1; 0: t6 is not read)
 };
 
 Texture2D<float4> T0 : register(t0);
@@ -71,7 +81,10 @@ Texture2D<float4> T1 : register(t1);
 Texture2D<float4> T2 : register(t2);
 Texture2D<float4> T3 : register(t3);
 Texture2D<float4> T4 : register(t4);  // the exposure governor's state (CSMeter)
+Texture2D<float4> T5 : register(t5);  // CSResolve: DLSSNR.MVec (SrcSize, its pixels)
+Texture2D<float4> T6 : register(t6);  // CSResolve: the change's history (Size): rgb the change, a the source's luma
 RWTexture2D<float4> U0 : register(u0);
+RWTexture2D<float4> U1 : register(u1);  // CSResolve: this frame's history (as t6)
 SamplerState Linear : register(s0);
 
 // ---------------------------------------------------------------- colour
@@ -223,9 +236,44 @@ float3 GuardLift(float3 given, float3 change) {
     return guarded;
 }
 
+// Temporal stability. The model's change in the dark flickers from frame to
+// frame on a still scene (its sign too, in shadows of a few nits); this keeps
+// part of what it was where the game's picture is the same, followed along
+// the motion vectors:
+// - trust: the source's luma where the pixel was (the history's alpha)
+//   against now; any real change of the picture (motion the vectors missed,
+//   a flash, a part uncovered) and the history is not used;
+// - most in the dark (model space luma below kStableDark's), a little in
+//   bright parts (kStableBright of it), which stay as responsive as they were;
+// - the history kept within kStableClamp of this frame's change: whatever is
+//   trusted, it cannot pull a change from somewhere else into this pixel.
+static const float2 kStableTrust = float2(0.015, 0.045);  // luma step: trusted below, not at all above
+static const float2 kStableDark = float2(0.08, 0.40);     // luma: all of it below, kStableBright above
+static const float kStableBright = 0.30;
+static const float kStableMost = 0.85;                    // the history's weight at Stability 1, dark, trusted
+static const float kStableClamp = 0.08;
+float3 Stabilize(int2 p, float luma, float3 change) {
+    float3 stable = change;
+    [branch] if (Stability > 0.0) {
+        // Where the pixel was: DLSSNR.MVec at the model's size, in its pixels.
+        const int2 sp = clamp(int2((float2(p) + 0.5) * float2(SrcSize) / float2(Size)), int2(0, 0), int2(SrcSize) - 1);
+        const float2 mv = T5.Load(int3(sp, 0)).xy * (float2(Size) / float2(SrcSize));
+        const float2 uv = (float2(p) + 0.5 + mv) / float2(Size);
+        [branch] if (all(uv >= 0.0) && all(uv <= 1.0)) {
+            const float4 was = T6.SampleLevel(Linear, uv, 0);
+            const float trust = 1.0 - smoothstep(kStableTrust.x, kStableTrust.y, abs(luma - was.a));
+            const float dark = lerp(kStableBright, 1.0, 1.0 - smoothstep(kStableDark.x, kStableDark.y, luma));
+            const float3 prev = clamp(was.rgb, change - kStableClamp, change + kStableClamp);
+            stable = lerp(change, prev, saturate(Stability * kStableMost * dark * trust));
+        }
+    }
+    return stable;
+}
+
 // t0 the picture (PQ or SDR) at Size, t1 what the model was given and t2
 // what it made (SrcSize), t3 the stillness (CSStill; with UI correction),
-// t4 the exposure governor's state (with AutoWhite).
+// t4 the exposure governor's state (with AutoWhite), t5 DLSSNR.MVec and t6
+// the change's history (with Stability); u1 this frame's history.
 [numthreads(16, 16, 1)]
 void CSResolve(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= Size)) return;
@@ -233,9 +281,12 @@ void CSResolve(uint3 id : SV_DispatchThreadID) {
     const float white = White();
     const float3 src = T0.Load(int3(p, 0)).rgb;
     const float3 given = ModelEncode(src, white);
-    float3 change = Change(p, Luminance709(given));
+    const float luma = Luminance709(given);
+    float3 change = Change(p, luma);
     const float y = Luminance709(change);
-    change = GuardLift(given, y + (change - y) * ColorStrength);
+    change = Stabilize(p, luma, y + (change - y) * ColorStrength);
+    U1[id.xy] = float4(change, luma);
+    change = GuardLift(given, change);
     float3 result;
     if (Mode == 1) {
         const float3 original = PqToProxyLinear(src, white);

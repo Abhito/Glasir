@@ -222,13 +222,14 @@ bool apply(Settings &s, const std::wstring &section, const std::wstring &key, co
         else if (l == L"cinematic" || l == L"2") s.dlss5_style = 2;
         else return bad(L"default, natural or cinematic");
     } else if (name == L"dlss5.local_tone" || name == L"dlss5.structure" || name == L"dlss5.skin" ||
-               name == L"dlss5.color") {
+               name == L"dlss5.color" || name == L"dlss5.stability") {
         int f = 0;
         if (!parse_fraction(value, f)) return bad(L"0.00 to 1.00");
         (name == L"dlss5.local_tone" ? s.dlss5_local_tone
          : name == L"dlss5.structure" ? s.dlss5_structure
          : name == L"dlss5.skin"      ? s.dlss5_skin
-                                      : s.dlss5_color) = f;
+         : name == L"dlss5.color"     ? s.dlss5_color
+                                      : s.dlss5_stability) = f;
     } else if (name == L"dlss5.character_mask" || name == L"dlss5.skin_independent" ||
                name == L"dlss5.ui_correction") {
         if (!parse_bool(value, b)) return bad(L"1 or 0");
@@ -686,7 +687,7 @@ bool migrate_renodx_dlss5_settings(const std::wstring &settings_path, const std:
                                                  L"local_tone",       L"structure",    L"skin",
                                                  L"color",            L"character_mask", L"skin_independent",
                                                  L"ui_correction",    L"passes",       L"resolution_scale",
-                                                 L"hdr_white_nits"};
+                                                 L"hdr_white_nits",   L"stability"};
     for (const wchar_t *k : kNativeKeys) {
         if (existing_dlss5.count(k)) {
             mark_done();

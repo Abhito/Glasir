@@ -345,9 +345,9 @@ void Renderer::log_tuning() {
     tuning_log_due_ = 0;
     const Dlss5Tuning &t = s_.dlss5_tuning;
     log(L"native: DLSS 5 strength {:.2f}, preset {}, style {}, local tone {:.2f}, structure {:.2f}, skin {:.2f}"
-        L"{}{}, colour {:.2f}, UI correction {}, {} pass(es), {} %, HDR white {}",
+        L"{}{}, colour {:.2f}, stability {:.2f}, UI correction {}, {} pass(es), {} %, HDR white {}",
         t.intensity, t.preset, t.style, t.local_tone, t.structure, t.skin, t.character_mask ? L", character mask" : L"",
-        t.skin_independent ? L"" : L" (follows structure)", t.color, t.ui_correction ? L"on" : L"off", t.passes, t.scale,
+        t.skin_independent ? L"" : L" (follows structure)", t.color, t.stability, t.ui_correction ? L"on" : L"off", t.passes, t.scale,
         t.white_nits > 0 ? std::format(L"{} nits", std::lround(t.white_nits)) : std::wstring(L"auto"));
 }
 

@@ -82,6 +82,9 @@ struct Settings {
     // ui_correction: Glasir's (still, sharp-edged parts keep the original).
     // passes: stack passes, 1-4. resolution_scale: 50-100 % (or full,
     // quality, balanced, performance: 100, 67, 58, 50).
+    // stability: 0.00-1.00 (hundredths here), Glasir's: how much of the history
+    // of the model's change is kept where the game's picture has not changed
+    // (dark-scene flicker; src/native/dlss5.hlsl, Stabilize).
     // hdr_white_nits: HDR10, the nits that become the model's white (203-1000),
     // or auto (0 here: 203, lowered slowly in dark scenes: the native engine's
     // exposure governor, src/native/dlss5_stage.h).
@@ -93,6 +96,7 @@ struct Settings {
     int dlss5_passes = 1;
     int dlss5_scale = 100;
     int dlss5_white_nits = 0;
+    int dlss5_stability = 70;
     // [audio]
     bool audio = true;
     std::wstring audio_device;  // empty: the card's own audio input

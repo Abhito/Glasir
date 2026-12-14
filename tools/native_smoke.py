@@ -12,6 +12,7 @@ PrintWindow, never a copy of the screen.
     python tools/native_smoke.py play colours     # some: play, hdr, switch, overlay, colours,
                                                   # seam, order, scaling, framegen, fg_overlay, heap,
                                                   # dlss5, dlss5_tune, dlss5_scale, dlss5_look, dlss5_dark,
+                                                  # dlss5_stable,
                                                   # menu_look, reflex, vsr, rtx, nvsr, vfg,
                                                   # nvidia_dlss5, bug_report
 
@@ -96,6 +97,19 @@ dlss5_dark
           no D3D12 errors, clean exit. Then, to compare (not checked): the
           black guard off (GLASIR_DLSS5_BLACK_GUARD=0), the white fixed at
           515 nits (as before the governor), and both (as before)
+dlss5_stable
+          DLSS 5's temporal stability (dlss5.stability; dlss5.hlsl, Stabilize)
+          at 0, 0.70 and 1.00, five frames in a row each
+          (GLASIR_FRAMEGEN_CAPTURE_AFTER, 16-bit PQ; removed after), on dark
+          HDR10 scenes: still without and with the capture's noise, the owner's
+          dark game frame (Captures\20261213-221345-659\f01.png, read only, if
+          there), a dark pan (4 px a frame: the motion vectors' sign) and a
+          100-nit box moving 8 px a frame over a dark background (no trail):
+          the flicker (frame-to-frame |diff| of shadows under 5 nits, their
+          sign flips) falls with stability, their level stays, the pan's too,
+          no trail behind the box; GPU time of the resolve; then SDR, HDR10,
+          50 % and 2 stack passes with stability under the Direct3D 12 debug
+          layer (GLASIR_D3D12_DEBUG=1): no errors; clean exits
 menu_look the menu at 1920x1080: each tab (glasir-menu-tab) drawn (PrintWindow);
           the captures go to %TEMP%\\glasir_menu_<tab>.png and are removed
           unless --keep
@@ -197,19 +211,21 @@ BASELINE = ['video.scaling=mpv', 'video.scaling_quality=medium', 'video.sharpen=
             'video.enhance_before_upscale=0', 'dlss5.intensity=100', 'dlss5.preset=default',
             'dlss5.hdr_white_nits=auto', 'dlss5.style=default', 'dlss5.local_tone=1', 'dlss5.structure=1',
             'dlss5.skin=0.45', 'dlss5.color=1', 'dlss5.character_mask=0', 'dlss5.skin_independent=1',
-            'dlss5.ui_correction=0', 'dlss5.passes=1', 'dlss5.resolution_scale=100']
+            'dlss5.ui_correction=0', 'dlss5.passes=1', 'dlss5.resolution_scale=100', 'dlss5.stability=0.7']
 
 
 class Run:
     """Glasir.exe --engine native on an ffmpeg pattern."""
 
-    def __init__(self, fmt='nv12', size='1280x720', fps=60, game_fps=30, sets=(), vf='', source=None, env=None):
+    def __init__(self, fmt='nv12', size='1280x720', fps=60, game_fps=30, sets=(), vf='', source=None, env=None,
+                 inputs=None):
         self.width, self.height = (int(v) for v in size.split('x'))
         src = source or f'testsrc2=size={size}:rate={game_fps:g}'
         filters = f'fps={fps:g},' + (vf + ',' if vf else '') + f'format={FFMPEG_FORMAT[fmt]}'
+        # inputs: ffmpeg's input arguments in place of the lavfi source (e.g. a picture looped).
         self.ffmpeg = subprocess.Popen(
-            ['ffmpeg', '-hide_banner', '-loglevel', 'fatal', '-re', '-f', 'lavfi', '-i', src, '-vf', filters,
-             '-f', 'rawvideo', '-'], stdout=subprocess.PIPE)
+            ['ffmpeg', '-hide_banner', '-loglevel', 'fatal', '-re'] + (inputs or ['-f', 'lavfi', '-i', src]) +
+            ['-vf', filters, '-f', 'rawvideo', '-'], stdout=subprocess.PIPE)
         command = [os.path.join(APP, 'Glasir.exe'), '--engine', 'native', '--no-dialogs', '--input-raw', '-',
                    '--raw-format', fmt, '--set', f'capture.width={self.width}', '--set',
                    f'capture.height={self.height}', '--set', f'capture.fps={fps:g}', '--set', 'window.mode=windowed',
@@ -1405,6 +1421,238 @@ def check_dlss5_look(_):
     return keep_ini(lambda: all([dlss5_look('sdr'), dlss5_look('hdr')]))
 
 
+# ------------------------------------------------------------------ dlss5_stable
+
+# Dark HDR10 sources at 60 new frames a second (each frame new: dedup off).
+# The texture is still unless panned; NOISE adds the capture's noise, new each frame.
+STABLE_TEXTURE = 'testsrc2=size=1280x720:rate=60,hue=s=0.35,noise=alls=20,loop=loop=-1:size=1:start=0'
+STABLE_FLAT = 'color=c=0x808080:s=1280x720:r=60,noise=alls=30,loop=loop=-1:size=1:start=0'
+STABLE_DARK = 'format=gbrp16le,lutrgb=r=val*0.22:g=val*0.22:b=val*0.22'
+STABLE_PQ = ('format=gbrpf32le,zscale=tin=iec61966-2-1:pin=bt709:min=gbr:rin=full:t=smpte2084:p=bt2020:'
+             'm=bt2020nc:r=tv:npl=100,format=yuv420p10le')
+STABLE_NOISE = ',noise=alls=2:allf=t'
+# A 96 x 96 box at 100 nits moving 8 px a frame to the right (60 fps) over the flat background.
+STABLE_BOX = "drawbox=x='mod(t*480\\,1100)':y=312:w=96:h=96:color=white:t=fill"
+OWNER_DARK = os.path.join(APP, 'Captures', '20261213-221345-659', 'f01.png')
+CAPTURE_STAMP = re.compile(r'\d{8}-\d{6}-\d{3}(-\d{1,2})?')
+
+
+def png_size(path):
+    with open(path, 'rb') as f:
+        head = f.read(24)
+    return int.from_bytes(head[16:20], 'big'), int.from_bytes(head[20:24], 'big')
+
+
+def png_nits(path):
+    """A 16-bit PQ (BT.2020) capture as luminance in nits, read with ffmpeg (PIL reads only its high bytes)."""
+    w, h = png_size(path)
+    raw = subprocess.run(['ffmpeg', '-v', 'error', '-i', path, '-f', 'rawvideo', '-pix_fmt', 'rgb48le', '-'],
+                         capture_output=True, check=True).stdout
+    pq = np.frombuffer(raw, np.uint16).reshape(h, w, 3).astype(np.float64) / 65535.0
+    m1, m2, c1, c2, c3 = 0.1593017578125, 78.84375, 0.8359375, 18.8515625, 18.6875
+    p = pq ** (1 / m2)
+    lin = (np.maximum(p - c1, 0) / (c2 - c3 * p)) ** (1 / m1) * 10000.0
+    return lin @ np.array([0.2627, 0.6780, 0.0593])
+
+
+def stable_run(label, sets, source=None, vf='', inputs=None, env=None, timings=True):
+    """Five frames in a row (nits) with DLSS 5 on and sets, and the resolve's GPU time; the folder is removed."""
+    captures = os.path.join(APP, 'Captures')
+    before = set(os.listdir(captures)) if os.path.isdir(captures) else set()
+    r = Run('p010', size='1280x720', fps=60, game_fps=60, source=source, vf=vf, inputs=inputs,
+            sets=['video.mode=hdr', 'video.rtx_hdr=0', 'frames.dedup=0', 'framegen.enabled=0',
+                  'dlss5.enabled=on'] + list(sets),
+            env=dict({'GLASIR_FRAMEGEN_CAPTURE_AFTER': '6'}, **(env or {})))
+    frames, folder, ms = None, '', {}
+    try:
+        time.sleep(1.5)
+        r.ipc('set_property', 'geometry', '1280x720')
+        if 'dlss5.enabled=off' not in sets:
+            wait_for(r, 'dlss5', 'on', 10)
+        if timings:
+            time.sleep(1.0)
+            total, motion, evaluate = (median_ms(r, k, 2.0) for k in ('dlss5-ms', 'dlss5-motion-ms',
+                                                                      'dlss5-evaluate-ms'))
+            ms = {'total': total, 'motion': motion, 'evaluate': evaluate, 'resolve': total - motion - evaluate}
+        deadline = time.time() + 20
+        while (r.ipc.user('captures') or 0) == 0 and time.time() < deadline:
+            time.sleep(0.25)
+        folder = r.ipc.user('capture') or ''
+        errors = r.ipc.user('d3d12-errors')
+        stability = r.ipc.user('dlss5-stability')
+    finally:
+        code = r.finish()
+    try:
+        if os.path.isdir(folder):
+            frames = [png_nits(os.path.join(folder, f'f{i:02}.png')) for i in range(1, 6)
+                      if os.path.exists(os.path.join(folder, f'f{i:02}.png'))]
+    finally:
+        # Only the folder this run made: the owner's captures stay.
+        name = os.path.basename(folder)
+        if folder and name not in before and CAPTURE_STAMP.fullmatch(name):
+            shutil.rmtree(folder, ignore_errors=True)
+    return {'label': label, 'frames': frames if frames and len(frames) == 5 else None, 'ms': ms, 'code': code,
+            'exit_ok': clean_exit(code), 'errors': errors, 'stability': stability}
+
+
+def flicker(frames, shift=0, region=np.s_[16:704, 16:1264]):
+    """Shadows (1/20 to 5 nits): mean |frame-to-frame diff| over their mean, the share of sign flips
+    (consecutive diffs of opposite signs, both over 2 % of the level), the mean level (nits).
+    shift: the pan in px a frame (each frame compared with the one before moved by it)."""
+    ys = [f[region] for f in frames]
+    if shift:
+        k = abs(shift)
+        ys = [np.roll(y, -shift * i, axis=1)[:, k * 5:-k * 5] for i, y in enumerate(ys)]
+    stack = np.stack(ys)
+    level = stack.mean(axis=0)
+    mask = (level > 0.05) & (level < 5.0)
+    d = np.diff(stack, axis=0)
+    rel = float(np.abs(d)[:, mask].mean() / level[mask].mean())
+    big = np.abs(d) > 0.02 * level
+    flips = (np.sign(d[1:]) != np.sign(d[:-1])) & big[1:] & big[:-1]
+    flip = float(flips[:, mask].mean())
+    return {'rel': rel, 'flip': flip, 'level': float(level[mask].mean()), 'share': float(mask.mean())}
+
+
+def pan_shift(frames):
+    """The pan in whole px a frame (f01 to f02 of the texture's middle)."""
+    a, b = frames[0][200:520, 200:1080], frames[1][200:520, 200:1080]
+    best = min(range(-12, 13), key=lambda s: np.abs(np.roll(b, -s, axis=1)[:, 16:-16] - a[:, 16:-16]).mean())
+    return best
+
+
+def box_trail(frames):
+    """Over the box's rows: mean nits in the 40 px behind the box (where it was) less the 40 px ahead."""
+    out = []
+    for y in frames:
+        rows = y[320:400]
+        cols = np.where(np.median(rows, axis=0) > 30.0)[0]
+        if len(cols) < 60:
+            continue
+        left, right = cols.min(), cols.max()
+        if left < 60 or right > 1280 - 60:
+            continue
+        behind, ahead = rows[:, left - 48:left - 8], rows[:, right + 8:right + 48]
+        out.append(float(behind.mean() - ahead.mean()))
+    return float(np.mean(out)) if out else None
+
+
+def dlss5_stable():
+    ok = True
+    levels = (('0.00', 'dlss5.stability=0'), ('0.70', 'dlss5.stability=0.7'), ('1.00', 'dlss5.stability=1'))
+    scenes = [('dark still', STABLE_TEXTURE, STABLE_DARK + ',' + STABLE_PQ, None),
+              ('dark still + noise', STABLE_TEXTURE, STABLE_DARK + ',' + STABLE_PQ + STABLE_NOISE, None)]
+    if os.path.exists(OWNER_DARK):
+        # The owner's dark frame (16-bit PQ, BT.2020) held still, with the capture's noise.
+        scenes.append(('owner dark frame + noise', None,
+                       'scale=1280:720:flags=area,scale=out_color_matrix=bt2020nc:out_range=tv,format=yuv420p10le' +
+                       STABLE_NOISE, ['-loop', '1', '-framerate', '60', '-i', OWNER_DARK]))
+    else:
+        print(f'  {OWNER_DARK} is not there: the owner\'s dark frame is skipped')
+    for name, source, vf, inputs in scenes:
+        res = {}
+        for tag, setting in levels:
+            res[tag] = stable_run(f'{name} {tag}', [setting], source=source, vf=vf, inputs=inputs)
+        off = stable_run(f'{name} DLSS 5 off', ['dlss5.enabled=off'], source=source, vf=vf, inputs=inputs,
+                         timings=False)
+        if any(v['frames'] is None for v in list(res.values()) + [off]):
+            print(f'  {name}: frames missing: FAIL')
+            ok = False
+            continue
+        st = {k: flicker(v['frames']) for k, v in res.items()}
+        so = flicker(off['frames'])
+        for tag in st:
+            m = res[tag]['ms']
+            print(f'  {name} stability {tag}: shadows {st[tag]["share"] * 100:.0f} % of the picture, level '
+                  f'{st[tag]["level"]:.3f} nits; flicker |diff|/level {st[tag]["rel"] * 100:.2f} %, sign flips '
+                  f'{st[tag]["flip"] * 100:.1f} %; GPU resolve {m.get("resolve", 0):.3f} ms (total '
+                  f'{m.get("total", 0):.2f}); exit {res[tag]["code"]}')
+        print(f'  {name} DLSS 5 off (the source): level {so["level"]:.3f} nits; flicker {so["rel"] * 100:.2f} %, '
+              f'sign flips {so["flip"] * 100:.1f} %')
+        # Less flicker at 0.70 than 0, less again at 1.00; the level within 3 %.
+        good = (st['0.70']['rel'] < st['0.00']['rel'] * 0.85 and st['1.00']['rel'] <= st['0.70']['rel'] * 1.02 and
+                all(abs(st[t]['level'] - st['0.00']['level']) <= 0.03 * st['0.00']['level'] for t in st) and
+                all(v['exit_ok'] and v['stability'] == float(t) * 100 for t, v in res.items()) and off['exit_ok'])
+        print(f'  {name}: {"ok" if good else "FAIL"}')
+        ok = ok and good
+
+    # The pan: the history followed along the motion vectors (a wrong sign finds another pixel: no gain).
+    pan = {tag: stable_run(f'dark pan {tag}', [setting], source=STABLE_TEXTURE + ',scroll=h=0.003125',
+                           vf=STABLE_DARK + ',' + STABLE_PQ) for tag, setting in levels}
+    if any(v['frames'] is None for v in pan.values()):
+        print('  dark pan: frames missing: FAIL')
+        ok = False
+    else:
+        shifts = {t: pan_shift(v['frames']) for t, v in pan.items()}
+        st = {t: flicker(v['frames'], shifts[t], region=np.s_[16:704, 16:1264]) for t, v in pan.items()}
+        for t in st:
+            print(f'  dark pan stability {t}: {shifts[t]} px a frame; motion-compensated flicker '
+                  f'{st[t]["rel"] * 100:.2f} %, sign flips {st[t]["flip"] * 100:.1f} %, level {st[t]["level"]:.3f} '
+                  f'nits; exit {pan[t]["code"]}')
+        good = (all(abs(s) == 4 for s in shifts.values()) and st['0.70']['rel'] < st['0.00']['rel'] * 0.9 and
+                all(abs(st[t]['level'] - st['0.00']['level']) <= 0.04 * st['0.00']['level'] for t in st) and
+                all(v['exit_ok'] for v in pan.values()))
+        print(f'  dark pan: {"ok" if good else "FAIL"}')
+        ok = ok and good
+
+    # The moving box: nothing left behind it.
+    box = {tag: stable_run(f'box {tag}', [setting], source=STABLE_FLAT,
+                           vf=STABLE_DARK + ',' + STABLE_BOX + ',' + STABLE_PQ, timings=False)
+           for tag, setting in levels}
+    if any(v['frames'] is None for v in box.values()):
+        print('  moving box: frames missing: FAIL')
+        ok = False
+    else:
+        trail = {t: box_trail(v['frames']) for t, v in box.items()}
+        print(f'  moving box (100 nits, 8 px a frame, over ~1.4 nits): behind less ahead (nits) '
+              f'{ {t: (round(v, 4) if v is not None else None) for t, v in trail.items()} }')
+        good = (all(v is not None for v in trail.values()) and
+                all(trail[t] <= trail['0.00'] + 0.05 for t in trail) and all(v['exit_ok'] for v in box.values()))
+        print(f'  moving box: {"ok" if good else "FAIL"}')
+        ok = ok and good
+
+    # The debug layer with stability on: SDR, HDR10, 50 %, 2 stack passes.
+    for label, kind, sets in (('sdr', 'sdr', []), ('hdr', 'hdr', []),
+                              ('hdr 50 % 2 passes', 'hdr', ['dlss5.resolution_scale=50', 'dlss5.passes=2']),
+                              ('sdr 50 % 2 passes', 'sdr', ['dlss5.resolution_scale=50', 'dlss5.passes=2'])):
+        r = Run('nv12' if kind == 'sdr' else 'p010', size='1280x720', fps=60, game_fps=30,
+                sets=['video.mode=' + kind, 'video.rtx_hdr=0', 'frames.dedup=0', 'framegen.enabled=0',
+                      'dlss5.enabled=on', 'dlss5.stability=0.7'] + sets,
+                source=TEXTURE.format(size='1280x720') + ',scroll=h=0.003125',
+                vf='scale=out_color_matrix=bt709:out_range=tv' if kind == 'sdr' else HDR10_MASTER,
+                env={'GLASIR_D3D12_DEBUG': '1'})
+        try:
+            time.sleep(1.5)
+            r.ipc('set_property', 'geometry', '1280x720')
+            on = wait_for(r, 'dlss5', 'on', 15)
+            time.sleep(3.0)
+            r.ipc('script-message', 'glasir-dlss5-stability', '100')  # a setting's frame: the history kept
+            time.sleep(0.5)
+            r.ipc('script-message', 'glasir-dlss5-stability', '70')
+            time.sleep(1.0)
+            e0 = r.ipc.user('dlss5-evaluates') or 0
+            time.sleep(1.0)
+            e1 = r.ipc.user('dlss5-evaluates') or 0
+            passes, size = r.ipc.user('dlss5-passes-now'), r.ipc.user('dlss5-size')
+            errors = r.ipc.user('d3d12-errors')
+        finally:
+            code = r.finish()
+        debug_on = any('debug layer on' in line for line in log_lines())
+        for line in [line for line in log_lines() if 'D3D12 ERROR' in line][:5]:
+            print('   log: ' + line)
+        want_passes = 2 if 'passes' in label else 1
+        good = on and debug_on and errors == 0 and e1 - e0 > 20 and passes == want_passes and clean_exit(code)
+        print(f'  debug layer, {label}, stability 0.70: {"on" if debug_on else "NOT on"}, D3D12 errors {errors}, '
+              f'{e1 - e0} evaluates a second, {passes} pass(es), model at {size}; exit {code}: '
+              f'{"ok" if good else "FAIL"}')
+        ok = ok and good
+    return ok
+
+
+def check_dlss5_stable(_):
+    return keep_ini(dlss5_stable)
+
+
 def check_menu_look(a):
     src = 'smptehdbars=size=1920x1080:rate=30'
     r = Run('nv12', size='1920x1080', sets=['video.mode=sdr', 'dlss5.enabled=on', 'framegen.enabled=1',
@@ -1854,7 +2102,7 @@ CHECKS = {'play': check_play, 'hdr': check_hdr, 'switch': check_switch, 'colours
           'overlay': check_overlay, 'seam': check_seam, 'order': check_order, 'scaling': check_scaling,
           'framegen': check_framegen, 'fg_overlay': check_fg_overlay, 'heap': check_heap, 'dlss5': check_dlss5,
           'dlss5_tune': check_dlss5_tune, 'dlss5_scale': check_dlss5_scale, 'dlss5_look': check_dlss5_look,
-          'dlss5_dark': check_dlss5_dark, 'menu_look': check_menu_look, 'reflex': check_reflex,
+          'dlss5_dark': check_dlss5_dark, 'dlss5_stable': check_dlss5_stable, 'menu_look': check_menu_look, 'reflex': check_reflex,
           'vsr': check_vsr, 'rtx': check_rtx, 'nvsr': check_nvsr, 'vfg': check_vfg, 'nvidia_dlss5': check_nvidia_dlss5,
           'bug_report': check_bug_report}
 

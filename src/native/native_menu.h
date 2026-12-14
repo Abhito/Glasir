@@ -34,6 +34,7 @@ struct Dlss5Settings {
     int scale = 100;              // resolution scale, 50-100 %
     bool white_auto = true;       // HDR white: auto (203 nits, lower in dark scenes) or white
     int white = 203;              // the manual HDR white, nits
+    int stability = 70;           // Temporal stability, hundredths
     bool operator==(const Dlss5Settings &) const = default;
 };
 

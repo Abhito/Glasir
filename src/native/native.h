@@ -88,6 +88,7 @@ struct Config {
     int dlss5_scale = 100;         // [dlss5] resolution_scale, 50-100 %
     int dlss5_white_nits = 0;      // [dlss5] hdr_white_nits: HDR10, the nits that become the model's white; 0 auto
                                    // (203, lowered in dark scenes)
+    int dlss5_stability = 70;      // [dlss5] stability, hundredths: the change's history kept (dark-scene flicker)
     bool framegen = true;
     int multiplier = 2;            // 2, 3 or 4 (3x and 4x: provided as is, not recommended)
     bool framegen_fast = false;
