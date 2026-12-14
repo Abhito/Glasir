@@ -943,6 +943,57 @@ int main() {
                "display_hdr_name maps all states");
         expect(display_hdr_state(nullptr) == DisplayHdrState::Unknown, "null monitor is Unknown");
     }
+    // One-time migration of [RenoDX.DLSS5] from engine\ReShade.ini into glasir.ini.
+    {
+        wchar_t tmp[MAX_PATH];
+        GetTempPathW(MAX_PATH, tmp);
+        const std::wstring dir = std::wstring(tmp) + L"glasir_test_migrate";
+        const std::wstring engine = dir + L"\\engine";
+        const std::wstring ini = dir + L"\\glasir.ini";
+        const std::wstring reshade = engine + L"\\ReShade.ini";
+        const std::wstring comp = engine + L"\\components.ini";
+        CreateDirectoryW(dir.c_str(), nullptr);
+        CreateDirectoryW(engine.c_str(), nullptr);
+        DeleteFileW(ini.c_str());
+        DeleteFileW(reshade.c_str());
+        DeleteFileW(comp.c_str());
+        // Fresh native install (no ReShade.ini): no-op.
+        expect(!migrate_renodx_dlss5_settings(ini, engine), "migrate: no-op without ReShade.ini");
+        // Write a 0.4.x glasir.ini + ReShade.ini with custom [RenoDX.DLSS5] tuning.
+        std::ofstream(ini, std::ios::binary) << default_settings_text();
+        std::ofstream(reshade, std::ios::binary)
+            << "[RenoDX.DLSS5]\r\n"
+            << "NRIntensity=0.85\r\n"
+            << "NRPreset=1\r\n"
+            << "NRStyle=2\r\n"
+            << "NRLocalTone=0.3\r\n"
+            << "NRLocalStructure=0.9\r\n"
+            << "NRColorStrength=0.75\r\n"
+            << "NRAutoMask=1\r\n"
+            << "NRSkinIndependent=0\r\n"
+            << "NRSkinStructure=0.6\r\n"
+            << "NRUICorrection=1\r\n"
+            << "NRPasses=2\r\n"
+            << "NRResolutionScale=0.67\r\n"
+            << "NRHookPoint=1\r\n"
+            << "NRDiffuseWhiteNits=400\r\n";
+        expect(migrate_renodx_dlss5_settings(ini, engine), "migrate: imports custom [RenoDX.DLSS5]");
+        Settings s;
+        std::wstring err;
+        expect(load_settings(ini, s, err) && s.dlss5_intensity == 85 && s.dlss5_preset == 1 && s.dlss5_style == 2 &&
+                   s.dlss5_local_tone == 30 && s.dlss5_structure == 90 && s.dlss5_color == 75 &&
+                   s.dlss5_character_mask && !s.dlss5_skin_independent && s.dlss5_skin == 60 &&
+                   s.dlss5_ui_correction && s.dlss5_passes == 2 && s.dlss5_scale == 67 &&
+                   s.enhance_before_upscale && s.dlss5_white_nits == 400,
+               "migrate: all mapped [RenoDX.DLSS5] settings loaded");
+        // Runs once: second call is a no-op even if user resets glasir.ini.
+        expect(!migrate_renodx_dlss5_settings(ini, engine), "migrate: second call is a no-op");
+        DeleteFileW(ini.c_str());
+        DeleteFileW(reshade.c_str());
+        DeleteFileW(comp.c_str());
+        RemoveDirectoryW(engine.c_str());
+        RemoveDirectoryW(dir.c_str());
+    }
     std::printf(g_failures ? "\n%d FAILED\n" : "\nall passed\n", g_failures);
     return g_failures ? 1 : 0;
 }

@@ -171,4 +171,11 @@ std::string update_settings_text(const std::string &text, const std::vector<Sett
 // update_settings_text on the file, which is replaced as a whole.
 bool save_settings(const std::wstring &path, const std::vector<SettingValue> &values);
 
+// One-time migration for upgrades from 0.4.x (classic): imports custom
+// [RenoDX.DLSS5] tuning from engine\ReShade.ini into glasir.ini's [dlss5]
+// section, recording [setup] dlss5_migrated = 1 in engine\components.ini so
+// it runs once and never overwrites native tuning. Returns true if any setting
+// was written to glasir.ini.
+bool migrate_renodx_dlss5_settings(const std::wstring &settings_path, const std::wstring &engine_dir);
+
 }  // namespace glasir

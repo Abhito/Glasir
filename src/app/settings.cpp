@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: MIT
 #include "settings.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cwchar>
 #include <cwctype>
+#include <format>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <optional>
 #include <sstream>
 #include <vector>
@@ -627,6 +631,154 @@ bool apply_override(Settings &s, const std::wstring &assignment, std::wstring &e
     }
     return apply(s, lower(trim(assignment.substr(0, dot))), lower(trim(assignment.substr(dot + 1, eq - dot - 1))),
                  trim(assignment.substr(eq + 1)), error);
+}
+
+namespace {
+std::map<std::wstring, std::wstring> read_ini_section(const std::wstring &path, const std::wstring &want_section) {
+    std::map<std::wstring, std::wstring> out;
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return out;
+    std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (bytes.size() >= 3 && bytes.compare(0, 3, "\xEF\xBB\xBF") == 0) bytes.erase(0, 3);
+    std::wistringstream lines(widen(bytes));
+    std::wstring line, section;
+    const std::wstring target = lower(want_section);
+    while (std::getline(lines, line)) {
+        line = trim(line);
+        if (line.empty() || line[0] == L';' || line[0] == L'#') continue;
+        if (line.front() == L'[' && line.back() == L']') {
+            section = lower(trim(line.substr(1, line.size() - 2)));
+            continue;
+        }
+        if (section != target) continue;
+        const size_t eq = line.find(L'=');
+        if (eq == std::wstring::npos) continue;
+        out[lower(trim(line.substr(0, eq)))] = trim(line.substr(eq + 1));
+    }
+    return out;
+}
+
+bool parse_double(const std::wstring &v, double &out) {
+    wchar_t *end = nullptr;
+    const double n = std::wcstod(v.c_str(), &end);
+    if (!end || end == v.c_str() || *end != 0 || !std::isfinite(n)) return false;
+    out = n;
+    return true;
+}
+}  // namespace
+
+bool migrate_renodx_dlss5_settings(const std::wstring &settings_path, const std::wstring &engine_dir) {
+    const std::wstring comp_path = engine_dir + L"\\components.ini";
+    const auto setup_sec = read_ini_section(comp_path, L"setup");
+    if (auto it = setup_sec.find(L"dlss5_migrated"); it != setup_sec.end() && it->second == L"1") return false;
+
+    const std::wstring reshade_path = engine_dir + L"\\ReShade.ini";
+    {
+        std::ifstream test(reshade_path, std::ios::binary);
+        if (!test) return false;  // fresh native install: nothing to migrate
+    }
+
+    const auto mark_done = [&]() { ini_save_values(comp_path, {{"setup", "dlss5_migrated", "1"}}); };
+
+    // If glasir.ini already has any native [dlss5] tuning key, keep the user's native tuning.
+    const auto existing_dlss5 = read_ini_section(settings_path, L"dlss5");
+    static const wchar_t *const kNativeKeys[] = {L"intensity",        L"preset",       L"style",
+                                                 L"local_tone",       L"structure",    L"skin",
+                                                 L"color",            L"character_mask", L"skin_independent",
+                                                 L"ui_correction",    L"passes",       L"resolution_scale",
+                                                 L"hdr_white_nits"};
+    for (const wchar_t *k : kNativeKeys) {
+        if (existing_dlss5.count(k)) {
+            mark_done();
+            return false;
+        }
+    }
+
+    const auto rdx = read_ini_section(reshade_path, L"RenoDX.DLSS5");
+    if (rdx.empty()) {
+        mark_done();
+        return false;
+    }
+
+    const Settings defaults;
+    std::vector<SettingValue> out;
+    auto add_dlss5 = [&](const wchar_t *key, std::wstring val) { out.push_back({L"dlss5", key, std::move(val)}); };
+    auto get_double = [&](const wchar_t *k, double &v) {
+        auto it = rdx.find(k);
+        return it != rdx.end() && parse_double(it->second, v);
+    };
+    auto get_int = [&](const wchar_t *k, int &v) {
+        double d = 0;
+        if (!get_double(k, d)) return false;
+        v = int(std::llround(d));
+        return true;
+    };
+
+    double d = 0;
+    int iv = 0;
+    if (get_double(L"nrintensity", d)) {
+        const int pct = std::clamp(int(std::llround(d * 100.0)), 0, 100);
+        if (pct != defaults.dlss5_intensity) add_dlss5(L"intensity", std::to_wstring(pct));
+    }
+    if (get_int(L"nrpreset", iv)) {
+        const int p = iv == 1 ? 1 : 0;
+        if (p != defaults.dlss5_preset) add_dlss5(L"preset", dlss5_preset_name(p));
+    }
+    if (get_int(L"nrstyle", iv)) {
+        const int st = std::clamp(iv, 0, 2);
+        if (st != defaults.dlss5_style) add_dlss5(L"style", dlss5_style_name(st));
+    }
+    auto migrate_hundredths = [&](const wchar_t *rdx_key, const wchar_t *key, int def) {
+        if (!get_double(rdx_key, d)) return;
+        const int h = std::clamp(int(std::llround(d * 100.0)), 0, 100);
+        if (h != def) add_dlss5(key, std::format(L"{:.2f}", h / 100.0));
+    };
+    migrate_hundredths(L"nrlocaltone", L"local_tone", defaults.dlss5_local_tone);
+    migrate_hundredths(L"nrlocalstructure", L"structure", defaults.dlss5_structure);
+    migrate_hundredths(L"nrskinstructure", L"skin", defaults.dlss5_skin);
+    migrate_hundredths(L"nrcolorstrength", L"color", defaults.dlss5_color);
+
+    auto migrate_bool = [&](const wchar_t *rdx_key, const wchar_t *key, bool def) {
+        if (!get_int(rdx_key, iv)) return;
+        const bool b = iv != 0;
+        if (b != def) add_dlss5(key, b ? L"1" : L"0");
+    };
+    migrate_bool(L"nrautomask", L"character_mask", defaults.dlss5_character_mask);
+    migrate_bool(L"nrskinindependent", L"skin_independent", defaults.dlss5_skin_independent);
+    migrate_bool(L"nruicorrection", L"ui_correction", defaults.dlss5_ui_correction);
+
+    if (get_int(L"nrpasses", iv)) {
+        const int p = std::clamp(iv, 1, 4);
+        if (p != defaults.dlss5_passes) add_dlss5(L"passes", std::to_wstring(p));
+    }
+    if (get_double(L"nrresolutionscale", d)) {
+        const int pct = std::clamp(int(std::llround(d * 100.0)), 50, 100);
+        if (pct != defaults.dlss5_scale) add_dlss5(L"resolution_scale", std::to_wstring(pct));
+    }
+    if (get_int(L"nrdiffusewhitenits", iv) && iv != 203 && iv >= 203 && iv <= 1000) {
+        add_dlss5(L"hdr_white_nits", std::to_wstring(iv));
+    }
+    if (get_int(L"nrhookpoint", iv) && iv == 1) {
+        const auto existing_video = read_ini_section(settings_path, L"video");
+        if (!existing_video.count(L"enhance_before_upscale"))
+            out.push_back({L"video", L"enhance_before_upscale", L"1"});
+    }
+
+    bool wrote = false;
+    if (!out.empty()) {
+        // Ensure glasir.ini exists before patching so we don't create a partial file.
+        std::ifstream check(settings_path, std::ios::binary);
+        if (!check) {
+            std::ofstream create(settings_path, std::ios::binary);
+            if (create) create << default_settings_text();
+        } else {
+            check.close();
+        }
+        wrote = save_settings(settings_path, out);
+        if (wrote) log(L"migrated {} DLSS 5 setting(s) from engine\\ReShade.ini", out.size());
+    }
+    mark_done();
+    return wrote;
 }
 
 }  // namespace glasir

@@ -1123,6 +1123,7 @@ int run(const Args &args, bool again, bool &stuck, bool &restart) {
     Settings s;
     std::wstring error;
     const std::wstring settings_path = args.settings_path.empty() ? dir + L"\\glasir.ini" : args.settings_path;
+    if (args.settings_path.empty()) migrate_renodx_dlss5_settings(settings_path, engine);
     if (!load_settings(settings_path, s, error)) {
         report(error);
         return 2;
