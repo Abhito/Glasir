@@ -147,10 +147,17 @@ public:
         RECT hud_rect{};
         float hud_paper = 110.0f;
         bool screenshot = false;    // read the picture's rectangle back
+        // A readback buffer to copy the picture's rectangle into as drawn,
+        // before the overlay (F9's frames, frame_capture.h): R10G10B10A2,
+        // rows capture_pitch bytes apart. Done once submitted() is reached.
+        ID3D12Resource *capture = nullptr;
+        UINT capture_pitch = 0;
     };
     // Records the back buffer and submits it; present() shows it.
     bool draw(const Draw &d);
     bool drawn() const { return drawn_; }
+    // The fence value the last submission (draw's) reaches when done.
+    UINT64 submitted() const { return fence_value_; }
     HRESULT present();
 
     // Draws an overlay frame into the overlay textures (menu and toasts in
@@ -203,6 +210,7 @@ private:
     bool create_ui_textures();
     void record_upload(UINT slot);
     void record_screenshot(const RECT &rect);
+    void copy_rect(ID3D12Resource *buffer, const D3D12_PLACED_SUBRESOURCE_FOOTPRINT &fp, const RECT &rect);
     void composite_ui(UINT index, float paper, const RECT *scissor, D3D12_CPU_DESCRIPTOR_HANDLE rtv);
     void barrier(ID3D12Resource *r, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after);
     void bind_heap();

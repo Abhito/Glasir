@@ -80,6 +80,7 @@ void Renderer::stop() {
     // while the presenter's device and queues are alive.
     if (presenter_.drawn()) presenter_.present();
     presenter_.flush();
+    capture_.shutdown();
     framegen_.shutdown();
     dlss5_.shutdown();
     test_.shutdown();
@@ -120,6 +121,15 @@ bool Renderer::take_screenshot(Readback &out, std::string &error) {
     if (shot_) out = std::move(*shot_);
     shot_.reset();
     return true;
+}
+
+void Renderer::capture_frames(const std::wstring &captures_dir) {
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        capture_dir_ = captures_dir;
+    }
+    capture_asked_ = true;
+    wake();
 }
 
 RenderStatus Renderer::status() {
@@ -359,6 +369,17 @@ void Renderer::periodic(double now) {
         last_refresh_ = now;
         refresh_hz_ = presenter_.refresh_hz();
     }
+    // F9's frames: armed here, on the thread that draws them; a still
+    // picture is drawn again to be the one frame.
+    if (capture_asked_.exchange(false)) {
+        std::wstring dir;
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            dir = capture_dir_;
+        }
+        capture_.arm(dir, now);
+    }
+    if (capture_.tick(now) && picture_) redraw_ = true;
     double g = 0;
     while (framegen_.take_gen_time(g)) governor_.add_gen_time(g);
     take_times();
@@ -640,7 +661,7 @@ bool Renderer::process(Presenter::Upload &upload) {
 
 double Renderer::idle_after() const { return std::clamp(meter_.interval() * 1.5, 0.045, 0.1); }
 
-bool Renderer::draw(const FrameDesc &picture, bool video) {
+bool Renderer::draw(const FrameDesc &picture, bool video, FrameCapture::Role role, int index, int m) {
     if (s_.overlay && s_.overlay_generation != overlay_drawn_) {
         presenter_.render_overlay(s_.overlay->data(0), s_.overlay->data(1), *imgui_m_);
         overlay_drawn_ = s_.overlay_generation;
@@ -673,8 +694,14 @@ bool Renderer::draw(const FrameDesc &picture, bool video) {
             shot_done_ = true;
         }
     }
+    if (capture_.active() && picture) {
+        const UINT w = UINT(d.rect.right - d.rect.left), h = UINT(d.rect.bottom - d.rect.top);
+        d.capture = capture_.want(presenter_.device(), role, index, m, w, h, presenter_.output_hdr(), d.capture_pitch);
+    }
     redraw_ = false;
-    return presenter_.draw(d);
+    const bool ok = presenter_.draw(d);
+    if (d.capture) capture_.drawn(ok, presenter_.fence(), presenter_.submitted());
+    return ok;
 }
 
 void Renderer::present_now() {
@@ -725,14 +752,14 @@ bool Renderer::prepare_next(double now) {
         if (!framegen_.generate(presenter_, sub_frame_phase(k, schedule_.m), k + 1, schedule_.m, between)) {
             schedule_.active = false;
             prepared_due_ = now;
-            return draw(picture_);
+            return draw(picture_, true, FrameCapture::Role::Real);
         }
         ++generated_;
         prepared_due_ = k == 0 ? now : due;  // the first goes out at once: it is on screen once the GPU has made it
-        return draw(between);
+        return draw(between, true, FrameCapture::Role::Between, k + 1, schedule_.m);
     }
     prepared_due_ = due;
-    return draw(picture_);
+    return draw(picture_, true, FrameCapture::Role::Real);
 }
 
 // Waits until t (seconds; the timer, then a short spin), or until a new frame
@@ -825,12 +852,14 @@ void Renderer::run() {
                     }
                     m_now_ = m;
                 }
+                // The same frame made again for a setting is not the next of F9's frames.
+                if (!upload.taken) capture_.cut("a setting made the picture again");
                 if (fresh && m > 1 && follows && framegen_.ready()) {
                     start_schedule(now, meter_.interval(), m);
                     prepare_next(now);
                 } else {
                     prepared_due_ = now;
-                    draw(picture_);
+                    draw(picture_, true, fresh ? FrameCapture::Role::Real : FrameCapture::Role::Still);
                 }
             }
             continue;

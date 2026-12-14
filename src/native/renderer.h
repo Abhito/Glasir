@@ -67,6 +67,7 @@
 
 #include "dlss5_stage.h"
 #include "fg_interp_stage.h"
+#include "frame_capture.h"
 #include "gpu_timer.h"
 #include "island_scaler.h"
 #include "nv_low_latency.h"
@@ -190,6 +191,10 @@ public:
     void screenshot() { screenshot_asked_ = true; wake(); }
     // A screenshot's pixels, or why there is none, once the render thread has it.
     bool take_screenshot(Readback &out, std::string &error);
+    // F9's frames (frame_capture.h) into captures_dir\<date-time>; the
+    // result comes from take_capture, always (none saved: why).
+    void capture_frames(const std::wstring &captures_dir);
+    bool take_capture(FrameCapture::Result &out) { return capture_.take(out); }
     RenderStatus status();
     HANDLE frame_event() const { return presenter_.frame_event(); }
 
@@ -201,7 +206,9 @@ private:
     void start_schedule(double now, double interval, int m);
     bool prepare_next(double now);
     // video: a frame of the video (new, made in between, or made again), not the overlay's alone.
-    bool draw(const FrameDesc &picture, bool video = true);
+    // role, index, m: what it is to F9's capture (index of m for a frame in between).
+    bool draw(const FrameDesc &picture, bool video = true, FrameCapture::Role role = FrameCapture::Role::Still,
+              int index = 0, int m = 1);
     // No frame of the video presented for a while (1.5 of the source's intervals, 45-100 ms).
     double idle_after() const;
     bool video_idle(double now) const { return now - last_video_present_ >= idle_after(); }
@@ -231,6 +238,9 @@ private:
     UINT resize_w_ = 0, resize_h_ = 0;
     bool resize_asked_ = false;
     std::atomic<bool> screenshot_asked_{false};
+    std::wstring capture_dir_;  // a capture asked for (capture_asked_)
+    std::atomic<bool> capture_asked_{false};
+    FrameCapture capture_;      // the render thread's; its result read from any
     std::optional<Readback> shot_;
     std::string shot_error_;
     bool shot_done_ = false;

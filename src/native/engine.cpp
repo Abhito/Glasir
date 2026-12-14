@@ -122,6 +122,8 @@ struct Status {
     int gsync = -1;
     UINT64 screenshots = 0;
     std::vector<std::string> screenshot_files;
+    UINT64 captures = 0, bug_reports = 0;  // F9's frames saved, bug reports finished
+    std::string capture_folder;            // the last frames' folder ("" none)
     std::string screenshot_error;
     HWND hwnd = nullptr;
     int client_w = 0, client_h = 0;
@@ -155,6 +157,9 @@ private:
     void screenshot();
     void poll_screenshot();
     void bug_report();
+    void capture_frames(bool report);
+    void poll_capture();
+    void start_report(const std::wstring &frames, const std::wstring &why_none);
     void run_commands();
     void command(const std::vector<std::string> &w);
     void save(const char *section, const char *key, const std::string &value);
@@ -250,6 +255,12 @@ private:
     std::atomic<bool> report_running_{false};
     std::mutex report_m_;
     std::optional<std::string> report_done_;
+    UINT64 reports_ = 0;
+    // F9's frames (frame_capture.h): asked for, a report waits for them.
+    bool capture_running_ = false, report_waits_ = false;
+    double capture_after_ = 0;  // GLASIR_FRAMEGEN_CAPTURE_AFTER: when (s), 0 none
+    UINT64 captures_ = 0;
+    std::string capture_folder_;
     double last_periodic_ = 0, last_hdr_check_ = 0, audio_notice_at_ = 0;
     std::string audio_status_ = "off";
     double last_mouse_move_ = 0;
@@ -826,17 +837,58 @@ void Engine::poll_screenshot() {
 
 // ---------------------------------------------------------------- bug report
 
+// F9: the next five frames are saved first (frame_capture.h), then the
+// report is made with pictures of them, as the classic engine's add-on and
+// Glasir.exe make it together.
 void Engine::bug_report() {
     if (!c_.bug_report) return;
-    if (report_running_) {
+    if (report_running_ || report_waits_) {
         toast("Bug report: still saving the last one");
         return;
     }
+    toast("Saving a bug report...", 2.0);
+    report_waits_ = true;
+    if (capture_running_ || c_.captures_dir.empty()) {
+        // A timed capture is under way: the report comes without frames.
+        report_waits_ = false;
+        start_report(L"", L"a capture was already being saved");
+        return;
+    }
+    capture_frames(true);
+}
+
+void Engine::capture_frames(bool report) {
+    capture_running_ = true;
+    report_waits_ = report;
+    renderer_->capture_frames(c_.captures_dir);
+}
+
+void Engine::poll_capture() {
+    if (capture_after_ > 0 && now_seconds() >= capture_after_) {
+        // GLASIR_FRAMEGEN_CAPTURE_AFTER: as F9's frames, without a report (tests), as in the classic engine.
+        capture_after_ = 0;
+        if (!capture_running_ && !report_waits_ && !c_.captures_dir.empty()) capture_frames(false);
+    }
+    FrameCapture::Result r;
+    if (!renderer_->take_capture(r)) return;
+    capture_running_ = false;
+    if (!r.folder.empty()) {
+        ++captures_;
+        capture_folder_ = narrow(r.folder);
+    }
+    if (report_waits_) {
+        report_waits_ = false;
+        start_report(r.folder, widen(r.why));
+    } else {
+        toast(r.folder.empty() ? "Frames: none saved, see logs\\glasir.log" : "Frames saved to Captures");
+    }
+}
+
+void Engine::start_report(const std::wstring &frames, const std::wstring &why_none) {
     if (report_thread_.joinable()) report_thread_.join();
     report_running_ = true;
-    toast("Saving a bug report...", 2.0);
-    report_thread_ = std::thread([this] {
-        const std::wstring text = c_.bug_report();
+    report_thread_ = std::thread([this, frames, why_none] {
+        const std::wstring text = c_.bug_report(frames, frames.empty() ? why_none : std::wstring());
         std::lock_guard<std::mutex> lock(report_m_);
         report_done_ = narrow(text);
         report_running_ = false;
@@ -903,6 +955,8 @@ void Engine::command(const std::vector<std::string> &w) {
             toast(a, ms > 0 ? std::max(0.5, ms / 1000.0) : 1.5);
         } else if (m == "glasir-screenshot") {
             screenshot();
+        } else if (m == "glasir-bug-report") {
+            bug_report();  // as F9: the frames, then the report
         } else if (m == "glasir-menu") {
             open_menu(a == "toggle" ? !menu_open_ : a != "close");
         } else if (m == "glasir-menu-tab") {
@@ -1056,6 +1110,9 @@ std::optional<std::string> Engine::property(const std::string &name) {
         return out + "]";
     }
     if (key == "screenshot-error") return str(s.screenshot_error);
+    if (key == "captures") return num(double(s.captures));
+    if (key == "capture") return str(s.capture_folder);
+    if (key == "bug-reports") return num(double(s.bug_reports));
     if (key == "gsync") return num(s.gsync);
     if (key == "tearing") return flag(s.tearing);
     if (key == "adapter") return str(s.adapter);
@@ -1240,6 +1297,9 @@ void Engine::publish() {
     s.screenshots = shots_;
     s.screenshot_files = shot_files_;
     s.screenshot_error = shot_error_;
+    s.captures = captures_;
+    s.capture_folder = capture_folder_;
+    s.bug_reports = reports_;
     s.hwnd = hwnd_;
     s.client_w = client.right;
     s.client_h = client.bottom;
@@ -1497,7 +1557,10 @@ void Engine::periodic() {
             std::lock_guard<std::mutex> lock(report_m_);
             report.swap(report_done_);
         }
-        if (report) toast(*report, 4.0);
+        if (report) {
+            ++reports_;
+            toast(*report, 4.0);
+        }
     }
     // The cursor goes after a second without moving, over the picture shown full screen.
     const bool hide = !menu_open_ && (fullscreen_ || borderless_) && now - last_mouse_move_ > 1.0 &&
@@ -1551,6 +1614,12 @@ int Engine::run(std::wstring &error) {
     framegen_nvidia_ = c_.framegen_nvidia;
     nvidia_quality_ = std::clamp(c_.nvidia_quality, 0, 3);
     rtx_hdr_ = c_.rtx_hdr;
+    {
+        // GLASIR_FRAMEGEN_CAPTURE_AFTER=<s>: F9's frames that many seconds after the start, without a report.
+        wchar_t text[16]{};
+        const DWORD n = GetEnvironmentVariableW(L"GLASIR_FRAMEGEN_CAPTURE_AFTER", text, 16);
+        if (n > 0 && n < 16 && _wtof(text) > 0) capture_after_ = now_seconds() + _wtof(text);
+    }
     if (!create_window(error)) return 1;
     std::wstring why;
     if (!presenter_.init(hwnd_, c_.layout, why)) {
@@ -1699,6 +1768,7 @@ int Engine::run(std::wstring &error) {
         }
         periodic();
         poll_screenshot();
+        poll_capture();
         build_overlay(false);
         publish();
     }

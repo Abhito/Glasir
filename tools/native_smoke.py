@@ -13,7 +13,7 @@ PrintWindow, never a copy of the screen.
                                                   # seam, order, scaling, framegen, fg_overlay, heap,
                                                   # dlss5, dlss5_tune, dlss5_scale, dlss5_look,
                                                   # menu_look, reflex, vsr, rtx, nvsr, vfg,
-                                                  # nvidia_dlss5
+                                                  # nvidia_dlss5, bug_report
 
 DLSS 5 is off in every check but dlss5 ([dlss5] enabled = auto would switch
 it on with an RTX GPU and change the pictures the others compare).
@@ -104,6 +104,15 @@ nvsr      NVIDIA SR (video.scaling = nvidia; needs engine\nvidia-vfg): SDR and
 vfg       NVIDIA Video Frame Generation (framegen.method = nvidia; needs
           engine\nvidia-vfg and an RTX 40/50): ~60 shown from 30, quality
           switched (auto picks), method switched live; clean exit
+bug_report
+          F9 (keypress F9, then script-message glasir-bug-report) with 2x frame
+          generation on a 30 fps source, SDR and P010 HDR10: Captures\<date-time>
+          gets f01-f05.png and the four between_*.png (16-bit where the swap
+          chain is HDR10, else 8-bit), the real frames move, and the new
+          Glasir-bug-report-*.zip in "Bug reports" has their JPEG pictures,
+          glasir.ini and logs\glasir.log; GLASIR_FRAMEGEN_CAPTURE_AFTER saves
+          frames without a report. Only the folders and zips the check made
+          are removed after
 nvidia_dlss5
           DLSS 5 with NVIDIA Video Frame Generation, then DLSS 5 with NVIDIA SR:
           both run, and Glasir ends with exit code 0 (0.4.0 crashed at exit
@@ -114,10 +123,13 @@ import ctypes
 import ctypes.wintypes as wt
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 
 import numpy as np
 from PIL import Image
@@ -1580,12 +1592,135 @@ def check_nvidia_dlss5(_):
     return ok
 
 
+def png_depth(path):
+    """A PNG's bits per channel (IHDR), 0 if it is not one."""
+    with open(path, 'rb') as f:
+        head = f.read(26)
+    return head[24] if head[:8] == b'\x89PNG\r\n\x1a\n' and head[12:16] == b'IHDR' else 0
+
+
+def png_rgb(path):
+    """A PNG as an RGB array in 0-255 (PIL reads a 16-bit RGBA one by its high bytes)."""
+    return np.asarray(Image.open(path).convert('RGB'), np.float64)
+
+
+def bug_report_run(kind):
+    """F9 and the IPC message on 2x frame generation, then the timed capture: (ok, lines)."""
+    captures, reports = os.path.join(APP, 'Captures'), os.path.join(APP, 'Bug reports')
+
+    def listing(folder):
+        return set(os.listdir(folder)) if os.path.isdir(folder) else set()
+
+    hdr = kind == 'hdr'
+    sets = ['frames.dedup=1', 'framegen.enabled=1', 'framegen.multiplier=2']
+    sets += ['video.mode=hdr', 'video.rtx_hdr=0'] if hdr else ['video.mode=sdr']
+    caps_before, zips_before = listing(captures), listing(reports)
+    made_caps, made_zips, lines, ok = set(), set(), [], True
+    try:
+        r = Run('p010' if hdr else 'nv12', fps=60, game_fps=30, sets=sets)
+        try:
+            time.sleep(3)
+            output = r.ipc.user('output')
+            want_depth = 16 if output == 'hdr10' else 8
+            for trigger in ('keypress F9', 'script-message glasir-bug-report'):
+                n0, c0 = r.ipc.user('bug-reports') or 0, r.ipc.user('captures') or 0
+                r.ipc(*trigger.split())
+                deadline = time.time() + 30
+                while (r.ipc.user('bug-reports') or 0) == n0 and time.time() < deadline:
+                    time.sleep(0.25)
+                folder = r.ipc.user('capture') or ''
+                saved = (r.ipc.user('captures') or 0) > c0 and os.path.isdir(folder)
+                new_caps, new_zips = listing(captures) - caps_before - made_caps, listing(reports) - zips_before - made_zips
+                made_caps |= new_caps
+                made_zips |= new_zips
+                names = sorted(os.listdir(folder)) if saved else []
+                reals = [f'f{i:02}.png' for i in range(1, 6)]
+                betweens = [f'between_f{i:02}_f{i + 1:02}.png' for i in range(1, 5)]
+                files_ok = all(n in names for n in reals + betweens)
+                depths = {png_depth(os.path.join(folder, n)) for n in names} if files_ok else set()
+                moving = valid = False
+                if files_ok:
+                    first = png_rgb(os.path.join(folder, reals[0]))
+                    last = png_rgb(os.path.join(folder, reals[-1]))
+                    mid = png_rgb(os.path.join(folder, betweens[1]))
+                    size_ok = first.shape[:2] == (r.height, r.width)
+                    moving = np.abs(first - last).mean() > 2
+                    valid = size_ok and all(x.std() > 15 for x in (first, last, mid))
+                zip_ok, zip_detail = False, 'no new zip'
+                if len(new_zips) == 1:
+                    with zipfile.ZipFile(os.path.join(reports, next(iter(new_zips)))) as z:
+                        inside = set(z.namelist())
+                    base = os.path.basename(folder)
+                    jpgs = [f'{base}/{n[:-4]}.jpg' for n in reals + betweens]
+                    zip_ok = all(j in inside for j in jpgs) and {'glasir.ini', 'logs/glasir.log'} <= inside
+                    zip_detail = (f'{next(iter(new_zips))}: {sum(j in inside for j in jpgs)}/9 JPEGs, glasir.ini '
+                                  f'{"in" if "glasir.ini" in inside else "MISSING"}, logs/glasir.log '
+                                  f'{"in" if "logs/glasir.log" in inside else "MISSING"}')
+                good = saved and files_ok and depths == {want_depth} and moving and valid and zip_ok
+                lines.append(f'{kind} {trigger}: {len(names)} files in {os.path.basename(folder) or "(none)"} '
+                             f'({", ".join(str(d) for d in sorted(depths)) or "?"}-bit, swap chain {output}), real '
+                             f'frames {"move" if moving else "DO NOT move"}, pictures {"valid" if valid else "NOT valid"}'
+                             f'; {zip_detail}: {"ok" if good else "FAIL"}')
+                ok = ok and good
+            code = r.finish()
+        except BaseException:
+            r.finish()
+            raise
+        good = clean_exit(code)
+        lines.append(f'{kind} exit {code}: {"ok" if good else "FAIL"}')
+        ok = ok and good
+
+        # The timed capture: frames, no report.
+        z0 = listing(reports) - zips_before - made_zips
+        r = Run('p010' if hdr else 'nv12', fps=60, game_fps=30, sets=sets, env={'GLASIR_FRAMEGEN_CAPTURE_AFTER': '2'})
+        try:
+            deadline = time.time() + 20
+            while (r.ipc.user('captures') or 0) == 0 and time.time() < deadline:
+                time.sleep(0.25)
+            folder, reports_made = r.ipc.user('capture') or '', r.ipc.user('bug-reports') or 0
+        finally:
+            code = r.finish()
+        new_caps = listing(captures) - caps_before - made_caps
+        made_caps |= new_caps
+        new_zips = listing(reports) - zips_before - made_zips - z0
+        made_zips |= new_zips
+        count = len(os.listdir(folder)) if os.path.isdir(folder) else 0
+        good = count == 9 and reports_made == 0 and not new_zips and clean_exit(code)
+        lines.append(f'{kind} GLASIR_FRAMEGEN_CAPTURE_AFTER=2: {count} files, {reports_made} reports, exit {code}: '
+                     f'{"ok" if good else "FAIL"}')
+        ok = ok and good
+    finally:
+        # Only what this check made: the owner's own captures and reports stay.
+        stamp = re.compile(r'\d{8}-\d{6}-\d{3}(-\d{1,2})?')
+        for name in made_caps:
+            if stamp.fullmatch(name):
+                shutil.rmtree(os.path.join(captures, name), ignore_errors=True)
+        for name in made_zips:
+            if name.startswith('Glasir-bug-report-') and name.endswith('.zip'):
+                os.remove(os.path.join(reports, name))
+        if os.path.isdir(captures) and not os.listdir(captures) and not caps_before:
+            os.rmdir(captures)
+        lines.append(f'{kind}: removed {len(made_caps)} capture folder(s) and {len(made_zips)} zip(s) it made')
+    return ok, lines
+
+
+def check_bug_report(_):
+    ok = True
+    for kind in ('sdr', 'hdr'):
+        good, lines = bug_report_run(kind)
+        for line in lines:
+            print('  ' + line)
+        ok = ok and good
+    return ok
+
+
 CHECKS = {'play': check_play, 'hdr': check_hdr, 'switch': check_switch, 'colours': check_colours,
           'overlay': check_overlay, 'seam': check_seam, 'order': check_order, 'scaling': check_scaling,
           'framegen': check_framegen, 'fg_overlay': check_fg_overlay, 'heap': check_heap, 'dlss5': check_dlss5,
           'dlss5_tune': check_dlss5_tune, 'dlss5_scale': check_dlss5_scale, 'dlss5_look': check_dlss5_look,
           'menu_look': check_menu_look, 'reflex': check_reflex,
-          'vsr': check_vsr, 'rtx': check_rtx, 'nvsr': check_nvsr, 'vfg': check_vfg, 'nvidia_dlss5': check_nvidia_dlss5}
+          'vsr': check_vsr, 'rtx': check_rtx, 'nvsr': check_nvsr, 'vfg': check_vfg, 'nvidia_dlss5': check_nvidia_dlss5,
+          'bug_report': check_bug_report}
 
 
 def main():

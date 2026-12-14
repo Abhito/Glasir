@@ -15,7 +15,8 @@
 //   playing, with the signal (video.mode = auto) or the menu, without a new
 //   window or swap chain;
 // - the card's sound (src/audio/audio_engine.h) in Glasir's own process;
-// - the menu (Tab), toasts, the corner HUD (F7) and the screenshot (s);
+// - the menu (Tab), toasts, the corner HUD (F7), the screenshot (s) and F9's
+//   bug report with the five frames before it (frame_capture.h);
 // - a small IPC server on Glasir's pipe (ipc_server.h) that speaks enough of
 //   mpv's JSON protocol for the tools.
 //
@@ -101,13 +102,14 @@ struct Config {
     std::wstring audio_log;  // logs\audio.log
 
     std::wstring screenshot_dir;
+    std::wstring captures_dir;  // F9's frames: <captures_dir>\<date-time>\ (frame_capture.h)
     std::wstring ipc_pipe;  // \\.\pipe\glasir
     HANDLE quit_event = nullptr;  // set by another Glasir starting: close
 
-    // F9: saves a bug report (no frames: the native engine does not keep
-    // frame generation's frames) and returns what to say. Runs on a thread
-    // of its own.
-    std::function<std::wstring()> bug_report;
+    // F9: saves a bug report with pictures of the frames in frames (a
+    // Captures\<date-time> folder F9 saved first; "" for none, why_none
+    // says why) and returns what to say. Runs on a thread of its own.
+    std::function<std::wstring(const std::wstring &frames, const std::wstring &why_none)> bug_report;
 };
 
 struct Result {

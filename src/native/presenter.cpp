@@ -854,22 +854,26 @@ void Presenter::record_screenshot(const RECT &rect) {
         readback_.Reset();
         return;
     }
-    ID3D12Resource *back = back_[drawn_index_].Get();
-    barrier(back, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    D3D12_TEXTURE_COPY_LOCATION dst{}, src{};
-    dst.pResource = readback_.Get();
-    dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-    dst.PlacedFootprint = readback_fp_;
-    src.pResource = back;
-    src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-    const D3D12_BOX box{UINT(rect.left), UINT(rect.top), 0, UINT(rect.right), UINT(rect.bottom), 1};
-    list_->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
-    barrier(back, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    copy_rect(readback_.Get(), readback_fp_, rect);
     readback_w_ = w;
     readback_h_ = h;
     readback_hdr_ = output_hdr_;
     readback_fence_ = 0;  // set once submitted
     readback_recorded_ = true;
+}
+
+void Presenter::copy_rect(ID3D12Resource *buffer, const D3D12_PLACED_SUBRESOURCE_FOOTPRINT &fp, const RECT &rect) {
+    ID3D12Resource *back = back_[drawn_index_].Get();
+    barrier(back, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    D3D12_TEXTURE_COPY_LOCATION dst{}, src{};
+    dst.pResource = buffer;
+    dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    dst.PlacedFootprint = fp;
+    src.pResource = back;
+    src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    const D3D12_BOX box{UINT(rect.left), UINT(rect.top), 0, UINT(rect.right), UINT(rect.bottom), 1};
+    list_->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
+    barrier(back, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
 }
 
 void Presenter::render_overlay(ImDrawData *menu, ImDrawData *hud, std::recursive_mutex &imgui_m) {
@@ -972,6 +976,13 @@ bool Presenter::draw(const Draw &d) {
         l->DrawInstanced(3, 1, 0, 0);
     }
     if (d.screenshot && picture && !readback_) record_screenshot(d.rect);
+    if (d.capture && picture) {
+        // F9's frames (frame_capture.h): the picture as drawn, before the overlay.
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
+        fp.Footprint = {kBackFormat, UINT(d.rect.right - d.rect.left), UINT(d.rect.bottom - d.rect.top), 1,
+                        d.capture_pitch};
+        copy_rect(d.capture, fp, d.rect);
+    }
     if (d.overlay) composite_ui(0, d.paper_white, nullptr, rtv);
     if (d.hud) composite_ui(1, d.hud_paper, &d.hud_rect, rtv);
     barrier(back, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);

@@ -1046,18 +1046,21 @@ int play_native(const Settings &s, Source &src, const MpvPlan &plan, PictureMode
     }
     if (s.scaling == Settings::Scaling::Cnn || s.scaling == Settings::Scaling::Anime4k)
         log(L"scaling = {} is not in the native engine: FSR 1 scales the picture", scaling_name(s.scaling));
-    c.bug_report = [&dir, &settings_path] {
+    c.captures_dir = dir + L"\\Captures";
+    c.bug_report = [&dir, &settings_path](const std::wstring &frames, const std::wstring &why_none) {
         BugReportInput in;
         in.app_dir = dir;
         in.settings_path = settings_path;
+        in.frames = frames;
         in.how = L"F9 while playing (native engine)";
+        if (frames.empty() && !why_none.empty()) in.extra = L"No frames saved with F9: " + why_none + L"\n";
         std::wstring zip, error;
         if (!save_bug_report(in, zip, error)) {
             log(L"bug report: {}", error);
             return L"Could not save a bug report: " + error;
         }
-        return std::wstring(L"Bug report saved in \"Bug reports\" (no frames: the native engine does not keep "
-                            L"them yet)");
+        return std::wstring(frames.empty() ? L"Bug report saved in \"Bug reports\" (without the frames)"
+                                           : L"Bug report saved in \"Bug reports\", the frames in Captures");
     };
 
     log(L"engine: native; showing {} {}x{} @ {:.3f} fps from \"{}\"", format_name(src.layout.format),

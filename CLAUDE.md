@@ -299,7 +299,10 @@
   window (class `mpv`) without focus; reports go to `Bug reports\`. The zip
   holds JPEG pictures of the F9 frames (`src/app/frame_preview.h`, under
   GitHub's 25 MB for an attachment); the frames themselves stay in
-  `Captures\`.
+  `Captures\`. The native engine saves them itself
+  (`src/native/frame_capture.h`: readback buffers only while armed, PNGs
+  written off the render thread); test with `python tools/native_smoke.py
+  bug_report`.
 - Do not build in a folder under `%TEMP%`: MSBuild does not track headers
   there, so a changed `glasir_version.h` is not recompiled (the exe keeps the
   old version). Use a worktree elsewhere, e.g. next to the repo.
