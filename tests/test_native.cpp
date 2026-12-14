@@ -7,13 +7,14 @@
 // the scaler's steps (scaler_d3d12.h), NVIDIA's scaling and RTX Video HDR's
 // plan (island_scaler.h), Picture with RTX HDR for SDR, the glasir.ini words
 // of Reflex, NVIDIA's models and the scaling; and glasir.ini's engine.backend
-// and video.enhance_before_upscale.
+// and video.enhance_before_upscale; [dlss5]'s tuning keys.
 #include <windows.h>
 
 #include <cmath>
 #include <cstdio>
 #include <string>
 
+#include "dlss5_stage.h"
 #include "frame_slot.h"
 #include "island_scaler.h"
 #include "native_util.h"
@@ -359,6 +360,37 @@ int main() {
     expect(apply_override(s, L"video.enhance_before_upscale=1", error) && s.enhance_before_upscale,
            "video.enhance_before_upscale=1");
     expect(!apply_override(s, L"video.enhance_before_upscale=maybe", error), "video.enhance_before_upscale=maybe is refused");
+    // [dlss5] intensity, preset, hdr_white_nits (native engine): defaults as before, not in the default file.
+    {
+        Settings d;
+        expect(d.dlss5_intensity == 100 && d.dlss5_preset == 0 && d.dlss5_white_nits == 515,
+               "dlss5 tuning defaults: 100 %, preset default, 515 nits");
+        const std::string text = default_settings_text();
+        expect(text.find("intensity") == std::string::npos && text.find("hdr_white_nits") == std::string::npos &&
+                   text.find("preset") == std::string::npos,
+               "dlss5 tuning is not in the default glasir.ini");
+        expect(apply_override(d, L"dlss5.intensity=40", error) && d.dlss5_intensity == 40, "dlss5.intensity=40");
+        expect(apply_override(d, L"dlss5.intensity=75%", error) && d.dlss5_intensity == 75, "dlss5.intensity=75%");
+        expect(apply_override(d, L"dlss5.intensity=0", error) && d.dlss5_intensity == 0, "dlss5.intensity=0");
+        expect(!apply_override(d, L"dlss5.intensity=101", error) && d.dlss5_intensity == 0,
+               "dlss5.intensity=101 is refused");
+        expect(apply_override(d, L"dlss5.preset=1", error) && d.dlss5_preset == 1, "dlss5.preset=1");
+        expect(apply_override(d, L"dlss5.preset=Default", error) && d.dlss5_preset == 0, "dlss5.preset=Default");
+        expect(!apply_override(d, L"dlss5.preset=2", error) && d.dlss5_preset == 0,
+               "dlss5.preset=2 is refused (the runtime gives preset 0's picture)");
+        expect(std::wstring(dlss5_preset_name(1)) == L"1" && std::wstring(dlss5_preset_name(0)) == L"default",
+               "dlss5_preset_name");
+        expect(apply_override(d, L"dlss5.hdr_white_nits=300", error) && d.dlss5_white_nits == 300,
+               "dlss5.hdr_white_nits=300");
+        expect(!apply_override(d, L"dlss5.hdr_white_nits=100", error) && !apply_override(d, L"dlss5.hdr_white_nits=2000", error) &&
+                   d.dlss5_white_nits == 300,
+               "dlss5.hdr_white_nits out of 203-1000 is refused");
+        Dlss5Tuning t;
+        expect(t.intensity == 1.0f && t.preset == 0 && t.white_nits == 515.0f && t == Dlss5Tuning{},
+               "Dlss5Tuning defaults are the stage's before tuning");
+        t.white_nits = 300;
+        expect(!(t == Dlss5Tuning{}), "Dlss5Tuning: another white point differs");
+    }
     Settings peeked;
     expect(peek_settings(L"C:\\nonexistent-glasir-dir\\glasir.ini", {L"engine.backend=native", L"bad"}, peeked) &&
                peeked.engine == Settings::Engine::Native && GetFileAttributesW(L"C:\\nonexistent-glasir-dir") ==

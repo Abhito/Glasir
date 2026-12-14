@@ -29,9 +29,6 @@ constexpr D3D12_RESOURCE_STATES kSrv = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RES
 constexpr D3D12_RESOURCE_STATES kUav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 constexpr UINT kDescriptorsPerDispatch = 5;  // t0-t3, u0
 constexpr UINT kDispatchRing = 512;          // a ring: more than the dispatches of the frames in flight
-// HDR10: the nits that become the proxy's 1.0 before the shoulder. RenoDX-DLSS5's
-// legacy codec default (203 nits diffuse white times its paper-white scale 2.5375).
-constexpr float kProxyWhiteNits = 203.0f * 2.5375f;
 
 // The runtime and the relay: loaded once in the process and never unloaded
 // (NGX keeps state of its own until the process ends).
@@ -156,6 +153,16 @@ UINT groups(UINT n, UINT g) { return (n + g - 1) / g; }
 }  // namespace
 
 Dlss5Stage::~Dlss5Stage() { shutdown(); }
+
+void Dlss5Stage::set_tuning(const Dlss5Tuning &t) {
+    intensity_ = std::clamp(t.intensity, 0.0f, 1.0f);
+    white_nits_ = std::clamp(t.white_nits, 80.0f, 10000.0f);
+    const UINT preset = UINT(std::clamp(t.preset, 0, 1));
+    if (preset != preset_) {
+        preset_ = preset;
+        failed_w_ = failed_h_ = 0;  // another preset may start where this one could not
+    }
+}
 
 bool Dlss5Stage::init(ID3D12Device *device, std::string &why) {
     failure_.clear();
@@ -341,7 +348,7 @@ bool Dlss5Stage::make(Gpu &gpu, UINT w, UINT h, Encoding e, std::string &why) {
     params_.Set("DLSSNR.Upscaling", 0u);
     params_.Set("DLSSNR.Scale", 1.0f);
     params_.Set("DLSSNR.ScalingRatio", 1.0f);
-    params_.Set("DLSSNR.Hint.Render.Preset", 0u);
+    params_.Set("DLSSNR.Hint.Render.Preset", preset_);
     params_.Set("PerfQualityValue", 0);
     params_.Set("DLSS.Feature.Create.Flags", 0);
     const double t0 = now_seconds();
@@ -357,8 +364,10 @@ bool Dlss5Stage::make(Gpu &gpu, UINT w, UINT h, Encoding e, std::string &why) {
     w_ = w;
     h_ = h;
     encoding_ = e;
+    made_preset_ = preset_;
     reset_ = true;
-    log(L"native: DLSS 5 at {}x{} ({}), started in {:.0f} ms", w, h, widen(input_way()), (now_seconds() - t0) * 1000);
+    log(L"native: DLSS 5 at {}x{} ({}, preset {}), started in {:.0f} ms", w, h, widen(input_way()), preset_,
+        (now_seconds() - t0) * 1000);
     return true;
 }
 
@@ -398,7 +407,7 @@ void Dlss5Stage::dispatch(ID3D12GraphicsCommandList *l, ID3D12PipelineState *pso
 void Dlss5Stage::motion(ID3D12GraphicsCommandList *l, const FrameDesc &source, bool pq_source, bool reset) {
     Texture *cur = luma_[cur_], *prev = luma_[cur_ ^ 1];
     Constants c{};
-    c.white_nits = kProxyWhiteNits;
+    c.white_nits = white_nits_;
     // Level 0 (half size) from the picture, then each from the one before.
     to(l, cur[0], kUav);
     {
@@ -486,7 +495,8 @@ void Dlss5Stage::motion(ID3D12GraphicsCommandList *l, const FrameDesc &source, b
 FrameDesc Dlss5Stage::record(const StageFrame &f) {
     if (!active() || !f.input) return f.input;
     Gpu &gpu = *f.gpu;
-    if (f.input.width != w_ || f.input.height != h_ || f.input.encoding != encoding_ || !feature_) {
+    if (f.input.width != w_ || f.input.height != h_ || f.input.encoding != encoding_ || !feature_ ||
+        made_preset_ != preset_) {
         if (f.input.width == failed_w_ && f.input.height == failed_h_) return f.input;
         std::string why;
         if (!make(gpu, f.input.width, f.input.height, f.input.encoding, why)) {
@@ -513,7 +523,7 @@ FrameDesc Dlss5Stage::record(const StageFrame &f) {
         c.size[0] = w_;
         c.size[1] = h_;
         c.mode = 1;
-        c.white_nits = kProxyWhiteNits;
+        c.white_nits = white_nits_;
         dispatch(l, encode_pso_.Get(), srv, proxy_.r.Get(), c, 16);
         to(l, proxy_, kSrv);
     }
@@ -549,7 +559,7 @@ FrameDesc Dlss5Stage::record(const StageFrame &f) {
     params_.Set("DLSSNR.MVecScaleY", 1.0f);
     params_.Set("DLSSNR.Enabled", 1u);
     params_.Set("DLSSNR.Reset", reset ? 1u : 0u);
-    params_.Set("DLSSNR.Intensity", 1.0f);
+    params_.Set("DLSSNR.Intensity", intensity_);
     params_.Set("DLSSNR.DepthInverted", 0);
     DWORD code = 0;
     const ngx::Result r = guarded_evaluate(l, feature_, &params_, &code);
@@ -579,7 +589,7 @@ FrameDesc Dlss5Stage::record(const StageFrame &f) {
         c.size[0] = w_;
         c.size[1] = h_;
         c.mode = 1;
-        c.white_nits = kProxyWhiteNits;
+        c.white_nits = white_nits_;
         dispatch(l, decode_pso_.Get(), srv, out_.r.Get(), c, 16);
         to(l, neural_, kUav);
     }

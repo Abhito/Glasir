@@ -181,6 +181,19 @@ bool apply(Settings &s, const std::wstring &section, const std::wstring &key, co
         else if (l == L"on" || l == L"1") s.dlss5 = Settings::Dlss5::On;
         else if (l == L"off" || l == L"0") s.dlss5 = Settings::Dlss5::Off;
         else return bad(L"auto, on or off");
+    } else if (name == L"dlss5.intensity") {
+        std::wstring l = lower(value);
+        if (!l.empty() && l.back() == L'%') l.pop_back();
+        if (!parse_int(l, 0, 100, n)) return bad(L"0 to 100 (%)");
+        s.dlss5_intensity = int(n);
+    } else if (name == L"dlss5.preset") {
+        const std::wstring l = lower(value);
+        if (l == L"default" || l == L"0") s.dlss5_preset = 0;
+        else if (l == L"1") s.dlss5_preset = 1;
+        else return bad(L"default or 1");
+    } else if (name == L"dlss5.hdr_white_nits") {
+        if (!parse_int(value, 203, 1000, n)) return bad(L"203 to 1000");
+        s.dlss5_white_nits = int(n);
     } else if (name == L"audio.enabled") {
         if (!parse_bool(value, b)) return bad(L"1 or 0");
         s.audio = b;
@@ -257,6 +270,8 @@ const wchar_t *scaling_quality_name(int quality) {
 }
 
 std::wstring scale_to_name(int scale_to) { return scale_to > 0 ? std::to_wstring(scale_to) : L"screen"; }
+
+const wchar_t *dlss5_preset_name(int preset) { return preset == 1 ? L"1" : L"default"; }
 
 const wchar_t *sharpen_name(int sharpen) {
     return sharpen >= 3 ? L"high" : sharpen == 2 ? L"medium" : sharpen == 1 ? L"low" : L"off";

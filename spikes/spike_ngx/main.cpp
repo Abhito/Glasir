@@ -6,7 +6,7 @@
 //
 //   spike_ngx.exe [--engine DIR] [--size WxH] [--frames N] [--adapter NAME]
 //                 [--seq DIR] [--relay PATH|none] [--format rgba8|rgb10a2|rgba16f]
-//                 [--save DIR]
+//                 [--save DIR] [--preset N] [--intensity X]
 //
 // The contract (RenoDX-DLSS5's dlssnr.hpp, MIT, and dlss5mgr's ScreenNative):
 // nvngx_dlssnr.dll's own exports, called from a module named nvngx.dll
@@ -18,6 +18,8 @@
 //
 // --format: what Color and Output are (the phase 3 probe: whether the
 // runtime takes a 10-bit or a half-float picture, or RGBA8 only).
+// --preset: DLSSNR.Hint.Render.Preset at create (which the runtime takes);
+// --intensity: DLSSNR.Intensity at each evaluate (0..1; whether it is honoured).
 //
 // Prints the runtime's answers, the median GPU time of the evaluate, whether
 // the output is a real picture that differs from the input, and exits 0 only
@@ -89,7 +91,7 @@ ngx::Result guarded_evaluate(ID3D12GraphicsCommandList *l, ngx::Handle *h, ngx::
     }
 }
 
-void set_create(ngx::Parameter *p, UINT w, UINT h) {
+void set_create(ngx::Parameter *p, UINT w, UINT h, unsigned preset) {
     p->Reset();
     p->Set("CreationNodeMask", 1u);
     p->Set("VisibilityNodeMask", 1u);
@@ -108,13 +110,13 @@ void set_create(ngx::Parameter *p, UINT w, UINT h) {
     p->Set("DLSSNR.Upscaling", 0u);
     p->Set("DLSSNR.Scale", 1.0f);
     p->Set("DLSSNR.ScalingRatio", 1.0f);
-    p->Set("DLSSNR.Hint.Render.Preset", 0u);
+    p->Set("DLSSNR.Hint.Render.Preset", preset);
     p->Set("PerfQualityValue", 0);
     p->Set("DLSS.Feature.Create.Flags", 0);
 }
 
 void set_evaluate(ngx::Parameter *p, ID3D12Resource *color, ID3D12Resource *output, ID3D12Resource *motion, UINT w,
-                  UINT h, bool reset) {
+                  UINT h, bool reset, float intensity) {
     p->Reset();
     p->Set("DLSSNR.Color", color);
     p->Set("DLSSNR.Output", output);
@@ -136,7 +138,7 @@ void set_evaluate(ngx::Parameter *p, ID3D12Resource *color, ID3D12Resource *outp
     p->Set("DLSSNR.MVecScaleY", 1.0f);
     p->Set("DLSSNR.Enabled", 1u);
     p->Set("DLSSNR.Reset", reset ? 1u : 0u);
-    p->Set("DLSSNR.Intensity", 1.0f);
+    p->Set("DLSSNR.Intensity", intensity);
     p->Set("DLSSNR.DepthInverted", 0);
 }
 
@@ -246,6 +248,8 @@ int wmain(int argc, wchar_t **argv) {
     UINT w = 2560, h = 1440;
     int frames = 300;
     Fmt fmt = Fmt::Rgba8;
+    unsigned preset = 0;
+    float intensity = 1.0f;
     std::wstring relay_path;  // default: ngxhost\nvngx.dll beside the exe; "none" calls the runtime from the exe
     for (int i = 1; i < argc; ++i) {
         const std::wstring a = argv[i];
@@ -256,12 +260,14 @@ int wmain(int argc, wchar_t **argv) {
         else if (a == L"--frames" && i + 1 < argc) frames = std::max(20, _wtoi(argv[++i]));
         else if (a == L"--save" && i + 1 < argc) save_dir = argv[++i];
         else if (a == L"--relay" && i + 1 < argc) relay_path = argv[++i];
+        else if (a == L"--preset" && i + 1 < argc) preset = unsigned(_wtoi(argv[++i]));
+        else if (a == L"--intensity" && i + 1 < argc) intensity = float(_wtof(argv[++i]));
         else if (a == L"--format" && i + 1 < argc) {
             const std::wstring f = argv[++i];
             fmt = f == L"rgb10a2" ? Fmt::Rgb10a2 : f == L"rgba16f" ? Fmt::Rgba16f : Fmt::Rgba8;
         } else {
             fwprintf(stderr, L"usage: spike_ngx.exe [--engine DIR] [--size WxH] [--frames N] [--adapter NAME] [--seq DIR] "
-                             L"[--relay PATH|none] [--format rgba8|rgb10a2|rgba16f] [--save DIR]\n");
+                             L"[--relay PATH|none] [--format rgba8|rgb10a2|rgba16f] [--save DIR] [--preset N] [--intensity X]\n");
             return 2;
         }
     }
@@ -272,7 +278,8 @@ int wmain(int argc, wchar_t **argv) {
     if (!adapter) return fprintf(stderr, "no GPU\n"), 1;
     Dx12 dx;
     dx.open(adapter.Get());
-    printf("GPU: %s, picture %ux%u %s, %d frames, no NGX core, no SDK\n", narrow(gpu).c_str(), w, h, fmt_name, frames);
+    printf("GPU: %s, picture %ux%u %s, %d frames, preset %u, intensity %.2f, no NGX core, no SDK\n", narrow(gpu).c_str(),
+           w, h, fmt_name, frames, preset, intensity);
 
     wchar_t temp[MAX_PATH];
     GetTempPathW(MAX_PATH, temp);
@@ -352,7 +359,7 @@ int wmain(int argc, wchar_t **argv) {
     keep.clear();
 
     ngx::Parameters params;
-    set_create(&params, w, h);
+    set_create(&params, w, h, preset);
     ngx::Handle *feature = nullptr;
     DWORD fault = 0;
     t0 = now_ms();
@@ -367,7 +374,7 @@ int wmain(int argc, wchar_t **argv) {
     int failures = 0;
     for (int f = 0; f < frames; ++f) {
         ID3D12Resource *in = color[f % color.size()].Get();
-        set_evaluate(&params, in, output.Get(), motion.Get(), w, h, f == 0);
+        set_evaluate(&params, in, output.Get(), motion.Get(), w, h, f == 0, intensity);
         const double start = now_ms();
         dx.stamp(0);
         DWORD code = 0;

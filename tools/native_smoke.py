@@ -10,8 +10,9 @@ PrintWindow, never a copy of the screen.
 
     python tools/native_smoke.py                  # all of them
     python tools/native_smoke.py play colours     # some: play, hdr, switch, overlay, colours,
-                                                  # seam, order, scaling, framegen, heap, dlss5,
-                                                  # reflex, vsr, rtx, nvsr, vfg, nvidia_dlss5
+                                                  # seam, order, scaling, framegen, fg_overlay, heap,
+                                                  # dlss5, dlss5_tune, reflex, vsr, rtx, nvsr, vfg,
+                                                  # nvidia_dlss5
 
 DLSS 5 is off in every check but dlss5 ([dlss5] enabled = auto would switch
 it on with an RTX GPU and change the pictures the others compare).
@@ -40,6 +41,11 @@ framegen  fg_interp 2x on a 30 fps source with dedup: about 60 frames shown a
           second, every other one made in between; F8 switches it off and on
           while playing; 3x and 4x (provided as is, not recommended: as many
           as hold, at least 2x); the time between presents; clean exit
+fg_overlay
+          the overlay adds no presents of its own while the video moves: 2x
+          frame generation on a 30 fps source shows ~60 a second with the menu
+          open and with the HUD on (it was ~90: the overlay's frames went out
+          between the video's), frame generation off ~30 with the menu open
 heap      the Direct3D 12 debug layer with GPU-based validation on
           (GLASIR_D3D12_DEBUG=2, its messages in glasir.log): the menu open over a moving picture that FSR 1
           scales, frame generation off (the overlay drawn into a list the
@@ -52,6 +58,13 @@ dlss5     DLSS 5 (needs an RTX GPU and engine\nvngx_dlssnr.dll): on a still
           source (~60 shown); the motion vectors of a pan (GLASIR_DLSS5_MV_LOG);
           the SDR pan with the Direct3D 12 debug layer on (GLASIR_D3D12_DEBUG=1):
           no errors; clean exit
+dlss5_tune
+          DLSS 5's tuning over IPC on a still picture (dedup's keepalives: it is
+          made again with each change): intensity 0 is F6 off's picture, 50 about
+          half of 100's change; preset 1 makes the feature again, and back; the
+          HDR white point changes the HDR picture, its highlights kept; the
+          preset is kept in glasir.ini at once, intensity and the white point
+          at the end (glasir.ini is put back after)
 reflex    NVIDIA Reflex (an NVIDIA GPU; skipped elsewhere): started as boost,
           then off, on, boost and off again over IPC while 2x frame generation
           runs; the driver's word follows; still ~60 shown; clean exit
@@ -135,7 +148,8 @@ class Ipc:
 
 BASELINE = ['video.scaling=mpv', 'video.scaling_quality=medium', 'video.sharpen=off', 'video.scale_to=screen',
             'video.rtx_hdr=0', 'video.low_latency=off', 'framegen.method=glasir', 'framegen.nvidia_quality=auto',
-            'video.enhance_before_upscale=0']
+            'video.enhance_before_upscale=0', 'dlss5.intensity=100', 'dlss5.preset=default',
+            'dlss5.hdr_white_nits=515']
 
 
 class Run:
@@ -663,6 +677,42 @@ def check_framegen(_):
     return good
 
 
+def check_fg_overlay(_):
+    r = Run('nv12', fps=60, game_fps=30, sets=['video.mode=sdr', 'frames.dedup=1', 'framegen.enabled=1',
+                                               'framegen.multiplier=2'])
+    time.sleep(3)
+    base = shown_per_second(r, 3)
+    r.ipc('keypress', 'TAB')
+    time.sleep(1.0)
+    f0 = r.ipc.user('menu-frames') or 0
+    menu = shown_per_second(r, 4)
+    f1 = r.ipc.user('menu-frames') or 0
+    r.ipc('keypress', 'TAB')
+    time.sleep(2.5)  # past the menu
+    r.ipc('keypress', 'F7')
+    time.sleep(2.5)  # past the "HUD on" toast
+    hud = shown_per_second(r, 4)
+    hud_frames = r.ipc.user('hud-frames') or 0
+    r.ipc('keypress', 'F7')
+    time.sleep(2.5)
+    r.ipc('keypress', 'F8')
+    off_state = wait_for(r, 'framegen', 'off')
+    time.sleep(2.5)  # past the toast
+    r.ipc('keypress', 'TAB')
+    time.sleep(1.0)
+    off_menu = shown_per_second(r, 3)
+    r.ipc('keypress', 'TAB')
+    code = r.finish()
+    menu_rate = (f1 - f0) / 4
+    for name, m in (('2x', base), ('2x, menu open', menu), ('2x, HUD on', hud), ('frame generation off, menu open', off_menu)):
+        print(f'  {name}: {m[0]:.1f} shown a second ({m[2]:.1f} new, {m[1]:.1f} made in between)')
+    good = (all(55 <= m[0] <= 65 and abs(m[1] - 30) < 4 for m in (base, menu, hud)) and off_state and
+            26 <= off_menu[0] <= 34 and off_menu[1] < 0.5 and menu_rate > 40 and hud_frames >= 2 and clean_exit(code))
+    print(f'  menu built {menu_rate:.0f} times a second while open, HUD drawn on {hud_frames} frames; exit {code}: '
+          f'{"ok" if good else "FAIL"}')
+    return good
+
+
 def check_heap(_):
     # A moving 640x360 picture that FSR 1 scales to 1280x720 (the scaler binds
     # its own heap in the list the overlay is then drawn into), frame
@@ -844,6 +894,131 @@ def dlss5_moving(kind, debug=False):
 def check_dlss5(_):
     results = [dlss5_still('sdr'), dlss5_still('hdr'), dlss5_moving('sdr', debug=True), dlss5_moving('hdr')]
     return all(results)
+
+
+def ini_dlss5():
+    """glasir.ini's [dlss5] keys, as written."""
+    out, section = {}, ''
+    path = os.path.join(APP, 'glasir.ini')
+    if not os.path.exists(path):
+        return out
+    with open(path, encoding='utf-8-sig', errors='replace') as f:
+        for line in f:
+            line = line.strip()
+            if line.startswith('['):
+                section = line.strip('[]').lower()
+            elif section == 'dlss5' and '=' in line and not line.startswith(';'):
+                k, v = line.split('=', 1)
+                out[k.strip()] = v.strip()
+    return out
+
+
+def dlss5_tune_sdr():
+    r = Run('nv12', size='1280x720', sets=['video.mode=sdr', 'frames.dedup=1', 'framegen.enabled=0',
+                                           'dlss5.enabled=on'],
+            source=SOFT_STILL.format(size='1280x720'), vf='scale=out_color_matrix=bt709:out_range=tv')
+    time.sleep(1.5)
+    r.ipc('set_property', 'geometry', '1280x720')
+    on_state = wait_for(r, 'dlss5', 'on', 10)
+    time.sleep(2.0)
+    full = take_screenshot(r)
+    shots, runs = {}, {}
+    for v in (0, 50):
+        before = r.ipc.user('stage-runs') or 0
+        r.ipc('script-message', 'glasir-dlss5-intensity', str(v))
+        time.sleep(1.0)
+        runs[v] = (r.ipc.user('stage-runs') or 0) - before
+        shots[v] = take_screenshot(r)
+    intensity = r.ipc.user('dlss5-intensity')
+    r.ipc('script-message', 'glasir-dlss5-intensity', '100')
+    time.sleep(0.5)
+    r.ipc('keypress', 'F6')
+    wait_for(r, 'dlss5', 'off')
+    time.sleep(2.5)  # past the toast
+    off = take_screenshot(r)
+    r.ipc('keypress', 'F6')
+    wait_for(r, 'dlss5', 'on')
+    time.sleep(1.5)
+    # Preset 1: the feature made again (a second or so the first time), and back.
+    r0 = r.ipc.user('dlss5-resets') or 0
+    r.ipc('script-message', 'glasir-dlss5-preset', '1')
+    p1 = wait_for(r, 'dlss5-preset-now', 1, 15)
+    time.sleep(1.0)
+    alt = take_screenshot(r)
+    ini_after_preset = ini_dlss5()
+    r1 = r.ipc.user('dlss5-resets') or 0
+    r.ipc('script-message', 'glasir-dlss5-preset', 'default')
+    p0 = wait_for(r, 'dlss5-preset-now', 0, 15)
+    time.sleep(1.0)
+    back = take_screenshot(r)
+    state = r.ipc.user('dlss5')
+    r.ipc('script-message', 'glasir-dlss5-intensity', '70')  # kept in glasir.ini at the end
+    time.sleep(0.3)
+    code = r.finish()
+    ini_end = ini_dlss5()
+    if any(x is None for x in (full, off, alt, back, shots[0], shots[50])):
+        print('  sdr: a screenshot is missing: FAIL')
+        return False
+    d100, d0, d50 = (float(np.abs(x - off).mean()) for x in (full, shots[0], shots[50]))
+    d_alt, d_back = float(np.abs(alt - full).mean()), float(np.abs(back - full).mean())
+    good = on_state and intensity == 50 and d100 > 0.5 and d0 < 0.15 and \
+        0.3 * d100 < d50 < 0.75 * d100 and all(runs[v] >= 1 for v in runs) and p1 and p0 and r1 > r0 and \
+        d_alt > 0.05 and d_back < 0.15 and state == 'on' and ini_after_preset.get('preset') == '1' and \
+        ini_end.get('preset') == 'default' and ini_end.get('intensity') == '70' and clean_exit(code)
+    print(f'  sdr still, against F6 off (mean |diff|): intensity 100 {d100:.2f}, 50 {d50:.2f}, 0 {d0:.3f}; the still '
+          f'made again for each change ({runs} stage runs); preset 1 made {"" if p1 else "NOT "}(history resets '
+          f'{r0} -> {r1}), its picture vs preset 0 {d_alt:.2f}, back to default {"" if p0 else "NOT "}({d_back:.3f}); '
+          f'glasir.ini [dlss5] after preset 1 {ini_after_preset}, at the end {ini_end}; exit {code}: '
+          f'{"ok" if good else "FAIL"}')
+    return good
+
+
+def dlss5_tune_hdr():
+    r = Run('p010', size='1280x720', sets=['video.mode=hdr', 'video.rtx_hdr=0', 'frames.dedup=1',
+                                           'framegen.enabled=0', 'dlss5.enabled=on'],
+            source=SOFT_STILL.format(size='1280x720'), vf=HDR10_MASTER)
+    time.sleep(1.5)
+    r.ipc('set_property', 'geometry', '1280x720')
+    on_state = wait_for(r, 'dlss5', 'on', 10)
+    time.sleep(2.0)
+    shots = {515: take_screenshot(r)}
+    for nits in (300, 1000):
+        r.ipc('script-message', 'glasir-dlss5-white', str(nits))
+        time.sleep(1.0)
+        shots[nits] = take_screenshot(r)
+    white = r.ipc.user('dlss5-white-nits')
+    r.ipc('keypress', 'F6')
+    wait_for(r, 'dlss5', 'off')
+    time.sleep(2.5)
+    off = take_screenshot(r)
+    code = r.finish()
+    ini_end = ini_dlss5()
+    if off is None or any(v is None for v in shots.values()):
+        print('  hdr: a screenshot is missing: FAIL')
+        return False
+    d = {k: float(np.abs(v - off).mean()) for k, v in shots.items()}
+    moved = float(np.abs(shots[300] - shots[1000]).mean())
+    loff = luma_levels(off, True)
+    kept = all(all(abs(a - b) <= max(6.0, 0.05 * b) for a, b in zip(luma_levels(v, True)[1:], loff[1:]))
+               for v in shots.values())
+    good = (on_state and white == 1000 and moved > 0.1 and all(0.2 < v < 12 for v in d.values()) and kept and
+            ini_end.get('hdr_white_nits') == '1000' and clean_exit(code))
+    print(f'  hdr still, against F6 off (mean |diff|, tone-mapped): white 515 {d[515]:.2f}, 300 {d[300]:.2f}, 1000 '
+          f'{d[1000]:.2f}; 300 vs 1000 {moved:.2f}; levels kept {kept}; glasir.ini [dlss5] at the end {ini_end}; '
+          f'exit {code}: {"ok" if good else "FAIL"}')
+    return good
+
+
+def check_dlss5_tune(_):
+    # The checks switch glasir.ini's [dlss5] keys: the file is put back as it was.
+    path = os.path.join(APP, 'glasir.ini')
+    saved = open(path, 'rb').read() if os.path.exists(path) else None
+    try:
+        return all([dlss5_tune_sdr(), dlss5_tune_hdr()])
+    finally:
+        if saved is not None:
+            with open(path, 'wb') as f:
+                f.write(saved)
 
 
 def shown_per_second(r, seconds):
@@ -1130,7 +1305,8 @@ def check_nvidia_dlss5(_):
 
 CHECKS = {'play': check_play, 'hdr': check_hdr, 'switch': check_switch, 'colours': check_colours,
           'overlay': check_overlay, 'seam': check_seam, 'order': check_order, 'scaling': check_scaling,
-          'framegen': check_framegen, 'heap': check_heap, 'dlss5': check_dlss5, 'reflex': check_reflex,
+          'framegen': check_framegen, 'fg_overlay': check_fg_overlay, 'heap': check_heap, 'dlss5': check_dlss5,
+          'dlss5_tune': check_dlss5_tune, 'reflex': check_reflex,
           'vsr': check_vsr, 'rtx': check_rtx, 'nvsr': check_nvsr, 'vfg': check_vfg, 'nvidia_dlss5': check_nvidia_dlss5}
 
 

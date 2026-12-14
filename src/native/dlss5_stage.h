@@ -27,6 +27,15 @@
 //   scaling keeps it.
 // - GPU time: timestamps around the motion vectors, the evaluate and the
 //   decode (gpu_timer.h), for the log, the HUD and IPC.
+// - Tuning (Dlss5Tuning: glasir.ini [dlss5] intensity, preset,
+//   hdr_white_nits; the menu, IPC): DLSSNR.Intensity goes with every
+//   evaluate (the runtime blends: 0 gives the picture back unchanged, 1 is
+//   the model's own), the white point with every encode and decode; neither
+//   makes anything again. DLSSNR.Hint.Render.Preset is the feature's own:
+//   another one makes it again (and its history starts again). On driver
+//   621.40 / the runtime setup downloads, presets 0 and 1 are two models;
+//   2 to 255 are taken and give preset 0's picture to the byte (spike_ngx
+//   --preset, 2026-12-13), so only 0 and 1 are offered.
 #pragma once
 #include "d3d12_util.h"
 #include "gpu_timer.h"
@@ -39,6 +48,17 @@
 namespace glasir::native {
 
 using Microsoft::WRL::ComPtr;
+
+// DLSS 5's settings a player tunes (glasir.ini [dlss5]); the defaults are what it did before they existed.
+struct Dlss5Tuning {
+    static constexpr float kDefaultWhiteNits = 515.0f;  // RenoDX-DLSS5's legacy codec: 203 x 2.5375 (515.1)
+    float intensity = 1.0f;                  // DLSSNR.Intensity, 0..1
+    int preset = 0;                          // DLSSNR.Hint.Render.Preset: 0 default, 1 the other model
+    float white_nits = kDefaultWhiteNits;    // HDR10: the nits that become the proxy's 1.0 (dlss5.hlsl)
+    bool operator==(const Dlss5Tuning &o) const {
+        return intensity == o.intensity && preset == o.preset && white_nits == o.white_nits;
+    }
+};
 
 class Dlss5Stage final : public IEnhancer {
 public:
@@ -61,6 +81,10 @@ public:
         enabled_ = on;
     }
     bool enabled() const { return enabled_; }
+    // Intensity and the white point from the next frame; another preset makes the feature again there.
+    void set_tuning(const Dlss5Tuning &t);
+    // The preset the feature was made with; -1 while there is none.
+    int preset_now() const { return feature_ ? int(made_preset_) : -1; }
     // Runs: the runtime started, it has not stopped, and the feature could be
     // made at the size it is given now (a size it failed at is not tried again
     // until the size changes; failure() says why).
@@ -137,6 +161,8 @@ private:
     UINT w_ = 0, h_ = 0;
     UINT failed_w_ = 0, failed_h_ = 0;
     Encoding encoding_ = Encoding::Sdr;
+    float intensity_ = 1.0f, white_nits_ = Dlss5Tuning::kDefaultWhiteNits;
+    UINT preset_ = 0, made_preset_ = 0;
     bool enabled_ = false, ok_ = false, broken_ = false, reset_ = true;
     UINT64 evaluates_ = 0, resets_ = 0, failures_ = 0;
     std::string failure_;

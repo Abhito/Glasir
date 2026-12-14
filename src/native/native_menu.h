@@ -46,6 +46,9 @@ struct MenuModel {
     bool dlss5 = false;            // switched on
     std::string dlss5_state;       // on, unavailable, off
     std::string dlss5_why;         // why unavailable (words)
+    int dlss5_intensity = 100;     // %
+    int dlss5_preset = 0;          // 0 default, 1 the other model
+    int dlss5_white = 515;         // HDR10: the nits that become the model's white
     bool framegen = false;         // switched on
     bool framegen_available = true;
     std::string framegen_state;    // on, paused, unavailable, off
@@ -76,6 +79,7 @@ struct MenuChanges {
     std::optional<int> sharpen;
     std::optional<int> scale_to;  // 0 off, else a height
     std::optional<bool> enhance_first, framegen, dlss5;
+    std::optional<int> dlss5_intensity, dlss5_preset, dlss5_white;
     std::optional<int> multiplier;
     bool close = false, quit = false;
 };

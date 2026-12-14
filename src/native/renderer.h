@@ -16,6 +16,13 @@
 //   Upscale -> Enhance, or Enhance -> Upscale; the enhancer is DLSS 5,
 //   dlss5_stage.h), timed on the GPU, and the result kept. A redraw of the
 //   overlay presents the kept picture again: no stage runs;
+// - the overlay (menu, toasts, HUD) goes out with the next frame of the
+//   video, new or made in between: a new overlay frame is presented on its
+//   own only while the video is idle (no frame of it presented for 1.5
+//   intervals of the source, 45 to 100 ms: a still picture, a paused game).
+//   Presenting it between the video's frames would add presents (2x frame
+//   generation's 60 became ~90 with the menu open). A resize, a new swap
+//   chain output, the first frame and a screenshot present at once;
 // - frame generation (fg_interp_stage.h) on: for each new frame that
 //   follows the one before at the source's rate, m - 1 frames in between
 //   and then the real frame, a step of interval / m apart (pacing.h), the
@@ -107,6 +114,7 @@ struct RenderSettings {
     int nvidia_quality = 3;        // its model: 0 low, 1 medium, 2 high, 3 auto
     bool enhance_first = false;  // [video] enhance_before_upscale
     bool dlss5 = false;          // DLSS 5 switched on (F6, the menu, [dlss5] enabled)
+    Dlss5Tuning dlss5_tuning;    // [dlss5] intensity, preset, hdr_white_nits
     bool framegen = true;
     int multiplier = 2;
     bool framegen_fast = false;
@@ -149,6 +157,7 @@ struct RenderStatus {
     std::string dlss5_way;              // "R10G10B10A2" or "PQ proxy"
     UINT dlss5_w = 0, dlss5_h = 0;      // the size it runs at
     UINT64 dlss5_evaluates = 0, dlss5_resets = 0;
+    int dlss5_preset_now = -1;          // the preset its feature was made with (-1: none made)
     // GPU time (ms, median of the last second's frames): DLSS 5 (all of it,
     // its motion vectors, its evaluate), the scaling, and the stages together
     // (-1 for the last two while NVIDIA's scaling or RTX Video HDR runs).
@@ -187,7 +196,11 @@ private:
     bool process(Presenter::Upload &upload);
     void start_schedule(double now, double interval, int m);
     bool prepare_next(double now);
-    bool draw(const FrameDesc &picture);
+    // video: a frame of the video (new, made in between, or made again), not the overlay's alone.
+    bool draw(const FrameDesc &picture, bool video = true);
+    // No frame of the video presented for a while (1.5 of the source's intervals, 45-100 ms).
+    double idle_after() const;
+    bool video_idle(double now) const { return now - last_video_present_ >= idle_after(); }
     void present_now();
     void wait_until(double t, bool idle);
     void periodic(double now);
@@ -243,7 +256,11 @@ private:
     bool follows_ = false;    // the newest new frame follows the one before (meter_)
     FrameDesc picture_;       // the stages' result for the newest frame (kept)
     bool rerun_ = false;      // a setting changed: the stages again on the same frame
-    bool redraw_ = true;      // the overlay changed: present the kept picture again
+    bool redraw_ = true;      // resize, output, first frame: present the kept picture again at once
+    bool overlay_dirty_ = false;  // a new overlay frame not yet drawn: with the next video frame, or alone when idle
+    bool tuning_pending_ = false; // DLSS 5's tuning changed: a still picture is made again with it
+    bool drawn_video_ = false;    // what is drawn and not yet presented is a frame of the video
+    double last_video_present_ = 0;
     UINT64 overlay_drawn_ = ~0ull;
     bool screenshot_pending_ = false;
     double prepared_due_ = 0;

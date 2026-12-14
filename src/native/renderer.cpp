@@ -215,7 +215,9 @@ void Renderer::apply_settings(double now) {
     const RenderSettings old = s_;
     const bool first = output_check_ == ~0ull;
     s_ = std::move(w);
-    if (s_.overlay_generation != old.overlay_generation || first) redraw_ = true;
+    if (first) redraw_ = true;
+    // A new overlay frame: drawn with the next frame of the video (run()).
+    if (s_.overlay_generation != old.overlay_generation) overlay_dirty_ = true;
     // RTX Video HDR switched counts as SDR <-> HDR: the stages after it see the other encoding.
     const bool encoding = first || s_.source_hdr != old.source_hdr || s_.full_range != old.full_range ||
                           s_.island.rtx_hdr != old.island.rtx_hdr;
@@ -258,6 +260,15 @@ void Renderer::apply_settings(double now) {
         dlss5_tried_ = true;
         std::string why;
         if (!dlss5_.init(presenter_.device(), why)) log(L"native: DLSS 5 cannot run here ({})", widen(why));
+    }
+    if (first || !(s_.dlss5_tuning == old.dlss5_tuning)) {
+        // Intensity and the white point from the next evaluate; another preset makes the feature again.
+        dlss5_.set_tuning(s_.dlss5_tuning);
+        if (!first) {
+            tuning_pending_ = true;
+            log(L"native: DLSS 5 intensity {}%, preset {}, HDR white {} nits", std::lround(s_.dlss5_tuning.intensity * 100),
+                s_.dlss5_tuning.preset, std::lround(s_.dlss5_tuning.white_nits));
+        }
     }
     if (first || s_.dlss5 != old.dlss5) {
         dlss5_.set_enabled(s_.dlss5);
@@ -413,6 +424,7 @@ void Renderer::publish(double now) {
     st.dlss5_h = dlss5_.height();
     st.dlss5_evaluates = dlss5_.evaluates();
     st.dlss5_resets = dlss5_.resets();
+    st.dlss5_preset_now = dlss5_.preset_now();
     st.dlss5_ms = medians_.dlss5;
     st.dlss5_motion_ms = medians_.motion;
     st.dlss5_evaluate_ms = medians_.evaluate;
@@ -580,14 +592,19 @@ bool Renderer::process(Presenter::Upload &upload) {
     }
     ++runs_;
     picture_ = f.input;
+    tuning_pending_ = false;
     return true;
 }
 
-bool Renderer::draw(const FrameDesc &picture) {
+double Renderer::idle_after() const { return std::clamp(meter_.interval() * 1.5, 0.045, 0.1); }
+
+bool Renderer::draw(const FrameDesc &picture, bool video) {
     if (s_.overlay && s_.overlay_generation != overlay_drawn_) {
         presenter_.render_overlay(s_.overlay->data(0), s_.overlay->data(1), *imgui_m_);
         overlay_drawn_ = s_.overlay_generation;
     }
+    overlay_dirty_ = false;  // every frame drawn carries the newest overlay
+    drawn_video_ = video;
     presenter_.wait_swap_chain(100);
     if (ll_active_) {
         // NVIDIA Reflex: this present's frame starts here, as far as the driver is told.
@@ -631,6 +648,7 @@ void Renderer::present_now() {
     if (ll_active_ && SUCCEEDED(hr) && !schedule_.active) nv_.sleep(presenter_.device());
     if (SUCCEEDED(hr)) {
         const double now = now_seconds();
+        if (drawn_video_) last_video_present_ = now;
         present_times_.push_back(now);
         const auto old = std::find_if(present_times_.begin(), present_times_.end(), [&](double t) { return t >= now - 1.0; });
         present_times_.erase(present_times_.begin(), old);
@@ -734,6 +752,12 @@ void Renderer::run() {
             now = now_seconds();
         }
 
+        // DLSS 5's tuning changed over a still picture: made again with it
+        // (a moving one has it from its next frame).
+        if (tuning_pending_ && !pending && !rerun_) {
+            if (!dlss5_.active() || !picture_) tuning_pending_ = false;
+            else if (video_idle(now)) rerun_ = true;
+        }
         if (pending || rerun_) {
             rerun_ = false;
             schedule_.active = false;
@@ -771,7 +795,18 @@ void Renderer::run() {
         }
         if (redraw_ || screenshot_asked_) {
             prepared_due_ = now;
-            draw(picture_);
+            draw(picture_, false);
+            continue;
+        }
+        // A new overlay frame alone only while the video is idle: else it goes
+        // out with the video's next frame, and adds no present of its own.
+        if (overlay_dirty_ || tuning_pending_) {
+            if (overlay_dirty_ && video_idle(now)) {
+                prepared_due_ = now;
+                draw(picture_, false);
+                continue;
+            }
+            wait_until(last_video_present_ + idle_after(), false);
             continue;
         }
         wait_until(0, true);

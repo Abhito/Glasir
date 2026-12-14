@@ -992,6 +992,9 @@ int play_native(const Settings &s, Source &src, const MpvPlan &plan, PictureMode
                                                             : L" (needs an RTX 30, 40 or 50 series GPU; [dlss5] enabled = on tries anyway)",
             gpu.found ? gpu.name : L"unknown");
     }
+    c.dlss5_intensity = s.dlss5_intensity;
+    c.dlss5_preset = s.dlss5_preset;
+    c.dlss5_white_nits = s.dlss5_white_nits;
     // As in the classic engine: frame generation needs dedup's word on which
     // frames are new (without it every frame is, repeats included).
     c.framegen = s.framegen && s.dedup;

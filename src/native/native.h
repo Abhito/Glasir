@@ -78,6 +78,9 @@ struct Config {
     int low_latency = 0;           // [video] low_latency: NVIDIA Reflex 0 off, 1 on, 2 boost
     bool enhance_first = false;    // [video] enhance_before_upscale: DLSS 5 before the scaling
     bool dlss5 = false;            // [dlss5] enabled (auto: an RTX 30, 40 or 50 series GPU)
+    int dlss5_intensity = 100;     // [dlss5] intensity, 0-100 %
+    int dlss5_preset = 0;          // [dlss5] preset: 0 default, 1 the other model
+    int dlss5_white_nits = 515;    // [dlss5] hdr_white_nits: HDR10, the nits that become the model's white
     bool framegen = true;
     int multiplier = 2;            // 2, 3 or 4 (3x and 4x: provided as is, not recommended)
     bool framegen_fast = false;

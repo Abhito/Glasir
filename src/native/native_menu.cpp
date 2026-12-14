@@ -15,7 +15,7 @@ namespace glasir::native {
 namespace {
 
 struct State {
-    bool more_scaling = false, more_display = true, more_sound = false;  // a card's group is open
+    bool more_scaling = false, more_display = true, more_sound = false, more_dlss5 = false;  // a card's group is open
     int supersample_lines = 0;  // the size Supersample last had, for switching it on again
 };
 State g_state;
@@ -97,6 +97,26 @@ void draw_menu(const MenuModel &m, MenuChanges &c, float scale, bool opened) {
         if (m.dlss5 && m.dlss5_state == "unavailable" && !m.dlss5_why.empty()) {
             const std::string why = "Not running: " + m.dlss5_why + ".";
             ui::note(why.c_str());
+        } else if (m.dlss5 && ui::disclosure("DLSS 5 settings", &g_state.more_dlss5)) {
+            int intensity = m.dlss5_intensity;
+            if (ui::slider("Intensity", "##dlss5_intensity", &intensity, 0, 100, "%d %%", 5))
+                c.dlss5_intensity = intensity;
+            ui::tooltip("How much of DLSS 5's picture is shown: 100 % is the model's own, lower blends the capture "
+                        "back in, 0 % leaves it as it is.");
+            ImGui::PushID("dlss5");
+            const int preset = ui::choice("Model", {"Default", "Alternate"}, std::clamp(m.dlss5_preset, 0, 1), column(),
+                                          "DLSS 5 has two models: Alternate changes the picture a little more. "
+                                          "Switching loads it, and the picture stops for a moment.");
+            ImGui::PopID();
+            if (preset >= 0) c.dlss5_preset = preset;
+            if (m.hdr || m.rtx_now) {
+                int white = m.dlss5_white;
+                if (ui::slider("HDR white", "##dlss5_white", &white, 203, 1000, "%d nits", 10)) c.dlss5_white = white;
+                ui::tooltip("HDR only: the brightness DLSS 5 takes as white (its model is made for SDR pictures). "
+                            "Brighter than it, a highlight is kept as it was. Higher: DLSS 5 works on more of the "
+                            "highlights, and the rest of the picture looks darker to it. Lower: the other way. 515 is "
+                            "the classic engine's.");
+            }
         }
     }
     {

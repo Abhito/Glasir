@@ -70,6 +70,15 @@ struct Settings {
     // [dlss5]
     enum class Dlss5 { Auto, On, Off };
     Dlss5 dlss5 = Dlss5::Auto;  // auto: on with an RTX 30, 40 or 50 series GPU
+    // Native engine only, not in the default file (the menu writes them when
+    // changed; the classic engine has RenoDX-DLSS5's own on ReShade's Home).
+    // intensity: 0-100 %, how much of the model's picture is shown (DLSSNR.Intensity).
+    // preset: 0 default, 1 the runtime's other model ("default" or "1" in the file).
+    // hdr_white_nits: HDR10, the nits that become the model's white (203-1000;
+    // 515 is RenoDX-DLSS5's legacy codec's).
+    int dlss5_intensity = 100;
+    int dlss5_preset = 0;
+    int dlss5_white_nits = 515;
     // [audio]
     bool audio = true;
     std::wstring audio_device;  // empty: the card's own audio input
@@ -129,6 +138,8 @@ const wchar_t *engine_name(Settings::Engine engine);
 bool parse_engine(const std::wstring &name, Settings::Engine &engine);
 // "off", "on", "boost": glasir.ini's video.low_latency and the add-on's LowLatency.
 const wchar_t *low_latency_name(int low_latency);
+// "default" or "1": glasir.ini's dlss5.preset.
+const wchar_t *dlss5_preset_name(int preset);
 
 // One setting, as "section.key=value" (the command line's --set).
 bool apply_override(Settings &s, const std::wstring &assignment, std::wstring &error);

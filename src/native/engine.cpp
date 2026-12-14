@@ -91,6 +91,7 @@ struct Status {
     std::string dlss5 = "off", dlss5_why, dlss5_way;
     UINT dlss5_w = 0, dlss5_h = 0;
     UINT64 dlss5_evaluates = 0, dlss5_resets = 0;
+    int dlss5_intensity = 100, dlss5_preset = 0, dlss5_white = 515, dlss5_preset_now = -1;
     double dlss5_ms = 0, dlss5_motion_ms = 0, dlss5_evaluate_ms = 0, upscale_ms = 0, stages_ms = 0;
     int scale_to = 0, multiplier = 2, framegen_now = 1;
     std::string scaling = "mpv", scaling_quality = "medium", vsr = "unavailable", sr = "unavailable", vsr_why, sr_why;
@@ -159,6 +160,9 @@ private:
     void apply(const MenuChanges &changes);
     void set_framegen(bool on, bool say);
     void set_dlss5(bool on, bool say, bool keep);
+    void set_dlss5_intensity(int percent);
+    void set_dlss5_preset(int preset);
+    void set_dlss5_white(int nits);
     void set_multiplier(int m);
     void set_scaling(Scaling s);
     void set_sharpen(int s);
@@ -191,6 +195,9 @@ private:
     Scaling scaling_ = Scaling::Mpv;
     int sharpen_ = 0, scale_to_ = 0, multiplier_ = 2;
     bool enhance_first_ = false, framegen_ = true, dlss5_ = false;
+    // DLSS 5's tuning ([dlss5] intensity %, preset, hdr_white_nits): intensity and the white point are
+    // kept in glasir.ini at the end (as the volume: a slider), the preset when chosen.
+    int dlss5_intensity_ = 100, dlss5_preset_ = 0, dlss5_white_ = 515;
     int scaling_quality_ = 1;       // NVIDIA SR's: 0 low .. 3 ultra
     int low_latency_ = 0;           // NVIDIA Reflex: 0 off, 1 on, 2 boost
     bool framegen_nvidia_ = false;  // [framegen] method = nvidia
@@ -585,6 +592,9 @@ RenderSettings Engine::render_settings() const {
     s.nvidia_quality = nvidia_quality_;
     s.enhance_first = enhance_first_;
     s.dlss5 = dlss5_;
+    s.dlss5_tuning.intensity = float(dlss5_intensity_) / 100.0f;
+    s.dlss5_tuning.preset = dlss5_preset_;
+    s.dlss5_tuning.white_nits = float(dlss5_white_);
     s.framegen = framegen_;
     s.multiplier = multiplier_;
     s.framegen_fast = c_.framegen_fast;
@@ -613,6 +623,22 @@ void Engine::set_dlss5(bool on, bool say, bool keep) {
     dlss5_ = on;
     if (keep) save("dlss5", "enabled", on ? "on" : "off");
     if (say) toast(on ? "DLSS 5: on" : "DLSS 5: off");
+    push_settings();
+}
+
+void Engine::set_dlss5_intensity(int percent) {
+    dlss5_intensity_ = std::clamp(percent, 0, 100);
+    push_settings();
+}
+
+void Engine::set_dlss5_preset(int preset) {
+    dlss5_preset_ = std::clamp(preset, 0, 1);
+    save("dlss5", "preset", dlss5_preset_ == 1 ? "1" : "default");
+    push_settings();
+}
+
+void Engine::set_dlss5_white(int nits) {
+    dlss5_white_ = std::clamp(nits, 203, 1000);
     push_settings();
 }
 
@@ -891,6 +917,13 @@ void Engine::command(const std::vector<std::string> &w) {
             // As F6 (for the session); "quiet" without a toast.
             const bool on = a == "toggle" ? !dlss5_ : yes(a);
             if (on != dlss5_) set_dlss5(on, arg(at + 2) != "quiet", false);
+        } else if (m == "glasir-dlss5-intensity") {
+            set_dlss5_intensity(adjust(dlss5_intensity_, a));  // 0-100 %, or +N / -N
+        } else if (m == "glasir-dlss5-preset") {
+            if (a == "default" || a == "0") set_dlss5_preset(0);
+            else if (a == "1" || a == "alternate") set_dlss5_preset(1);
+        } else if (m == "glasir-dlss5-white") {
+            set_dlss5_white(adjust(dlss5_white_, a));  // HDR white, nits (203-1000), or +N / -N
         } else if (m == "glasir-multiplier") {
             set_multiplier(std::atoi(a.c_str()));
         }
@@ -1004,6 +1037,10 @@ std::optional<std::string> Engine::property(const std::string &name) {
     if (key == "dlss5-size") return str(s.dlss5_w ? std::format("{}x{}", s.dlss5_w, s.dlss5_h) : std::string());
     if (key == "dlss5-evaluates") return num(double(s.dlss5_evaluates));
     if (key == "dlss5-resets") return num(double(s.dlss5_resets));
+    if (key == "dlss5-intensity") return num(s.dlss5_intensity);       // %
+    if (key == "dlss5-preset") return num(s.dlss5_preset);             // asked for
+    if (key == "dlss5-preset-now") return num(s.dlss5_preset_now);     // the feature's (-1: none)
+    if (key == "dlss5-white-nits") return num(s.dlss5_white);
     // GPU time, ms (medians over a second): DLSS 5, its motion vectors, its
     // evaluate; the scaling; the stages together (what frame generation counts in).
     if (key == "dlss5-ms") return num(s.dlss5_ms);
@@ -1074,6 +1111,10 @@ void Engine::publish() {
     s.dlss5_h = rs_.dlss5_h;
     s.dlss5_evaluates = rs_.dlss5_evaluates;
     s.dlss5_resets = rs_.dlss5_resets;
+    s.dlss5_intensity = dlss5_intensity_;
+    s.dlss5_preset = dlss5_preset_;
+    s.dlss5_white = dlss5_white_;
+    s.dlss5_preset_now = rs_.dlss5_preset_now;
     s.dlss5_ms = rs_.dlss5_ms;
     s.dlss5_motion_ms = rs_.dlss5_motion_ms;
     s.dlss5_evaluate_ms = rs_.dlss5_evaluate_ms;
@@ -1177,6 +1218,9 @@ MenuModel Engine::model() const {
     m.dlss5 = dlss5_;
     m.dlss5_state = rs_.dlss5;
     m.dlss5_why = rs_.dlss5_why;
+    m.dlss5_intensity = dlss5_intensity_;
+    m.dlss5_preset = dlss5_preset_;
+    m.dlss5_white = dlss5_white_;
     m.framegen = framegen_;
     m.framegen_available = rs_.framegen != "unavailable";
     m.framegen_state = rs_.framegen;
@@ -1287,6 +1331,9 @@ void Engine::apply(const MenuChanges &changes) {
     if (changes.scale_to) set_scale_to(*changes.scale_to);
     if (changes.enhance_first) set_enhance_first(*changes.enhance_first);
     if (changes.dlss5) set_dlss5(*changes.dlss5, false, true);
+    if (changes.dlss5_intensity) set_dlss5_intensity(*changes.dlss5_intensity);
+    if (changes.dlss5_preset) set_dlss5_preset(*changes.dlss5_preset);
+    if (changes.dlss5_white) set_dlss5_white(*changes.dlss5_white);
     if (changes.framegen) set_framegen(*changes.framegen, false);
     if (changes.multiplier) set_multiplier(*changes.multiplier);
     if (changes.close) open_menu(false);
@@ -1390,6 +1437,9 @@ int Engine::run(std::wstring &error) {
     scale_to_ = std::max(0, c_.scale_to);
     enhance_first_ = c_.enhance_first;
     dlss5_ = c_.dlss5;
+    dlss5_intensity_ = std::clamp(c_.dlss5_intensity, 0, 100);
+    dlss5_preset_ = std::clamp(c_.dlss5_preset, 0, 1);
+    dlss5_white_ = std::clamp(c_.dlss5_white_nits, 203, 1000);
     framegen_ = c_.framegen;
     multiplier_ = std::clamp(c_.multiplier, 2, 4);
     scaling_quality_ = std::clamp(c_.scaling_quality, 0, 3);
@@ -1428,7 +1478,11 @@ int Engine::run(std::wstring &error) {
         scaling_ == Scaling::Nvidia ? std::format(L" (quality {})", widen(scaling_quality_word(scaling_quality_)))
                                     : std::wstring(),
         widen(kSharpen[sharpen_]), scale_to_ > 0 ? std::to_wstring(scale_to_) : std::wstring(L"off"),
-        c_.test_stage ? L"the test stage" : dlss5_ ? L"DLSS 5" : L"none (DLSS 5 off)", framegen_ ? L"on" : L"off",
+        c_.test_stage ? L"the test stage"
+        : dlss5_      ? std::format(L"DLSS 5 (intensity {}%, preset {}, HDR white {} nits)", dlss5_intensity_,
+                                    dlss5_preset_, dlss5_white_)
+                      : std::wstring(L"none (DLSS 5 off)"),
+        framegen_ ? L"on" : L"off",
         multiplier_,
         framegen_nvidia_ ? std::format(L", made by NVIDIA, quality {}", widen(nvidia_quality_word(nvidia_quality_)))
                          : std::wstring(),
@@ -1579,8 +1633,10 @@ int Engine::run(std::wstring &error) {
     if (volume_ != c_.volume) values.push_back({"audio", "volume", std::to_string(volume_)});
     if (boost_ != c_.boost) values.push_back({"audio", "boost", std::to_string(boost_)});
     if (delay_ != c_.audio_delay_ms) values.push_back({"audio", "delay_ms", std::to_string(delay_)});
+    if (dlss5_intensity_ != c_.dlss5_intensity) values.push_back({"dlss5", "intensity", std::to_string(dlss5_intensity_)});
+    if (dlss5_white_ != c_.dlss5_white_nits) values.push_back({"dlss5", "hdr_white_nits", std::to_string(dlss5_white_)});
     for (const auto &v : values)
-        log(L"keeping audio.{} = {} in {}", widen(v.key), widen(v.value), c_.settings_path);
+        log(L"keeping {}.{} = {} in {}", widen(v.section), widen(v.key), widen(v.value), c_.settings_path);
     if (!values.empty() && !c_.settings_path.empty()) ini_save_values(c_.settings_path, values);
     return 0;
 }

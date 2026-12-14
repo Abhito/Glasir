@@ -29,7 +29,7 @@ SDK's core and library, as it was on 2026-12-12.
 
 ## A. DLSS 5 neural rendering hosted directly (`spike_ngx`)
 
-`spike_ngx.exe [--size WxH] [--frames N] [--engine DIR] [--seq DIR] [--format rgba8|rgb10a2|rgba16f] [--save DIR]`
+`spike_ngx.exe [--size WxH] [--frames N] [--engine DIR] [--seq DIR] [--format rgba8|rgb10a2|rgba16f] [--save DIR] [--preset N] [--intensity X]`
 
 Starts NGX's core on its own D3D12 device, loads `nvngx_dlssnr.dll` from
 `out\Glasir\engine` (read only; NGX's own files go to
@@ -88,6 +88,15 @@ What stood in the way, and what got past it:
   from RGBA8's by a mean of 0.78 and 0.51 of 255). The native engine gives
   it its R10G10B10A2 picture as it is for SDR, and an sRGB proxy of HDR10
   (`src/native/dlss5.hlsl`).
+- **Presets and intensity** (`--preset`, `--intensity`, 2026-12-13, RTX 5070
+  Ti, driver 621.40, 2560x1440, 40 frames of the clip): `CreateFeature`
+  takes any `DLSSNR.Hint.Render.Preset` (0-10, 15, 16, 255 tried). Preset 1
+  is another model (its first create 1.1 s against 0.2 s; mean |out - in|
+  6.40 of 255 against 5.94, the same output from run to run); 2 and up give
+  preset 0's output to the byte. `DLSSNR.Intensity` blends: 0 gives the
+  input back to the byte, 0.25 / 0.5 / 1 change it by 1.45 / 2.96 / 5.94.
+  The native engine offers presets 0 and 1 and the intensity
+  (`[dlss5] preset`, `intensity`; dlss5_stage.h).
 
 ## B. The D3D12 presenter (`spike_presenter`)
 
