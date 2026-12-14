@@ -1570,12 +1570,16 @@ def dlss5_stable():
         so = flicker(off['frames'])
         # What DLSS 5 adds to the source's own flicker (its noise is the game's and stays): temporal sd
         # over the source's, in quadrature (the noise of different runs is not the same noise).
-        excess = {t: float(np.sqrt(max(v['sd'] ** 2 - so['sd'] ** 2, 0.0))) for t, v in st.items()}
+        # Without noise (the source does not flicker) it is all DLSS 5's: frame-to-frame |diff| (its sd
+        # also has the model settling over the five frames, which is not flicker).
+        clean = so['sd'] < 0.001
+        excess = {t: v['rel'] if clean else float(np.sqrt(max(v['sd'] ** 2 - so['sd'] ** 2, 0.0)))
+                  for t, v in st.items()}
         for tag in st:
             m = res[tag]['ms']
             print(f'  {name} stability {tag}: shadows {st[tag]["share"] * 100:.0f} % of the picture, level '
                   f'{st[tag]["level"]:.3f} nits; flicker |diff|/level {st[tag]["rel"] * 100:.2f} %, temporal sd '
-                  f'{st[tag]["sd"] * 100:.2f} % (DLSS 5\'s own over the source {excess[tag] * 100:.2f} %), sign flips '
+                  f'{st[tag]["sd"] * 100:.2f} % (DLSS 5\'s own {excess[tag] * 100:.2f} %), sign flips '
                   f'{st[tag]["flip"] * 100:.1f} %; GPU resolve {m.get("resolve", 0):.3f} ms (DLSS 5 in all '
                   f'{m.get("total", 0):.2f}); exit {res[tag]["code"]}')
         print(f'  {name} DLSS 5 off (the source): level {so["level"]:.3f} nits; flicker {so["rel"] * 100:.2f} %, '
@@ -1642,7 +1646,7 @@ def dlss5_stable():
             r.ipc('set_property', 'geometry', '1280x720')
             on = wait_for(r, 'dlss5', 'on', 15)
             time.sleep(3.0)
-            r.ipc('script-message', 'glasir-dlss5-stability', '100')  # a setting's frame: the history kept
+            r.ipc('script-message', 'glasir-dlss5-stability', '100')  # a setting's frame: no history read, its change kept
             time.sleep(0.5)
             r.ipc('script-message', 'glasir-dlss5-stability', '70')
             time.sleep(1.0)

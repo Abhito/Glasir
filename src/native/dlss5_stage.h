@@ -71,8 +71,8 @@
 //   the change's history (history_, the picture's size) is kept, followed
 //   along the motion vectors, where the game's picture has not changed there
 //   (dlss5.hlsl, Stabilize). It starts again with the model's history (a
-//   reset); the same frame made again for a setting reads the frame's own
-//   history and leaves it as it was.
+//   reset); the same frame made again for a setting reads none (the picture
+//   is what the setting gives) and its change becomes the history.
 #pragma once
 #include "d3d12_util.h"
 #include "gpu_timer.h"

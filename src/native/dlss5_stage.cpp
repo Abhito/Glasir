@@ -662,14 +662,16 @@ FrameDesc Dlss5Stage::record(const StageFrame &f) {
     // is the frame's and stays as it was; only a new picture or a real reset
     // (sizes, encoding, a cut) brings it up or starts it again.
     const bool rerun = !f.enhancer_follows && !reset_ && still_valid_;
-    // Temporal stability's history: a new frame reads the newest (the frame
+    // Temporal stability's history: each frame reads the newest (the frame
     // before's, along the motion vectors) and writes the other, which becomes
-    // the newest; the same frame made again for a setting reads that frame's
-    // own (its vectors are zero then) and writes the spare one, so the
-    // history stays the frame's whatever is dragged. A reset starts it again.
+    // the newest. The same frame made again for a setting reads none (the
+    // picture is exactly what the setting gives, however it is dragged) and
+    // its change becomes the history: a still or paused picture's next
+    // frames do not bring back what the setting was before (Strength 0 is
+    // the original again at once). A reset starts it again.
     const bool same_frame = !f.enhancer_follows && !reset_;
     if (reset_) history_valid_ = false;
-    const bool stabilize = tuning_.stability > 0 && history_valid_;
+    const bool stabilize = tuning_.stability > 0 && history_valid_ && !same_frame;
     reset_ = false;
     // A part still for about a second counts as still, whatever the frame
     // rate (keepalives of a still picture included): the gain is the time
@@ -771,10 +773,8 @@ FrameDesc Dlss5Stage::record(const StageFrame &f) {
         dispatch(l, resolve_pso_.Get(), srv, out_.r.Get(), c, 16,
                  {.t4 = exposure, .t5 = mvec_.r.Get(), .t6 = was.r.Get(), .u1 = now.r.Get()});
         to(l, now, kSrv);
-        if (!same_frame) {
-            history_cur_ ^= 1;
-            history_valid_ = true;
-        }
+        history_cur_ ^= 1;
+        history_valid_ = true;
     }
     for (Texture &t : neural_) to(l, t, kUav);
     to(l, out_, kReadState);
