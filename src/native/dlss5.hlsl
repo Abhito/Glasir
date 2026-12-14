@@ -272,7 +272,12 @@ void CSSearch(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= Size)) return;
     const int2 p = int2(id.xy);
     float2 predicted = 0;
-    if (HasPrediction) predicted = 2.0 * T2.SampleLevel(Linear, (float2(p) + 0.5) / float2(Size), 0).xy;
+    if (HasPrediction) {
+        uint pw = 0, ph = 0;
+        T2.GetDimensions(pw, ph);
+        const int2 cp = int2(min(id.xy >> 1, uint2(pw - 1, ph - 1)));
+        predicted = 2.0 * T2.Load(int3(cp, 0)).xy;
+    }
     const int2 base = int2(round(predicted));
     const int r = int(Radius), w = int(Window);
     const float cur_mean = BlockMean(T0, p, w);
@@ -287,7 +292,11 @@ void CSSearch(uint3 id : SV_DispatchThreadID) {
                 v = int2(0, 0);
             }
             const float sad = Sad(p, v, w, cur_mean);
-            const float cost = sad + Lambda * length(float2(v) - predicted) + (all(v == 0) ? 0.0 : Lambda * 0.5);
+            // The zero-motion rescue (dy == r + 1) must not pay the distance penalty
+            // against a fast-orbiting background, or still characters lose to the scenery.
+            const float penalty = (dy == r + 1) ? (Lambda * 2.0)
+                                                : (Lambda * length(float2(v) - predicted) + (all(v == 0) ? 0.0 : Lambda * 0.5));
+            const float cost = sad + penalty;
             if (cost < best) {
                 best = cost;
                 best_sad = sad;
@@ -307,6 +316,10 @@ void CSSearch(uint3 id : SV_DispatchThreadID) {
 [numthreads(16, 16, 1)]
 void CSMotion(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= Size)) return;
-    const float2 uv = (float2(id.xy) + 0.5) / float2(Size);
-    U0[id.xy] = float4(T0.SampleLevel(Linear, uv, 0).xy * Scale, 0, 0);
+    // Nearest-neighbour lookup avoids blending a fast-orbiting background vector
+    // with a still character's zero vector across the silhouette edge.
+    uint sw = 0, sh = 0;
+    T0.GetDimensions(sw, sh);
+    const int2 sp = clamp(int2((id.xy * uint2(sw, sh)) / Size), int2(0, 0), int2(int(sw) - 1, int(sh) - 1));
+    U0[id.xy] = float4(T0.Load(int3(sp, 0)).xy * Scale, 0, 0);
 }
