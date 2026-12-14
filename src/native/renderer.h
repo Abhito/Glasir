@@ -169,6 +169,7 @@ struct RenderStatus {
     // its motion vectors, its evaluate), the scaling, and the stages together
     // (-1 for the last two while NVIDIA's scaling or RTX Video HDR runs).
     double dlss5_ms = 0, dlss5_motion_ms = 0, dlss5_evaluate_ms = 0, upscale_ms = 0, stages_ms = 0;
+    double dlss5_resolve_ms = 0;  // DLSS 5's resolve (the change, its history, the black guard, the proxy back)
     UINT64 test_runs = 0;
     UINT test_w = 0, test_h = 0;
     UINT64 dropped_uploads = 0;
@@ -267,10 +268,11 @@ private:
     void take_times();
     GpuTimer<3> stage_timer_;  // before the stages, after the first, after the second
     bool stage_timer_ok_ = false;
-    std::vector<double> upscale_ms_, enhance_ms_, stages_ms_, dlss5_total_ms_, dlss5_motion_ms_, dlss5_eval_ms_;
+    std::vector<double> upscale_ms_, enhance_ms_, stages_ms_, dlss5_total_ms_, dlss5_motion_ms_, dlss5_eval_ms_,
+        dlss5_resolve_ms_;
     double last_times_ = 0, last_dlss5_log_ = 0;
     struct Medians {
-        double upscale = 0, stages = 0, dlss5 = 0, motion = 0, evaluate = 0;
+        double upscale = 0, stages = 0, dlss5 = 0, motion = 0, evaluate = 0, resolve = 0;
     } medians_;
     UINT64 dlss5_logged_ = 0;
     std::vector<float> dlss5_history_;  // RenderStatus::dlss5_history

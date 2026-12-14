@@ -94,7 +94,7 @@ struct Status {
     Dlss5Settings dlss5_set;
     int dlss5_preset_now = -1, dlss5_passes_now = 0;
     UINT dlss5_out_w = 0, dlss5_out_h = 0;
-    double dlss5_ms = 0, dlss5_motion_ms = 0, dlss5_evaluate_ms = 0, upscale_ms = 0, stages_ms = 0;
+    double dlss5_ms = 0, dlss5_motion_ms = 0, dlss5_evaluate_ms = 0, dlss5_resolve_ms = 0, upscale_ms = 0, stages_ms = 0;
     double dlss5_white_now = 0, dlss5_key_nits = 0;
     int scale_to = 0, multiplier = 2, framegen_now = 1;
     std::string scaling = "mpv", scaling_quality = "medium", vsr = "unavailable", sr = "unavailable", vsr_why, sr_why;
@@ -1188,6 +1188,7 @@ std::optional<std::string> Engine::property(const std::string &name) {
     if (key == "dlss5-ms") return num(s.dlss5_ms);
     if (key == "dlss5-motion-ms") return num(s.dlss5_motion_ms);
     if (key == "dlss5-evaluate-ms") return num(s.dlss5_evaluate_ms);
+    if (key == "dlss5-resolve-ms") return num(s.dlss5_resolve_ms);
     if (key == "upscale-ms") return num(s.upscale_ms);
     if (key == "stages-ms") return num(s.stages_ms);
     if (key == "d3d12-errors") return num(double(Presenter::debug_errors()));
@@ -1261,6 +1262,7 @@ void Engine::publish() {
     s.dlss5_ms = rs_.dlss5_ms;
     s.dlss5_motion_ms = rs_.dlss5_motion_ms;
     s.dlss5_evaluate_ms = rs_.dlss5_evaluate_ms;
+    s.dlss5_resolve_ms = rs_.dlss5_resolve_ms;
     s.dlss5_white_now = rs_.dlss5_white_now;
     s.dlss5_key_nits = rs_.dlss5_key_nits;
     s.upscale_ms = rs_.upscale_ms;

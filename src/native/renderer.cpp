@@ -487,6 +487,7 @@ void Renderer::publish(double now) {
     st.dlss5_ms = medians_.dlss5;
     st.dlss5_motion_ms = medians_.motion;
     st.dlss5_evaluate_ms = medians_.evaluate;
+    st.dlss5_resolve_ms = medians_.resolve;
     // NVIDIA's licences: no timings of its software in what is reported.
     const bool nvidia = island_.nvidia_ran();
     st.upscale_ms = nvidia ? -1 : medians_.upscale;
@@ -572,6 +573,7 @@ void Renderer::take_times() {
         dlss5_total_ms_.push_back(t.total);
         dlss5_motion_ms_.push_back(t.motion);
         dlss5_eval_ms_.push_back(t.evaluate);
+        dlss5_resolve_ms_.push_back(t.decode);
     }
     const double now = now_seconds();
     if (now - last_times_ < 1.0) return;
@@ -581,6 +583,7 @@ void Renderer::take_times() {
     medians_.dlss5 = median_of(dlss5_total_ms_);
     medians_.motion = median_of(dlss5_motion_ms_);
     medians_.evaluate = median_of(dlss5_eval_ms_);
+    medians_.resolve = median_of(dlss5_resolve_ms_);
     // The menu's graph: a second's median, or 0 where DLSS 5 did not run.
     dlss5_history_.push_back(dlss5_total_ms_.empty() ? 0.0f : float(medians_.dlss5));
     if (dlss5_history_.size() > 30) dlss5_history_.erase(dlss5_history_.begin());
@@ -594,7 +597,8 @@ void Renderer::take_times() {
             medians_.motion, medians_.evaluate,
             island_.nvidia_ran() ? std::wstring() : std::format(L"; stages {:.2f} ms", medians_.stages));
     }
-    for (auto *v : {&upscale_ms_, &enhance_ms_, &stages_ms_, &dlss5_total_ms_, &dlss5_motion_ms_, &dlss5_eval_ms_})
+    for (auto *v : {&upscale_ms_, &enhance_ms_, &stages_ms_, &dlss5_total_ms_, &dlss5_motion_ms_, &dlss5_eval_ms_,
+                    &dlss5_resolve_ms_})
         v->clear();
 }
 
