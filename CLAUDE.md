@@ -16,7 +16,7 @@
   Only the owner's PC has a capture card; say what was and wasn't tested
   with real hardware.
 - Two engines (`[engine] backend = native | classic`, `--engine`; launcher:
-  "Engine" under More options). native, the default since 2026-12-13, is
+  "Engine" on its System page). native, the default since 2026-12-13, is
   `src/native` (native.h describes it; its phase 0 findings are in
   docs/NATIVE-PHASE0.md): Glasir's own Direct3D 12 presenter, DLSS 5 hosted
   directly (its tuning in the menu's DLSS 5 tab, `[dlss5]`), fg_interp or
@@ -210,10 +210,14 @@
   options"; redesigned 2026-11-17 because the owner found them dated and
   cluttered). Keep them short: what is changed for a session is in sight
   (card, mode, SDR/HDR, DLSS 5, frame generation, volume), what is set once
-  goes behind "More options" in the launcher and behind named groups in the
+  goes on the launcher's other pages and behind named groups in the
   menu's cards (the picture's "Sharpness and scaling" and "Display", the
-  sound's "More"; the launcher's card has the same groups under small
-  headings), an explanation goes into a tooltip
+  sound's "More"). The launcher (redesigned 2026-12-15) is a fixed-size
+  window, 780 x 540 at 96 DPI: a rail with four pages (Play: the card,
+  DLSS 5, frame generation; Graphics; Display & Sound; System) and what the
+  PC has, the page (scrolled only where it is longer), and a bar along the
+  bottom with what Play will run and Play (Enter plays, unless the
+  keyboard's ring is on an item). An explanation goes into a tooltip
   (`ui::tooltip`, also shown for the keyboard's item), and a note stays on
   screen only where it says something to do - or that the setting above it
   does nothing as things are ("Not used now: ...": the owner could not tell

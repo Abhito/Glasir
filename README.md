@@ -119,7 +119,7 @@ To remove Glasir, delete its folder.
   [NVIDIA DLSS](https://github.com/NVIDIA/DLSS) (about 250 MB). If you say
   no, Glasir plays without it, and its window still offers it.
 
-The classic engine (Engine: Classic, under More options) also needs, and
+The classic engine (Engine: Classic, on the window's System page) also needs, and
 downloads when you press Play:
 
 - [mpv](https://github.com/zhongfly/mpv-winbuild)
@@ -167,11 +167,13 @@ command line.
 ## 🎮 Using it
 
 `Glasir.exe` opens its window first: pick the capture card and its mode,
-DLSS 5 and frame generation, then press **Play**. What is set once (scaling,
-the sound, the window mode, downloading the programs again, a bug report) is
-under **More options**.
+DLSS 5 and frame generation, then press **Play** (or Enter). What is set once
+is on the window's other pages: **Graphics** (DLSS 5, frame generation,
+scaling and sharpening, NVIDIA Reflex), **Display & Sound** (the window mode,
+the sound) and **System** (the engine, downloading the programs again, a bug
+report).
 
-- Switch off "Open this window when Glasir starts" (under More options) to
+- Switch off "Open this window when Glasir starts" (on the System page) to
   play at once. Hold
   **Shift** while starting Glasir to see the window again, or start it with
   `Glasir.exe --play` to skip it.
@@ -183,7 +185,7 @@ under **More options**.
 
 ### Engines
 
-**Engine**, under More options (`[engine] backend`), says what shows the
+**Engine**, on the window's System page (`[engine] backend`), says what shows the
 picture:
 
 - **Native (Direct3D 12)**, the default: Glasir's own engine. DLSS 5 is run
@@ -222,7 +224,7 @@ mpv is there; otherwise Glasir says how to switch.
 
 HDR needs HDR on in Windows (Settings, Display) too.
 
-**RTX HDR for SDR** (NVIDIA RTX GPUs; under "More options" and in the menu
+**RTX HDR for SDR** (NVIDIA RTX GPUs; on the window's Graphics page and in the menu
 once Picture is HDR; off unless you switch it on): with Picture set to HDR
 the screen stays in HDR, and when the console sends SDR, NVIDIA RTX Video
 HDR turns it into HDR. Glasir then tells SDR from HDR by the picture as
@@ -412,7 +414,7 @@ again while you play when the load changes, e.g. a 30 fps game after a
 
 ### NVIDIA Reflex
 
-On an NVIDIA GPU, **NVIDIA Reflex** (under "More options"; "Reflex" under
+On an NVIDIA GPU, **NVIDIA Reflex** (on the window's Graphics page; "Reflex" under
 the picture's Display in the menu; `[video] low_latency`) asks the driver for
 its low latency mode: Off (the default), On, or Boost (On, with the GPU kept
 at full clock speed: more power and heat).
@@ -474,7 +476,7 @@ The frames themselves are saved too, in `Captures\` (about 100 MB each
 time, never sent anywhere). Keep the folder the report names until the issue
 is closed, in case they are asked for; delete the others whenever you like.
 
-**Save a bug report** in Glasir's window (under More options), or `Glasir.exe --bug-report`,
+**Save a bug report** in Glasir's window (on its System page), or `Glasir.exe --bug-report`,
 saves one without frames. Paths in it have your user folder replaced by
 `%USERPROFILE%`, so your Windows user name is not in it.
 

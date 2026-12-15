@@ -10,8 +10,8 @@ GETTING STARTED
 3. Start Glasir.exe, pick your card and what you want in its window, and
    press Play. Glasir shows the picture with its own engine; the first
    time, on an NVIDIA RTX 30, 40 or 50 series GPU, it offers to download
-   DLSS 5's runtime. The classic engine (mpv with ReShade, "Engine" under
-   More options) downloads mpv and ReShade the first time it plays.
+   DLSS 5's runtime. The classic engine (mpv with ReShade, "Engine" on
+   the System page) downloads mpv and ReShade the first time it plays.
    On an RTX 40 or 50 its window also offers NVIDIA Video Frame Generation
    ("Made by: NVIDIA" under Frame generation), a separate download under
    NVIDIA's licences.

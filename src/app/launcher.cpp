@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstring>
 #include <format>
 #include <map>
 #include <mutex>
@@ -111,7 +112,8 @@ struct Choice {
     Settings::Scaling scaling = Settings::Scaling::Mpv;
     int scaling_quality = 1;  // scaling = nvidia: its model, 0 low .. 3 ultra
     int scale_to = 0;         // the height the scaler makes the picture; 0: its place on the screen
-    int sharpen = 0;          // FSR 1's sharpening pass on the picture as shown: 0 off, 1 low, 2 medium, 3 high
+    int sharpen = 0;          // the sharpening pass on the picture as shown: 0 off, 1 low, 2 medium, 3 high
+    int sharpen_method = 0;   // which sharpener (native engine): 0 RCAS, 1 NIS, 2 Adaptive, 3 Luma Bilateral, 4 FineSharp
     int supersample_lines = 0;  // the size Supersample last had in this window (not saved): for switching it on again
     int low_latency = 0;      // NVIDIA Reflex's low latency mode: 0 off, 1 on, 2 on with boost
     UINT32 shown_height = 0;  // the mode the window shows (automatic resolved), for the scaling note
@@ -247,12 +249,17 @@ bool open_window(Window &w) {
         }
     }
     w.dpi_scale = dpi / 96.0f;
-    const int width = int(560 * w.dpi_scale), height = int(760 * w.dpi_scale);
+    // A fixed size: 780 x 540 inside the frame at 96 DPI (the pages scroll where they are longer).
+    const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    RECT frame{0, 0, LONG(std::lround(780 * w.dpi_scale)), LONG(std::lround(540 * w.dpi_scale))};
+    AdjustWindowRectExForDpi(&frame, style, FALSE, 0, dpi);
     const RECT &work = mi.rcWork;
+    const int width = std::min(int(frame.right - frame.left), int(work.right - work.left));
+    const int height = std::min(int(frame.bottom - frame.top), int(work.bottom - work.top));
     const int x = work.left + (work.right - work.left - width) / 2;
     const int y = work.top + std::max(0L, (work.bottom - work.top - height) / 2);
-    w.hwnd = CreateWindowExW(0, wc.lpszClassName, L"Glasir", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-                             x, y, width, height, nullptr, nullptr, wc.hInstance, nullptr);
+    w.hwnd = CreateWindowExW(0, wc.lpszClassName, L"Glasir", style, x, y, width, height, nullptr, nullptr, wc.hInstance,
+                             nullptr);
     if (!w.hwnd) return false;
     const BOOL dark = TRUE;  // a dark title bar to match
     DwmSetWindowAttribute(w.hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
@@ -285,13 +292,27 @@ bool open_window(Window &w) {
 
 // ---------------------------------------------------------------- drawing
 //
-// The window in the look of ui_style.h, with ui_widgets.h's controls: what a
-// player sets for a session at the top (the card, DLSS 5, frame generation),
-// Play under it, and what is set once (scaling, sound, the window, the
-// downloads) behind "More options". What a line is for is in its tooltip; a
-// note stays on screen only where it says something to do.
+// The window in the look of ui_style.h, with ui_widgets.h's controls, at a
+// fixed size: a rail at the left (the name, four pages, what the PC has), the
+// page at the right (scrolled only where it is longer than the window), and a
+// bar along the bottom with what Play will run and Play itself. Play has what
+// a player sets for a session (the card, DLSS 5, frame generation); the
+// other pages what is set once. What a line is for is in its tooltip; a note
+// stays on screen only where it says something to do.
+
+enum Page { PagePlay, PageGraphics, PageDisplay, PageSystem, PageCount };
+
+// The window's own surfaces, around the cards (ui::kCard) on the page.
+const ImVec4 kRail(0.063f, 0.063f, 0.078f, 1.0f);    // #101014
+const ImVec4 kPane(0.078f, 0.078f, 0.094f, 1.0f);    // the page
+const ImVec4 kFooter(0.051f, 0.051f, 0.063f, 1.0f);  // the bar with Play
+const ImVec4 kHairline(1.0f, 1.0f, 1.0f, 0.07f);
+const ImVec4 kGood(0.45f, 0.84f, 0.55f, 1.0f);  // a green dot: on and working
 
 void dim(const std::string &text) { ui::note(text.c_str()); }
+
+// One pixel at 96 DPI, in the window's pixels (the font is 18 pixels there).
+float px(float v) { return std::round(v * ImGui::GetFontSize() / 18.0f); }
 
 // Where a line's control starts, after its label.
 float column() { return ImGui::GetFontSize() * 6.0f; }
@@ -302,6 +323,32 @@ void row(const char *label) {
     ImGui::TextUnformatted(label);
     ImGui::SameLine(column());
     ImGui::SetNextItemWidth(-1);
+}
+
+// The text cut to `width` (in the current font) with an ellipsis at its end.
+std::string fit(const std::string &text, float width) {
+    if (ImGui::CalcTextSize(text.c_str()).x <= width) return text;
+    const std::string ellipsis = "\xE2\x80\xA6";
+    std::string t = text;
+    while (!t.empty()) {
+        size_t n = t.size() - 1;
+        while (n > 0 && (static_cast<unsigned char>(t[n]) & 0xC0) == 0x80) --n;  // whole UTF-8 characters
+        t.resize(n);
+        while (!t.empty() && t.back() == ' ') t.pop_back();
+        if (ImGui::CalcTextSize((t + ellipsis).c_str()).x <= width) return t + ellipsis;
+    }
+    return ellipsis;
+}
+
+// "NVIDIA GeForce RTX 5070 Ti" -> "RTX 5070 Ti": the GPU's name for a pill.
+std::string gpu_short(const std::wstring &name) {
+    std::string n = narrow(name);
+    for (const char *cut : {"NVIDIA ", "GeForce ", "(R)", "(TM)", " Graphics", "AMD "}) {
+        for (size_t at = n.find(cut); at != std::string::npos; at = n.find(cut)) n.erase(at, std::strlen(cut));
+    }
+    while (!n.empty() && n.back() == ' ') n.pop_back();
+    while (!n.empty() && n.front() == ' ') n.erase(0, 1);
+    return n.empty() ? narrow(name) : n;
 }
 
 // "Save a bug report", on a thread of its own (it takes a second or two).
@@ -334,7 +381,7 @@ struct BugReport {
 
 // Video super resolution is the GPU's: on another GPU a saved VSR becomes
 // FSR 1 - once the GPU is known (the first frames are drawn before it is
-// found). On every frame, whether the scaling line is shown or not.
+// found). On every frame, whichever page is shown.
 void keep_scaling_possible(Choice &c, const Found *f) {
     if (!f || !f->gpu.found) return;
     const std::wstring vsr = vsr_kind(f->gpu);
@@ -358,9 +405,10 @@ void open_nvidia_settings() {
                   nullptr, SW_SHOWNORMAL);
 }
 
-// How a capture smaller than the screen is scaled up. sr_installed: NVIDIA's
-// Video Super Resolution is downloaded. True when its download was asked for.
-bool scaling_row(Choice &c, const Found *f, bool sr_installed) {
+// How a capture smaller than the screen is scaled up, then the sharpening
+// and Supersample. sr_installed: NVIDIA's Video Super Resolution is
+// downloaded. True when its download was asked for.
+bool scaling_rows(Choice &c, const Found *f, bool sr_installed) {
     const auto classic_only = [&c](Settings::Scaling v) {
         return c.native && (v == Settings::Scaling::Cnn || v == Settings::Scaling::Anime4k);
     };
@@ -372,20 +420,13 @@ bool scaling_row(Choice &c, const Found *f, bool sr_installed) {
         const char *label;
     };
     const Option options[] = {
-        {Settings::Scaling::Mpv, "mpv (Lanczos)"},
+        {Settings::Scaling::Mpv, "Lanczos (mpv's)"},
         {Settings::Scaling::Fsr, "AMD FSR 1 (sharper)"},
         {Settings::Scaling::Vsr, vsr_label},
         {Settings::Scaling::Nvidia, "NVIDIA Super Resolution (quality levels, keeps G-SYNC)"},
         {Settings::Scaling::Cnn, "ArtCNN (neural, the most detail)"},
         {Settings::Scaling::Anime4k, "Anime4K (cel-shaded and drawn styles)"},
     };
-    // Apart from the scaling: FSR 1's sharpening pass on the picture as it is shown.
-    const int sharpen = ui::choice(
-        "Sharpen", {"Off", "Low", "Medium", "High"}, c.sharpen, column(),
-        "Sharpens the picture as it is shown, whatever its size, for next to no GPU time. DLSS 5 keeps most of "
-        "it.\nHigh also brings up a game's grain. FSR 1 has sharpening of its own: this adds to it. With NVIDIA "
-        "Super Resolution it sharpens the capture, before NVIDIA's model scales it.");
-    if (sharpen >= 0) c.sharpen = sharpen;
     // What the scaling has to do as things are: the capture against its place on this screen (16:9), and
     // the size Supersample names.
     const int screen_w = GetSystemMetrics(SM_CXSCREEN), screen_h = GetSystemMetrics(SM_CYSCREEN);
@@ -412,8 +453,7 @@ bool scaling_row(Choice &c, const Found *f, bool sr_installed) {
                 "G-SYNC.");
     // Nothing for it to scale up: say so, or the choice looks as if it did something.
     if (classic_only(c.scaling))
-        dim("Not in the native engine: FSR 1 scales instead. Pick another Scaling, or the classic engine (Engine, "
-            "below).");
+        dim("Not in the native engine: FSR 1 scales instead. Pick another Scaling, or the classic engine (System).");
     else if (capture_h && capture_h >= place_h && !(c.scale_to > capture_h && c.scaling != Settings::Scaling::Mpv))
         dim(capture_h > place_h ? "Not used now: the capture is larger than the screen, and is scaled down to it."
                                 : "Not used now: the capture already fills the screen.");
@@ -434,19 +474,43 @@ bool scaling_row(Choice &c, const Found *f, bool sr_installed) {
         const int q = ui::choice("Quality", {"Low", "Medium", "High", "Ultra"}, c.scaling_quality, column(),
                                  "NVIDIA's quality level. A higher one is a larger model and takes more GPU time, which DLSS 5 "
                                  "and frame generation also need: Low or Medium beside them, High or Ultra without.");
-        ImGui::PopID();
         if (q >= 0) c.scaling_quality = q;
         if (!sr_installed) {
             dim("NVIDIA's Video Super Resolution is not downloaded yet (NVIDIA's package, about 440 MB). Until it is, "
                 "FSR 1 scales.");
-            ImGui::PushID("scaling");
             if (ImGui::Button("Download it")) download = true;
-            ImGui::PopID();
         } else if (capture_h > place_h && c.scale_to > capture_h) {
             // The add-on only gets the picture at the screen's size: FSR 1 makes Supersample's size in mpv.
             dim("Not used now: the capture is larger than the screen, so FSR 1 makes Supersample's size.");
         }
+        ImGui::PopID();
     }
+    ui::divider();
+    // Apart from the scaling: a sharpening pass on the picture as it is shown.
+    const int sharpen = ui::choice(
+        "Sharpen", {"Off", "Low", "Medium", "High"}, c.sharpen, column(),
+        "Sharpens the picture as it is shown, whatever its size, for next to no GPU time. DLSS 5 keeps most of "
+        "it.\nHigh also brings up a game's grain. FSR 1 has sharpening of its own: this adds to it. With NVIDIA "
+        "Super Resolution it sharpens the capture, before NVIDIA's model scales it.");
+    if (sharpen >= 0) c.sharpen = sharpen;
+    // Which sharpener runs it (glasir.ini video.sharpen_method): the native engine's five; the classic engine
+    // has FSR 1's RCAS alone.
+    if (c.sharpen > 0) {
+        if (c.native) {
+            const int method = ui::choice(
+                "Sharpener", {"RCAS", "NIS", "Adaptive", "Luma Bilateral", "FineSharp"}, std::clamp(c.sharpen_method, 0, 4),
+                column(),
+                "What sharpens.\nRCAS: FSR 1's, the default.\nNIS: NVIDIA Image Scaling's, along edges, clean on "
+                "diagonals.\nAdaptive: most on edges, held back from halos around text and a HUD.\nLuma Bilateral: "
+                "fine texture only, strong edges and colours left alone.\nFineSharp: brings up fine detail, then evens "
+                "out thin lines and text.\nAll but RCAS sharpen the brightness only.");
+            if (method >= 0) c.sharpen_method = method;
+        } else if (c.sharpen_method != 0) {
+            dim("Not used now: the classic engine sharpens with RCAS (FSR 1's) only. The other sharpeners are the "
+                "native engine's (System).");
+        }
+    }
+    ui::divider();
     // Supersample (glasir.ini video.scale_to): the scaling makes a size of its
     // own, from which mpv's scaler goes to the screen (Glasir's add-on, for
     // NVIDIA Super Resolution) - down from a larger one. One switch to have
@@ -473,11 +537,58 @@ bool scaling_row(Choice &c, const Found *f, bool sr_installed) {
                                   "it at most four times larger.");
         if (to >= 0) c.scale_to = kLines[to];
         if (c.scaling == Settings::Scaling::Mpv)
-            dim("Not used now: mpv's own scaling goes straight to the screen. Pick another Scaling.");
+            dim("Not used now: Lanczos goes straight to the screen. Pick another Scaling.");
         else if (capture_h && capture_h >= c.scale_to)
             dim("Not used now: the capture is as large as this size.");
     }
     return download;
+}
+
+// The card and its mode as things are: what Automatic picks, the modes offered
+// in this picture mode. Worked out on every frame, whichever page is shown
+// (the footer and the scaling notes need it); a mode the card does not offer
+// goes back to automatic.
+struct Resolved {
+    const CaptureDevice *automatic = nullptr;
+    const CaptureDevice *device = nullptr;
+    bool ten_bit_modes = false;  // the card has a 10-bit mode: Automatic watches the signal in it
+    bool ten_bit = false;        // the modes listed are 10-bit (P010)
+    bool directshow = false;     // the card chosen works only through DirectShow
+    std::vector<ModeItem> modes;
+    std::optional<VideoMode> picked;  // what the automatic mode is
+};
+
+Resolved resolve(Choice &c, const Found *f) {
+    Resolved r;
+    if (!f) return r;
+    ModeRequest request;
+    request.hdr = c.hdr && !c.hdr_auto;
+    request.max_auto_height = UINT32(GetSystemMetrics(SM_CYSCREEN));
+    r.automatic = choose_device(f->devices, L"", request);
+    if (!r.automatic && c.hdr_auto) {
+        // A card whose only modes are 10-bit (main.cpp does the same).
+        ModeRequest ten_bit = request;
+        ten_bit.hdr = true;
+        r.automatic = choose_device(f->devices, L"", ten_bit);
+    }
+    r.device = c.device.empty() ? r.automatic : nullptr;
+    for (const auto &d : f->devices)
+        if (!c.device.empty() && names_match(d.name, c.device)) r.device = &d;
+    if (r.device)
+        for (const auto &m : r.device->modes) r.ten_bit_modes = r.ten_bit_modes || (m.supported && m.format == PixelFormat::P010);
+    r.ten_bit = c.hdr_auto ? r.ten_bit_modes : c.hdr;
+    request.hdr = r.ten_bit;
+    for (const auto &n : f->directshow_only) r.directshow = r.directshow || (!c.device.empty() && names_match(n, c.device));
+    r.modes = modes_for(r.device, r.ten_bit);
+    bool mode_ok = c.width == 0;
+    for (const auto &m : r.modes)
+        mode_ok = mode_ok || (m.width == c.width && m.height == c.height && std::abs(m.fps - c.fps) < 0.01);
+    if (!mode_ok && r.device) c.width = c.height = 0, c.fps = 0;  // not offered here: back to automatic
+    request.width = request.height = 0;
+    request.fps = 0;
+    r.picked = r.device ? choose_mode(r.device->modes, request) : std::nullopt;
+    c.shown_height = c.width ? c.height : (r.picked ? r.picked->height : 0);
+    return r;
 }
 
 struct Screen {
@@ -495,160 +606,504 @@ struct Screen {
     const LauncherExtras *extras = nullptr;
     Release release;  // the newer Glasir, once the update check found one
     BugReport *bug = nullptr;
-    float content_height = 0;  // what the window needs, in pixels
-    bool more = false;         // "More options" is open
+    int page = PagePlay;
+    bool page_changed = true;  // the page is shown from its top
+    float tile_h = 0;          // Play's two tiles: the taller one's height last frame
     DisplayHdrState windows_hdr = DisplayHdrState::Unknown;
     LauncherAction action = LauncherAction::Quit;
     bool finished = false;
 };
 
-void draw(Screen &s) {
-    const ImGuiIO &io = ImGui::GetIO();
-    ImGui::SetNextWindowPos(ImVec2(0, 0));
-    ImGui::SetNextWindowSize(io.DisplaySize);
-    ImGui::Begin("launcher", nullptr,
-                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
-                     ImGuiWindowFlags_NoBringToFrontOnFocus);
+void finish(Screen &s, LauncherAction a) {
+    s.action = a;
+    s.finished = true;
+}
 
-    ImGui::PushFont(ui::bold_font(), ImGui::GetStyle().FontSizeBase * 1.8f);
-    ImGui::PushStyleColor(ImGuiCol_Text, ui::kGold);
-    ImGui::TextUnformatted("Glasir");
+void go(Screen &s, int page) {
+    if (s.page == page) return;
+    s.page = page;
+    s.page_changed = true;
+}
+
+// A newer Glasir, once the update check found one.
+bool update_available(Screen &s) {
+    if (!s.extras || !s.extras->update || s.extras->update->state() != UpdateCheck::State::Available) return false;
+    if (s.release.tag.empty()) s.release = s.extras->update->release();
+    return true;
+}
+
+// DLSS 5 as this PC has it.
+struct Dlss5State {
+    bool gpu = false;        // an RTX 30, 40 or 50
+    bool installed = false;  // the engine's DLSS 5 is downloaded
+    bool ready = false;      // it can be switched on
+};
+
+Dlss5State dlss5_state(const Screen &s) {
+    Dlss5State d;
+    d.gpu = s.found && dlss5_gpu(s.found->gpu);
+    d.installed = s.c.native ? s.dlss5_runtime : s.dlss5_installed;
+    d.ready = d.installed && (d.gpu || s.dlss5_forced);
+    return d;
+}
+
+// ------------------------------------------------ pieces of the window
+
+// A small line of text in a smaller size.
+void small_text(const std::string &text, const ImVec4 &ink) {
+    ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 0.82f);
+    ImGui::PushStyleColor(ImGuiCol_Text, ink);
+    ImGui::TextUnformatted(text.c_str());
     ImGui::PopStyleColor();
     ImGui::PopFont();
-    ImGui::SameLine();
-    ImGui::AlignTextToFramePadding();
-    dim(std::string("  ") + GLASIR_VERSION);
-    dim("Modern PC graphics for your console, through a capture card.");
+}
 
+// A word or two in gold that does something, underlined under the mouse.
+bool link(const char *label) {
+    const ImVec2 size = ImGui::CalcTextSize(label), p = ImGui::GetCursorScreenPos();
+    const bool pressed = ImGui::InvisibleButton(label, size, ImGuiButtonFlags_EnableNav);
+    const bool hovered = ImGui::IsItemHovered();
+    ImDrawList *d = ImGui::GetWindowDrawList();
+    const ImU32 ink = ImGui::GetColorU32(hovered ? ui::kGoldBright : ui::kGold);
+    d->AddText(p, ink, label);
+    if (hovered) d->AddLine(ImVec2(p.x, p.y + size.y), ImVec2(p.x + size.x, p.y + size.y), ink, 1.0f);
+    if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    return pressed;
+}
+
+// The page's name and what it is for.
+void page_header(const char *title, const char *subtitle) {
+    ImGui::PushFont(ui::bold_font(), ImGui::GetStyle().FontSizeBase * 1.45f);
+    ImGui::TextUnformatted(title);
+    ImGui::PopFont();
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() - ImGui::GetStyle().ItemSpacing.y * 0.6f);
+    small_text(subtitle, ui::kTextDim);
+}
+
+// A tinted panel across the page with a coloured edge at its left: what asks
+// for a decision (an update). Ends with end_banner().
+void begin_banner(const char *id, const ImVec4 &colour) {
+    const ImGuiStyle &st = ImGui::GetStyle();
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(colour.x, colour.y, colour.z, 0.10f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, st.FrameRounding);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(st.WindowPadding.x * 0.72f, st.WindowPadding.y * 0.5f));
+    ImGui::BeginChild(id, ImVec2(0, 0),
+                      ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysAutoResize |
+                          ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_NavFlattened,
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+}
+
+void end_banner(const ImVec4 &colour) {
+    ImGui::EndChild();
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor();
+    const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+    ImGui::GetWindowDrawList()->AddRectFilled(a, ImVec2(a.x + px(3), b.y), ImGui::GetColorU32(colour),
+                                              ImGui::GetStyle().FrameRounding, ImDrawFlags_RoundCornersLeft);
+}
+
+// A message and its buttons in a line, or the buttons under it where they do not fit.
+void banner_line(const std::string &text, const ImVec4 &ink, float buttons_w) {
+    const float room = ImGui::GetContentRegionAvail().x;
+    ImGui::AlignTextToFramePadding();
+    ImGui::PushStyleColor(ImGuiCol_Text, ink);
+    if (ImGui::CalcTextSize(text.c_str()).x + buttons_w <= room) {
+        ImGui::TextUnformatted(text.c_str());
+        ImGui::PopStyleColor();
+        ImGui::SameLine(room + ImGui::GetStyle().WindowPadding.x - buttons_w + ImGui::GetStyle().ItemSpacing.x);
+    } else {
+        ImGui::TextWrapped("%s", text.c_str());
+        ImGui::PopStyleColor();
+    }
+}
+
+float small_buttons_width(std::initializer_list<const char *> labels) {
+    const ImGuiStyle &st = ImGui::GetStyle();
+    float w = 0;
+    for (const char *l : labels) w += ImGui::CalcTextSize(l).x + st.FramePadding.x * 2 + st.ItemSpacing.x;
+    return w;
+}
+
+// What asks for a decision stays in sight, at the top of every page: other
+// versions installed, a newer Glasir.
+void banners(Screen &s) {
+    if (!s.versions.empty() && s.other_versions) {
+        begin_banner("other-versions", ui::kGold);
+        banner_line("This Glasir was tested with other versions of the programs it runs on.", ui::kText,
+                    small_buttons_width({"Update"}));
+        if (ImGui::SmallButton("Update")) finish(s, LauncherAction::Setup);
+        end_banner(ui::kGold);
+    }
+    if (update_available(s)) {
+        begin_banner("update", ui::kGold);
+        const bool page = !s.release.page.empty();
+        banner_line("Glasir " + narrow(version_text(s.release.version)) + " is out.", ui::kGold,
+                    page ? small_buttons_width({"Update Glasir", "What's new"}) : small_buttons_width({"Update Glasir"}));
+        if (ImGui::SmallButton("Update Glasir")) finish(s, LauncherAction::SelfUpdate);
+        if (page) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton("What's new"))
+                ShellExecuteW(nullptr, L"open", s.release.page.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        }
+        end_banner(ui::kGold);
+    }
+}
+
+// A panel of a fixed size, for tiles side by side (end_tile: the height its
+// contents needed).
+void begin_tile(const char *id, float width, float height) {
+    const ImGuiStyle &st = ImGui::GetStyle();
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ui::kCard);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, st.FrameRounding * 1.5f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(st.WindowPadding.x * 0.72f, st.WindowPadding.y * 0.7f));
+    ImGui::BeginChild(id, ImVec2(width, height), ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_NavFlattened,
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+}
+
+float end_tile() {
+    const ImGuiStyle &st = ImGui::GetStyle();
+    const float need = ImGui::GetCursorPosY() - st.ItemSpacing.y + st.WindowPadding.y;
+    ImGui::EndChild();
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor();
+    return need;
+}
+
+// The rail's small pictures, drawn: Play's triangle, Graphics' spark, a screen, a gear.
+void nav_icon(int page, ImVec2 c, float r, ImU32 ink) {
+    ImDrawList *d = ImGui::GetWindowDrawList();
+    const float t = std::max(1.5f, r * 0.17f);
+    switch (page) {
+    case PagePlay:
+        d->AddTriangleFilled(ImVec2(c.x - r * 0.55f, c.y - r * 0.8f), ImVec2(c.x - r * 0.55f, c.y + r * 0.8f),
+                             ImVec2(c.x + r * 0.85f, c.y), ink);
+        break;
+    case PageGraphics:
+        for (int k = 0; k < 8; ++k) {
+            const float a = k * 0.785398f - 1.570796f, rad = k % 2 == 0 ? r : r * 0.32f;
+            d->PathLineTo(ImVec2(c.x + std::cos(a) * rad, c.y + std::sin(a) * rad));
+        }
+        d->PathFillConcave(ink);
+        break;
+    case PageDisplay:
+        d->AddRect(ImVec2(c.x - r, c.y - r * 0.78f), ImVec2(c.x + r, c.y + r * 0.42f), ink, r * 0.18f, 0, t);
+        d->AddLine(ImVec2(c.x, c.y + r * 0.42f), ImVec2(c.x, c.y + r * 0.8f), ink, t);
+        d->AddLine(ImVec2(c.x - r * 0.5f, c.y + r * 0.86f), ImVec2(c.x + r * 0.5f, c.y + r * 0.86f), ink, t);
+        break;
+    default:
+        d->AddCircle(c, r * 0.56f, ink, 24, t);
+        for (int k = 0; k < 8; ++k) {
+            const float a = k * 0.785398f;
+            d->AddLine(ImVec2(c.x + std::cos(a) * r * 0.62f, c.y + std::sin(a) * r * 0.62f),
+                       ImVec2(c.x + std::cos(a) * r * 0.98f, c.y + std::sin(a) * r * 0.98f), ink, t * 1.5f);
+        }
+        d->AddCircleFilled(c, r * 0.2f, ink, 12);
+        break;
+    }
+}
+
+// One of the rail's pages: its picture and name, a gold bar at its left while chosen. True when clicked.
+bool nav_item(int page, const char *label, bool chosen, const char *tip) {
+    const ImGuiStyle &st = ImGui::GetStyle();
+    const float h = std::round(ImGui::GetFrameHeight() * 1.3f), w = ImGui::GetContentRegionAvail().x;
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    ImGui::PushID(page);
+    const bool pressed = ImGui::InvisibleButton("##nav", ImVec2(w, h), ImGuiButtonFlags_EnableNav);
+    ImGui::PopID();
+    ui::tooltip(tip);
+    const bool hovered = ImGui::IsItemHovered();
+    ImDrawList *d = ImGui::GetWindowDrawList();
+    if (chosen || hovered)
+        d->AddRectFilled(p, ImVec2(p.x + w, p.y + h), ImGui::GetColorU32(ImVec4(1, 1, 1, chosen ? 0.075f : 0.04f)),
+                         st.FrameRounding);
+    if (chosen)
+        d->AddRectFilled(ImVec2(p.x, p.y + h * 0.24f), ImVec2(p.x + px(3), p.y + h * 0.76f), ImGui::GetColorU32(ui::kGold),
+                         px(2));
+    const float r = std::round(ImGui::GetFontSize() * 0.38f);
+    const ImVec4 ink = chosen ? ui::kText : hovered ? ImVec4(ui::kText.x, ui::kText.y, ui::kText.z, 0.88f) : ui::kTextDim;
+    nav_icon(page, ImVec2(p.x + px(12) + r, p.y + h * 0.5f), r,
+             ImGui::GetColorU32(chosen ? ui::kGold : ink));
+    const float tx = p.x + px(12) + 2 * r + px(10);
+    const ImVec2 ts = ImGui::CalcTextSize(label);
+    d->AddText(ImVec2(tx, std::floor(p.y + (h - ts.y) * 0.5f)), ImGui::GetColorU32(ink), label);
+    return pressed;
+}
+
+// A rounded line of state at the foot of the rail: a dot (colour, unless
+// none), its text cut to the line.
+void pill(const char *id, const std::string &text, const ImVec4 &ink, const ImVec4 *dot, const char *tip) {
+    ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 0.8f);
+    const float w = ImGui::GetContentRegionAvail().x, h = std::round(ImGui::GetFontSize() * 1.9f);
+    const float pad = std::round(ImGui::GetFontSize() * 0.75f), r = std::round(ImGui::GetFontSize() * 0.22f);
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton(id, ImVec2(w, h));
+    if (tip) ui::tooltip(tip);
+    ImDrawList *d = ImGui::GetWindowDrawList();
+    d->AddRectFilled(p, ImVec2(p.x + w, p.y + h), ImGui::GetColorU32(ImVec4(1, 1, 1, 0.05f)), h * 0.5f);
+    float x = p.x + pad;
+    if (dot) {
+        d->AddCircleFilled(ImVec2(x + r, p.y + h * 0.5f), r, ImGui::GetColorU32(*dot), 12);
+        x += 2 * r + px(7);
+    }
+    const std::string shown = fit(text, p.x + w - pad - x);
+    const ImVec2 ts = ImGui::CalcTextSize(shown.c_str());
+    d->AddText(ImVec2(x, std::floor(p.y + (h - ts.y) * 0.5f)), ImGui::GetColorU32(ink), shown.c_str());
+    ImGui::PopFont();
+}
+
+// ------------------------------------------------ the rail
+
+const char *const kPageNames[PageCount] = {"Play", "Graphics", "Display & Sound", "System"};
+const char *const kPageTips[PageCount] = {
+    "The capture card, and what runs on its picture for this session.",
+    "DLSS 5, frame generation, scaling and sharpening.",
+    "How the window is shown, HDR's helpers, and the sound.",
+    "The engine, starting, the downloads and a bug report.",
+};
+
+void draw_rail(Screen &s) {
+    const ImGuiStyle &st = ImGui::GetStyle();
+    // The name in gold, the version beside it.
+    const float y0 = ImGui::GetCursorPosY();
+    ImGui::PushFont(ui::bold_font(), st.FontSizeBase * 1.6f);
+    ImGui::PushStyleColor(ImGuiCol_Text, ui::kGold);
+    ImGui::TextUnformatted("Glasir");
+    const float name_h = ImGui::GetItemRectSize().y;
+    ImGui::PopStyleColor();
+    ImGui::PopFont();
+    ImGui::SameLine(0, px(8));
+    const float badge_h = ImGui::GetFrameHeight() * 0.82f;
+    ImGui::SetCursorPosY(y0 + std::round((name_h - badge_h) * 0.5f) + px(2));
+    ui::badge(GLASIR_VERSION, ui::kTextDim);
+    ImGui::SetCursorPosY(y0 + name_h + px(2));
+    // A short gold bar and what Glasir is for.
+    {
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        ImGui::PushFont(nullptr, st.FontSizeBase * 0.78f);
+        const float th = ImGui::GetFontSize();
+        ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(p.x + px(1), p.y + th * 0.5f - px(1)),
+                                                  ImVec2(p.x + px(17), p.y + th * 0.5f + px(1)),
+                                                  ImGui::GetColorU32(ui::kGold), px(1));
+        ImGui::SetCursorScreenPos(ImVec2(p.x + px(24), p.y));
+        ImGui::PushStyleColor(ImGuiCol_Text, ui::kTextDim);
+        ImGui::TextUnformatted("CONSOLE CAPTURE");
+        ImGui::PopStyleColor();
+        ImGui::PopFont();
+    }
+    ImGui::Dummy(ImVec2(0, px(14)));
+
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(st.ItemSpacing.x, px(4)));
+    for (int i = 0; i < PageCount; ++i)
+        if (nav_item(i, kPageNames[i], s.page == i, kPageTips[i])) go(s, i);
+    ImGui::PopStyleVar();
+
+    // What the PC has, at the rail's foot.
+    const Found *f = s.found;
+    ImGui::PushFont(nullptr, st.FontSizeBase * 0.8f);
+    const float pill_h = std::round(ImGui::GetFontSize() * 1.9f);
+    ImGui::PopFont();
+    const float gap = px(6);
+    const float pills = 3 * pill_h + 2 * gap;
+    const float at = ImGui::GetWindowHeight() - px(18) - pills;  // the rail's padding (draw())
+    if (at > ImGui::GetCursorPosY()) ImGui::SetCursorPosY(at);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(st.ItemSpacing.x, gap));
+    {
+        const bool known = f && f->gpu.found;
+        const std::string gpu = !f ? "Finding the GPU..." : known ? gpu_short(f->gpu.name) : "GPU not found";
+        const bool rtx = f && dlss5_gpu(f->gpu);
+        const std::string tip = known ? narrow(f->gpu.name) + (rtx ? "\nRuns DLSS 5." : "\nDLSS 5 needs an NVIDIA RTX 30, 40 or 50 series GPU.")
+                                      : std::string("The GPU the display is on.");
+        const ImVec4 green = kGood, grey = ui::kTextDim;
+        pill("##gpu", gpu, known ? ui::kText : ui::kTextDim, known ? (rtx ? &green : &grey) : nullptr, tip.c_str());
+    }
+    {
+        const char *text = "Windows HDR: unknown";
+        ImVec4 dot = ui::kTextDim;
+        switch (s.windows_hdr) {
+        case DisplayHdrState::On: text = "Windows HDR on", dot = kGood; break;
+        case DisplayHdrState::Off: text = "Windows HDR off", dot = ui::kGold; break;
+        case DisplayHdrState::Unsupported: text = "SDR display"; break;
+        default: break;
+        }
+        pill("##hdr", text, ui::kText, &dot,
+             "Whether Windows has HDR on for the display this window is on (Windows Display settings, Use HDR). An HDR "
+             "picture needs it on.");
+    }
+    {
+        const ImVec4 dot = s.c.native ? ui::kGold : ui::kTextDim;
+        pill("##engine", s.c.native ? "Native D3D12" : "Classic (mpv)", ui::kText, &dot,
+             "What shows the picture (System, Engine).");
+    }
+    ImGui::PopStyleVar();
+}
+
+// ------------------------------------------------ the pages
+
+void capture_card(Screen &s, const Resolved &r) {
     Choice &c = s.c;
     const Found *f = s.found;
-    ui::section("CAPTURE");
+    ui::section("CAPTURE CARD");
     ui::begin_card("capture");
     if (!f) {
         dim("Looking for capture cards...");
-    } else {
-        ModeRequest request;
-        request.hdr = c.hdr && !c.hdr_auto;
-        request.max_auto_height = UINT32(GetSystemMetrics(SM_CYSCREEN));
-        const CaptureDevice *automatic = choose_device(f->devices, L"", request);
-        if (!automatic && c.hdr_auto) {
-            // A card whose only modes are 10-bit (main.cpp does the same).
-            ModeRequest ten_bit = request;
-            ten_bit.hdr = true;
-            automatic = choose_device(f->devices, L"", ten_bit);
-        }
-        const CaptureDevice *device = c.device.empty() ? automatic : nullptr;
-        for (const auto &d : f->devices)
-            if (!c.device.empty() && names_match(d.name, c.device)) device = &d;
-        // Automatic watches the signal in the card's 10-bit mode, if it has one.
-        bool ten_bit_modes = false;
-        if (device)
-            for (const auto &m : device->modes) ten_bit_modes = ten_bit_modes || (m.supported && m.format == PixelFormat::P010);
-        const bool ten_bit = c.hdr_auto ? ten_bit_modes : c.hdr;
-        request.hdr = ten_bit;
-        bool directshow = false;
-        for (const auto &n : f->directshow_only) directshow = directshow || (!c.device.empty() && names_match(n, c.device));
-
-        row("Card");
-        const std::string auto_label =
-            automatic ? "Automatic (" + utf8(automatic->name) + ")" : std::string("Automatic (none found yet)");
-        const std::string current = c.device.empty() ? auto_label : utf8(c.device) + (directshow ? "  (DirectShow)" : "");
-        if (ui::begin_combo("##card", current.c_str())) {
-            if (ImGui::Selectable(auto_label.c_str(), c.device.empty())) c.device.clear();
-            // Items are told apart by their place, not their text: two cards
-            // can share a name, and ImGui warns about matching IDs.
-            int id = 0;
-            for (const auto &d : f->devices) {
-                ImGui::PushID(id++);
-                if (ImGui::Selectable(utf8(d.name).c_str(), names_match(d.name, c.device))) c.device = d.name;
-                ImGui::PopID();
-            }
-            for (const auto &n : f->directshow_only) {
-                ImGui::PushID(id++);
-                if (ImGui::Selectable((utf8(n) + "  (DirectShow)").c_str(), names_match(n, c.device))) c.device = n;
-                ImGui::PopID();
-            }
-            ImGui::EndCombo();
-        }
-        if (directshow) dim("This card works only through DirectShow: no dedup, so no frame generation.");
-        if (f->devices.empty() && f->directshow_only.empty()) dim("No capture card found. Plug it in and start Glasir again.");
-
-        const int picture = ui::choice(
-            "Picture", {"Automatic", "SDR", "HDR"}, c.hdr_auto ? 0 : c.hdr ? 2 : 1, column(),
-            "Automatic: SDR or HDR as the console sends it. Glasir tells from the picture, in the card's 10-bit modes, "
-            "and follows it while you play.\nSDR also offers the card's 8-bit modes, which are often larger or faster.\n"
-            "HDR lists only the card's HDR (10-bit) modes and keeps the screen in HDR. With an NVIDIA RTX GPU an SDR "
-            "signal is then turned into HDR (More options).");
-        if (picture == 0) c.hdr_auto = true;
-        else if (picture > 0) c.hdr_auto = false, c.hdr = picture == 2;
-        if (c.hdr_auto && device && !ten_bit_modes) dim("This card has no 10-bit mode: SDR.");
-        if (!c.hdr_auto && c.hdr && s.windows_hdr == DisplayHdrState::Off) {
-            ui::warn("Windows HDR is off on this display. Turn on Use HDR in Windows Display settings.");
-            if (ImGui::SmallButton("Display settings"))
-                ShellExecuteW(nullptr, L"open", L"ms-settings:display", nullptr, nullptr, SW_SHOWNORMAL);
-        }
-
-        const auto modes = modes_for(device, ten_bit);
-        bool mode_ok = c.width == 0;
-        for (const auto &m : modes)
-            mode_ok = mode_ok || (m.width == c.width && m.height == c.height && std::abs(m.fps - c.fps) < 0.01);
-        if (!mode_ok && device) c.width = c.height = 0, c.fps = 0;  // not offered here: back to automatic
-        request.width = request.height = 0;
-        request.fps = 0;
-        const auto picked = device ? choose_mode(device->modes, request) : std::nullopt;
-        const std::string auto_mode =
-            picked ? "Automatic (" + mode_text(picked->width, picked->height, picked->fps) + ")" : std::string("Automatic");
-        c.shown_height = c.width ? c.height : (picked ? picked->height : 0);
-        row("Mode");
-        const std::string mode_label = c.width ? mode_text(c.width, c.height, c.fps) : auto_mode;
-        if (ui::begin_combo("##mode", mode_label.c_str())) {
-            const bool auto_hdr = !ten_bit && picked && has_hdr(device, picked->width, picked->height, picked->fps);
-            if (mode_item(auto_mode, c.width == 0, auto_hdr)) c.width = c.height = 0, c.fps = 0;
-            int id = 0;
-            for (const auto &m : modes) {
-                const bool on = m.width == c.width && m.height == c.height && std::abs(m.fps - c.fps) < 0.01;
-                ImGui::PushID(id++);
-                if (mode_item(mode_text(m.width, m.height, m.fps), on, !ten_bit && has_hdr(device, m.width, m.height, m.fps))) {
-                    c.width = m.width;
-                    c.height = m.height;
-                    c.fps = m.fps;
-                }
-                ImGui::PopID();
-            }
-            ImGui::EndCombo();
-        }
-        if (device && modes.empty()) dim(ten_bit ? "This card has no HDR mode Glasir can read." : "This card has no mode Glasir can read; mpv opens it through DirectShow.");
+        ui::end_card();
+        return;
     }
-    ui::end_card();
+    row("Card");
+    const std::string auto_label =
+        r.automatic ? "Automatic (" + utf8(r.automatic->name) + ")" : std::string("Automatic (none found yet)");
+    const std::string current = c.device.empty() ? auto_label : utf8(c.device) + (r.directshow ? "  (DirectShow)" : "");
+    if (ui::begin_combo("##card", current.c_str())) {
+        if (ImGui::Selectable(auto_label.c_str(), c.device.empty())) c.device.clear();
+        // Items are told apart by their place, not their text: two cards
+        // can share a name, and ImGui warns about matching IDs.
+        int id = 0;
+        for (const auto &d : f->devices) {
+            ImGui::PushID(id++);
+            if (ImGui::Selectable(utf8(d.name).c_str(), names_match(d.name, c.device))) c.device = d.name;
+            ImGui::PopID();
+        }
+        for (const auto &n : f->directshow_only) {
+            ImGui::PushID(id++);
+            if (ImGui::Selectable((utf8(n) + "  (DirectShow)").c_str(), names_match(n, c.device))) c.device = n;
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+    if (r.directshow) dim("This card works only through DirectShow: no dedup, so no frame generation.");
+    if (f->devices.empty() && f->directshow_only.empty()) dim("No capture card found. Plug it in and start Glasir again.");
 
-    ui::section("ENHANCEMENTS");
-    ui::begin_card("enhancements");
-    const bool nr_gpu = f && dlss5_gpu(f->gpu);
-    const bool forced = s.dlss5_forced;
-    const bool nr_installed = c.native ? s.dlss5_runtime : s.dlss5_installed;
-    const bool nr_ready = nr_installed && (nr_gpu || forced);
-    if (!nr_ready) ImGui::BeginDisabled();
-    bool dlss5 = c.dlss5 && nr_ready;
-    if (ui::toggle("DLSS 5 neural rendering", &dlss5)) c.dlss5 = dlss5;
-    if (!nr_ready) ImGui::EndDisabled();
-    if (f && !nr_gpu && !forced)
+    const int picture = ui::choice(
+        "Picture", {"Automatic", "SDR", "HDR"}, c.hdr_auto ? 0 : c.hdr ? 2 : 1, column(),
+        "Automatic: SDR or HDR as the console sends it. Glasir tells from the picture, in the card's 10-bit modes, "
+        "and follows it while you play.\nSDR also offers the card's 8-bit modes, which are often larger or faster.\n"
+        "HDR lists only the card's HDR (10-bit) modes and keeps the screen in HDR. With an NVIDIA RTX GPU an SDR "
+        "signal is then turned into HDR (Graphics).");
+    if (picture == 0) c.hdr_auto = true;
+    else if (picture > 0) c.hdr_auto = false, c.hdr = picture == 2;
+    if (c.hdr_auto && r.device && !r.ten_bit_modes) dim("This card has no 10-bit mode: SDR.");
+    if (!c.hdr_auto && c.hdr && s.windows_hdr == DisplayHdrState::Off) {
+        // In a line with its button where it fits.
+        const char *text = "Windows HDR is off on this display.";
+        const float button_w = small_buttons_width({"Display settings"});
+        if (ImGui::CalcTextSize(text).x + button_w <= ImGui::GetContentRegionAvail().x) {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(ui::kGold, "%s", text);
+            ImGui::SameLine();
+        } else {
+            ui::warn(text);
+        }
+        if (ImGui::SmallButton("Display settings"))
+            ShellExecuteW(nullptr, L"open", L"ms-settings:display", nullptr, nullptr, SW_SHOWNORMAL);
+        ui::tooltip("Turn on Use HDR in Windows Display settings: an HDR picture needs it.");
+    }
+
+    const std::string auto_mode = r.picked ? "Automatic (" + mode_text(r.picked->width, r.picked->height, r.picked->fps) + ")"
+                                           : std::string("Automatic");
+    row("Mode");
+    const std::string mode_label = c.width ? mode_text(c.width, c.height, c.fps) : auto_mode;
+    if (ui::begin_combo("##mode", mode_label.c_str())) {
+        const bool auto_hdr = !r.ten_bit && r.picked && has_hdr(r.device, r.picked->width, r.picked->height, r.picked->fps);
+        if (mode_item(auto_mode, c.width == 0, auto_hdr)) c.width = c.height = 0, c.fps = 0;
+        int id = 0;
+        for (const auto &m : r.modes) {
+            const bool on = m.width == c.width && m.height == c.height && std::abs(m.fps - c.fps) < 0.01;
+            ImGui::PushID(id++);
+            if (mode_item(mode_text(m.width, m.height, m.fps), on, !r.ten_bit && has_hdr(r.device, m.width, m.height, m.fps))) {
+                c.width = m.width;
+                c.height = m.height;
+                c.fps = m.fps;
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+    if (r.device && r.modes.empty())
+        dim(r.ten_bit ? "This card has no HDR mode Glasir can read."
+                      : "This card has no mode Glasir can read; mpv opens it through DirectShow.");
+    ui::end_card();
+}
+
+// DLSS 5's switch and what keeps it off. Its effective state (on and possible).
+bool dlss5_controls(Screen &s, const char *label) {
+    Choice &c = s.c;
+    const Found *f = s.found;
+    const Dlss5State d = dlss5_state(s);
+    if (!d.ready) ImGui::BeginDisabled();
+    bool dlss5 = c.dlss5 && d.ready;
+    if (ui::toggle(label, &dlss5,
+                   "NVIDIA's DLSS 5 neural rendering on the picture, on an RTX 30, 40 or 50 series GPU. How it "
+                   "looks is set while playing."))
+        c.dlss5 = dlss5;
+    if (!d.ready) ImGui::EndDisabled();
+    if (f && !d.gpu && !s.dlss5_forced)
         dim("Needs an NVIDIA RTX 30, 40 or 50 series GPU" +
             (f->gpu.found ? " (this PC: " + utf8(f->gpu.name) + ")." : std::string(".")));
-    else if (f && !nr_installed) {
+    else if (f && !d.installed) {
         dim("Not downloaded yet (about 250 MB).");
-        if (ImGui::Button("Download DLSS 5")) {
-            s.action = LauncherAction::Setup;
-            s.finished = true;
-        }
+        if (ImGui::Button("Download DLSS 5")) finish(s, LauncherAction::Setup);
     }
-    ui::toggle("Frame generation", &c.framegen,
-               "Draws a frame between each two of the game's, so 30 fps looks like 60 and 60 like 120, when the "
-               "display can show it. The game reacts no faster.");
+    return c.dlss5 && d.ready;
+}
+
+const char *const kFramegenTip =
+    "Draws a frame between each two of the game's, so 30 fps looks like 60 and 60 like 120, when the display can "
+    "show it. The game reacts no faster.";
+const char *const kRateTip =
+    "How many frames are shown for each of the game's: 2x makes 30 fps look like 60, 3x like 90, 4x like 120. Where "
+    "the display or the GPU cannot keep up with that many, the highest that holds steady is shown; the menu (Tab) "
+    "says when.";
+
+void page_play(Screen &s, const Resolved &r) {
+    Choice &c = s.c;
+    page_header("Play", "Pick the capture card and what runs on its picture, then press Play.");
+    banners(s);
+    capture_card(s, r);
+
+    ui::section("QUICK ENHANCEMENTS");
+    const float gap = ImGui::GetStyle().ItemSpacing.x * 1.2f;
+    const float tile_w = std::floor((ImGui::GetContentRegionAvail().x - gap) * 0.5f);
+    const float tile_h = std::max(s.tile_h, ImGui::GetFrameHeight() * 2.5f);
+    float need = 0;
+    begin_tile("dlss5-tile", tile_w, tile_h);
+    dlss5_controls(s, "DLSS 5");
+    if (dlss5_state(s).ready) small_text("Neural rendering on the picture.", ui::kTextDim);
+    need = std::max(need, end_tile());
+    ImGui::SameLine(0, gap);
+    begin_tile("framegen-tile", tile_w, tile_h);
+    ui::toggle("Frame generation", &c.framegen, kFramegenTip);
     if (c.framegen) {
-        const int rate = ui::choice("Rate", {"2x", "3x", "4x"}, c.multiplier - 2, column(),
-                                    "How many frames are shown for each of the game's: 2x makes 30 fps look like 60, "
-                                    "3x like 90, 4x like 120. Where the display or the GPU cannot keep up with that "
-                                    "many, the highest that holds steady is shown; the menu (Tab) says when.");
+        const int rate = ui::segmented("rate", {"2x", "3x", "4x"}, c.multiplier - 2, 0, kRateTip);
+        if (rate >= 0) c.multiplier = rate + 2;
+    } else {
+        small_text("Off: the game's own frames only.", ui::kTextDim);
+    }
+    ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 0.82f);
+    if (link("More in Graphics")) go(s, PageGraphics);
+    ImGui::PopFont();
+    need = std::max(need, end_tile());
+    s.tile_h = need;
+}
+
+void page_graphics(Screen &s) {
+    Choice &c = s.c;
+    const Found *f = s.found;
+    page_header("Graphics", "DLSS 5, frame generation, and how the picture is scaled and sharpened.");
+    banners(s);
+
+    ui::section("DLSS 5");
+    ui::begin_card("dlss5");
+    const bool dlss5 = dlss5_controls(s, "DLSS 5 neural rendering");
+    if (dlss5_state(s).ready)
+        dim(c.native ? "Its Image and Look settings are in the menu while playing (Tab)."
+                     : "Its settings are on ReShade's Home page while playing.");
+    ui::end_card();
+
+    ui::section("FRAME GENERATION");
+    ui::begin_card("framegen");
+    ui::toggle("Frame generation", &c.framegen, kFramegenTip);
+    if (c.framegen) {
+        const int rate = ui::choice("Rate", {"2x", "3x", "4x"}, c.multiplier - 2, column(), kRateTip);
         if (rate >= 0) c.multiplier = rate + 2;
         // NVIDIA's frame generation in place of Glasir's own, where the GPU runs it.
         const bool nvidia_gpu = f && vfg_gpu(f->gpu);
@@ -662,10 +1117,7 @@ void draw(Screen &s) {
         if (nvidia_gpu && c.nvidia && !s.vfg_installed) {
             dim("NVIDIA Video Frame Generation is not downloaded yet (about 440 MB). Until it is, Glasir's own makes "
                 "the frames.");
-            if (ImGui::Button("Download it")) {
-                s.action = LauncherAction::SetupVfg;
-                s.finished = true;
-            }
+            if (ImGui::Button("Download it")) finish(s, LauncherAction::SetupVfg);
         } else if (nvidia_gpu && c.nvidia) {
             ImGui::PushID("nvidia");
             const int q = ui::choice("Quality", {"Low", "Medium", "High", "Auto"}, c.nvidia_quality, column(),
@@ -683,104 +1135,21 @@ void draw(Screen &s) {
         }
     }
     ui::end_card();
-    keep_scaling_possible(c, f);
 
-    ImGui::Dummy(ImVec2(0, ImGui::GetStyle().ItemSpacing.y * 0.5f));
-    const float button_h = ImGui::GetFrameHeight() * 1.7f;
-    ImGui::PushStyleColor(ImGuiCol_Button, ui::kGold);
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ui::kGoldBright);
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.75f, 0.58f, 0.18f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_Text, ui::kOnGold);
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, ImGui::GetStyle().FrameRounding * 1.5f);
-    ImGui::PushFont(ui::bold_font(), ImGui::GetStyle().FontSizeBase * 1.15f);
-    if (ImGui::Button("Play", ImVec2(-1, button_h))) {
-        s.action = LauncherAction::Play;
-        s.finished = true;
-    }
-    ImGui::PopFont();
-    ImGui::PopStyleVar();
-    ImGui::PopStyleColor(4);
-    dim(!c.native && !s.classic_installed
-            ? "mpv and ReShade are downloaded when you press Play. While playing, Tab opens the menu."
-            : "While playing, Tab opens the menu.");
+    ui::section("SCALING AND SHARPENING");
+    ui::begin_card("scaling");
+    if (scaling_rows(c, f, s.sr_installed))
+        finish(s, LauncherAction::SetupVfg);  // one package: frame generation and super resolution
+    ui::end_card();
 
-    // What asks for a decision stays in sight: other versions installed, a newer Glasir.
-    if (!s.versions.empty() && s.other_versions) {
-        ui::warn("This Glasir was tested with other versions of the programs it runs on.");
-        if (ImGui::SmallButton("Update")) {
-            s.action = LauncherAction::Setup;
-            s.finished = true;
-        }
-    }
-    if (s.extras && s.extras->update && s.extras->update->state() == UpdateCheck::State::Available) {
-        if (s.release.tag.empty()) s.release = s.extras->update->release();
-        ImGui::AlignTextToFramePadding();
-        ImGui::PushStyleColor(ImGuiCol_Text, ui::kGold);
-        ImGui::TextUnformatted(("Glasir " + narrow(version_text(s.release.version)) + " is out.").c_str());
-        ImGui::PopStyleColor();
-        ImGui::SameLine();
-        if (ImGui::SmallButton("Update Glasir")) {
-            s.action = LauncherAction::SelfUpdate;
-            s.finished = true;
-        }
-        if (!s.release.page.empty()) {
-            ImGui::SameLine();
-            if (ImGui::SmallButton("What's new"))
-                ShellExecuteW(nullptr, L"open", s.release.page.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-        }
-    }
-
-    // What is set once, each group under its name: sharpness and scaling, how the picture is shown,
-    // the sound; then the downloads and a bug report.
-    if (ui::disclosure("More options", &s.more)) {
-        ui::begin_card("more");
-        // What shows the picture: Glasir's own engine, or mpv with ReShade (Glasir up to 0.4).
-        row("Engine");
-        if (ui::begin_combo("##engine", c.native ? "Native (Direct3D 12)" : "Classic (mpv)")) {
-            if (ImGui::Selectable("Native (Direct3D 12)", c.native)) c.native = true;
-            if (ImGui::Selectable("Classic (mpv)", !c.native)) c.native = false;
-            ImGui::EndCombo();
-        }
-        ui::tooltip("Native: Glasir shows the picture itself, with DLSS 5, frame generation and the scalings, and "
-                    "keeps G-SYNC on with the GPU's super resolution and RTX HDR. Needs no other program.\nClassic: "
-                    "through mpv with ReShade's add-ons, as Glasir up to 0.4 did: ArtCNN and Anime4K scaling, and "
-                    "capture cards offered through DirectShow only.");
-        if (!c.native && !s.classic_installed) dim("mpv and ReShade are downloaded when you press Play.");
-        ui::divider();
-        ui::section("SHARPNESS AND SCALING");
-        if (scaling_row(c, f, s.sr_installed)) {
-            s.action = LauncherAction::SetupVfg;  // one package: frame generation and super resolution
-            s.finished = true;
-        }
-        ui::divider();
-        ui::section("DISPLAY");
-        const int shown = ui::choice("Show as", {"Full screen", "Borderless", "Window"}, c.fullscreen ? 0 : c.borderless ? 1 : 2,
-                                     column(),
-                                     c.native ? "Full screen: the screen is Glasir's alone.\nBorderless: a window without a "
-                                                "frame that fills the screen."
-                                              : "Full screen: mpv's own, as f or a double-click switches it.\nBorderless: a "
-                                                "window without a frame that fills the screen.");
-        if (shown == 0) c.borderless = c.fullscreen = true;
-        else if (shown == 1) c.borderless = true, c.fullscreen = false;
-        else if (shown == 2) c.borderless = c.fullscreen = false;
-        // The native engine draws the bars itself and keeps the whole screen (independent flip): not needed there.
-        if (c.borderless && !c.fullscreen && !c.native)
-            ui::toggle("Skip the black bars", &c.skip_bars,
-                       "For a picture of another shape than the screen (16:9 on an ultrawide): DLSS 5 and frame "
-                       "generation work on the picture only, a lighter load. On some PCs Windows then composes the "
-                       "window: G-SYNC cannot follow it and frame generation falls short of double. The menu (Tab) "
-                       "says when.");
-        ui::toggle("Status HUD", &c.hud,
-                   "Shows a small status strip (SDR/HDR, fps, G-SYNC) in the top-left corner. F7 toggles it while "
-                   "playing.");
-        // NVIDIA RTX Video HDR, in the GPU's video processor (as its super resolution).
-        if (!c.hdr_auto && c.hdr && f && std::wstring(vsr_kind(f->gpu)) == L"nvidia")
-            ui::toggle("RTX HDR for SDR", &c.rtx_hdr,
-                       "With Picture set to HDR: when the console sends SDR, NVIDIA RTX Video HDR turns it into HDR "
-                       "and the screen stays in HDR. Glasir tells SDR from HDR by the picture. HDR must be on in "
-                       "Windows. Off: everything is shown as HDR.");
-        // NVIDIA Reflex, which the frame generation add-on asks the driver for.
-        if (f && f->gpu.vendor == kVendorNvidia) {
+    // NVIDIA's helpers, where the GPU has them.
+    const bool reflex = f && f->gpu.vendor == kVendorNvidia;
+    const bool rtx_hdr = !c.hdr_auto && c.hdr && f && std::wstring(vsr_kind(f->gpu)) == L"nvidia";
+    if (reflex || rtx_hdr) {
+        ui::section("LATENCY AND HDR");
+        ui::begin_card("latency");
+        // NVIDIA Reflex, which the frame generation asks the driver for.
+        if (reflex) {
             const int latency = ui::choice(
                 "NVIDIA Reflex", {"Off", "On", "Boost"}, c.low_latency, column(),
                 "NVIDIA Reflex's low latency mode for the picture. With frame generation on a GPU that has time to "
@@ -789,65 +1158,303 @@ void draw(Screen &s) {
                 "speed: more power and heat.");
             if (latency >= 0) c.low_latency = latency;
         }
-        ui::divider();
-        ui::section("SOUND");
-        ui::toggle("Play the card's sound", &c.audio);
-        if (c.audio && f) {
-            row("Input");
-            const std::string own = "The card's own (automatic)";
-            const std::string current = c.audio_device.empty() ? own : utf8(c.audio_device);
-            if (ui::begin_combo("##audio", current.c_str())) {
-                if (ImGui::Selectable(own.c_str(), c.audio_device.empty())) c.audio_device.clear();
-                int id = 0;
-                for (const auto &a : f->audio) {
-                    ImGui::PushID(id++);
-                    if (ImGui::Selectable(utf8(a.name).c_str(), a.name == c.audio_device)) c.audio_device = a.name;
-                    ImGui::PopID();
-                }
-                ImGui::EndCombo();
-            }
-        }
-        if (c.audio) {
-            ui::toggle("Follow frame generation", &c.audio_auto_delay,
-                       "Automatically adds frame generation's pacing delay on top of the audio delay (in the Tab menu "
-                       "or glasir.ini) while it is running, and smoothly removes it when it is off. Set your base "
-                       "delay with frame generation off so it is not counted twice.");
-            if (c.audio_auto_delay && !c.framegen) dim("Not used now: frame generation is off.");
-        }
-        ui::divider();
-        ui::toggle("Open this window when Glasir starts", &c.show);
-        if (!c.show) dim("Glasir then plays at once. Hold Shift while starting it to see this window.");
+        // NVIDIA RTX Video HDR, in the GPU's video processor (as its super resolution).
+        if (rtx_hdr)
+            ui::toggle("RTX HDR for SDR", &c.rtx_hdr,
+                       "With Picture set to HDR: when the console sends SDR, NVIDIA RTX Video HDR turns it into HDR "
+                       "and the screen stays in HDR. Glasir tells SDR from HDR by the picture. HDR must be on in "
+                       "Windows. Off: everything is shown as HDR.");
         ui::end_card();
+    }
+}
 
-        if (!s.versions.empty()) {
-            ImGui::AlignTextToFramePadding();
-            dim(s.versions);
-            ImGui::SameLine();
-            if (ImGui::SmallButton("Download again")) {
-                s.action = LauncherAction::Setup;
-                s.finished = true;
+void page_display(Screen &s) {
+    Choice &c = s.c;
+    const Found *f = s.found;
+    page_header("Display & Sound", "How the picture's window is shown, and the card's sound.");
+    banners(s);
+
+    ui::section("DISPLAY");
+    ui::begin_card("display");
+    const int shown = ui::choice("Show as", {"Full screen", "Borderless", "Window"}, c.fullscreen ? 0 : c.borderless ? 1 : 2,
+                                 column(),
+                                 c.native ? "Full screen: the screen is Glasir's alone.\nBorderless: a window without a "
+                                            "frame that fills the screen."
+                                          : "Full screen: mpv's own, as f or a double-click switches it.\nBorderless: a "
+                                            "window without a frame that fills the screen.");
+    if (shown == 0) c.borderless = c.fullscreen = true;
+    else if (shown == 1) c.borderless = true, c.fullscreen = false;
+    else if (shown == 2) c.borderless = c.fullscreen = false;
+    // The native engine draws the bars itself and keeps the whole screen (independent flip): not needed there.
+    if (c.borderless && !c.fullscreen && !c.native)
+        ui::toggle("Skip the black bars", &c.skip_bars,
+                   "For a picture of another shape than the screen (16:9 on an ultrawide): DLSS 5 and frame "
+                   "generation work on the picture only, a lighter load. On some PCs Windows then composes the "
+                   "window: G-SYNC cannot follow it and frame generation falls short of double. The menu (Tab) "
+                   "says when.");
+    ui::toggle("Status HUD (F7)", &c.hud,
+               "Shows a small status strip (SDR/HDR, fps, G-SYNC) in the top-left corner. F7 toggles it while "
+               "playing.");
+    ui::end_card();
+
+    ui::section("SOUND");
+    ui::begin_card("sound");
+    ui::toggle("Play the card's sound", &c.audio);
+    if (c.audio && f) {
+        row("Input");
+        const std::string own = "The card's own (automatic)";
+        const std::string current = c.audio_device.empty() ? own : utf8(c.audio_device);
+        if (ui::begin_combo("##audio", current.c_str())) {
+            if (ImGui::Selectable(own.c_str(), c.audio_device.empty())) c.audio_device.clear();
+            int id = 0;
+            for (const auto &a : f->audio) {
+                ImGui::PushID(id++);
+                if (ImGui::Selectable(utf8(a.name).c_str(), a.name == c.audio_device)) c.audio_device = a.name;
+                ImGui::PopID();
             }
-        }
-        if (s.extras && s.extras->bug_report && s.bug) {
-            const int state = s.bug->state.load();
-            ImGui::AlignTextToFramePadding();
-            if (state == BugReport::Saving) {
-                dim("Saving a bug report...");
-            } else {
-                if (ImGui::SmallButton("Save a bug report")) s.bug->start(s.extras->bug_report);
-                ImGui::SameLine();
-                if (state == BugReport::Saved)
-                    dim("Saved in \"Bug reports\" (logs, settings and the PC; no user name).");
-                else if (state == BugReport::Failed)
-                    dim("Could not save it: " + narrow(s.bug->error));
-                else
-                    dim("F9 while playing adds pictures of the frames on screen.");
-            }
+            ImGui::EndCombo();
         }
     }
-    s.content_height = ImGui::GetCursorPosY() + ImGui::GetStyle().WindowPadding.y;
-    ImGui::End();
+    if (c.audio) {
+        ui::toggle("Follow frame generation", &c.audio_auto_delay,
+                   "Automatically adds frame generation's pacing delay on top of the audio delay (in the Tab menu "
+                   "or glasir.ini) while it is running, and smoothly removes it when it is off. Set your base "
+                   "delay with frame generation off so it is not counted twice.");
+        if (c.audio_auto_delay && !c.framegen) dim("Not used now: frame generation is off.");
+    }
+    ui::end_card();
 }
+
+void page_system(Screen &s) {
+    Choice &c = s.c;
+    page_header("System", "The engine, starting Glasir, the downloads and bug reports.");
+    banners(s);
+
+    // What shows the picture: Glasir's own engine, or mpv with ReShade (Glasir up to 0.4).
+    ui::section("ENGINE");
+    ui::begin_card("engine");
+    const char *engine_tip =
+        "Native: Glasir shows the picture itself, with DLSS 5, frame generation and the scalings, and keeps G-SYNC "
+        "on with the GPU's super resolution and RTX HDR. Needs no other program.\nClassic: through mpv with "
+        "ReShade's add-ons, as Glasir up to 0.4 did: ArtCNN and Anime4K scaling, and capture cards offered through "
+        "DirectShow only.";
+    const int engine = ui::segmented("engine", {"Native (Direct3D 12)", "Classic (mpv)"}, c.native ? 0 : 1, 0, engine_tip);
+    if (engine >= 0) c.native = engine == 0;
+    dim(c.native ? "Glasir shows the picture itself and keeps G-SYNC on. Needs no other program."
+                 : "mpv with ReShade's add-ons, as Glasir up to 0.4: ArtCNN, Anime4K and DirectShow-only cards.");
+    if (!c.native && !s.classic_installed) dim("mpv and ReShade are downloaded when you press Play.");
+    ui::end_card();
+
+    ui::section("STARTUP");
+    ui::begin_card("startup");
+    ui::toggle("Open this window when Glasir starts", &c.show);
+    if (!c.show) dim("Glasir then plays at once. Hold Shift while starting it to see this window.");
+    ui::end_card();
+
+    ui::section("INSTALLED COMPONENTS");
+    ui::begin_card("components");
+    dim(s.versions.empty() ? std::string("Nothing downloaded yet.") : s.versions);
+    if (!s.versions.empty() && s.other_versions)
+        ui::warn("This Glasir was tested with other versions of the programs it runs on.");
+    if (ImGui::SmallButton(s.versions.empty() ? "Download components"
+                           : s.other_versions ? "Update components"
+                                              : "Download again"))
+        finish(s, LauncherAction::Setup);
+    if (update_available(s)) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::PushStyleColor(ImGuiCol_Text, ui::kGold);
+        ImGui::TextUnformatted(("Glasir " + narrow(version_text(s.release.version)) + " is out.").c_str());
+        ImGui::PopStyleColor();
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Update Glasir")) finish(s, LauncherAction::SelfUpdate);
+        if (!s.release.page.empty()) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton("What's new"))
+                ShellExecuteW(nullptr, L"open", s.release.page.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        }
+    }
+    ui::end_card();
+
+    if (s.extras && s.extras->bug_report && s.bug) {
+        ui::section("DIAGNOSTICS");
+        ui::begin_card("diagnostics");
+        const int state = s.bug->state.load();
+        if (state == BugReport::Saving) {
+            ImGui::AlignTextToFramePadding();
+            dim("Saving a bug report...");
+        } else {
+            if (ImGui::SmallButton("Save a bug report")) s.bug->start(s.extras->bug_report);
+            if (state == BugReport::Saved)
+                dim("Saved in \"Bug reports\" (logs, settings and the PC; no user name).");
+            else if (state == BugReport::Failed)
+                dim("Could not save it: " + narrow(s.bug->error));
+            else
+                dim("F9 while playing adds pictures of the frames on screen.");
+        }
+        ui::end_card();
+    }
+}
+
+// ------------------------------------------------ the bar along the bottom
+
+// What Play will run, in a line.
+std::string launch_summary(const Screen &s, const Resolved &r, ImVec4 &ink) {
+    const Choice &c = s.c;
+    const Found *f = s.found;
+    ink = ui::kText;
+    if (!f) {
+        ink = ui::kTextDim;
+        return "Looking for capture cards...";
+    }
+    if (f->devices.empty() && f->directshow_only.empty()) {
+        ink = ui::kAlert;
+        return "No capture card found";
+    }
+    const std::string sep = "  \xC2\xB7  ";
+    std::string line;
+    if (!c.device.empty()) line = utf8(c.device);
+    else if (r.automatic) line = utf8(r.automatic->name);
+    else {
+        ink = ui::kGold;
+        line = "No card picked";
+    }
+    const auto mode = [](UINT32 w, UINT32 h, double fps) { return std::format("{}x{} {} fps", w, h, fps_text(fps)); };
+    if (c.width) line += sep + mode(c.width, c.height, c.fps);
+    else if (r.picked) line += sep + mode(r.picked->width, r.picked->height, r.picked->fps);
+    line += sep + (c.hdr_auto ? (r.ten_bit_modes ? "SDR/HDR auto" : "SDR") : c.hdr ? "HDR" : "SDR");
+    line += sep + (c.native ? "Native D3D12" : "Classic");
+    return line;
+}
+
+void draw_footer(Screen &s, const Resolved &r) {
+    const ImGuiStyle &st = ImGui::GetStyle();
+    const ImVec2 size = ImGui::GetWindowSize();
+    const float pad = px(20);
+    const float button_h = std::round(ImGui::GetFrameHeight() * 1.25f);
+    const float button_w = std::max(px(140), std::round(ImGui::GetFontSize() * 7.8f));
+    const float room = size.x - pad * 3 - button_w;
+
+    // Left: what will run, and a hint under it.
+    ImVec4 ink;
+    const std::string summary = launch_summary(s, r, ink);
+    const float line = ImGui::GetFontSize();
+    ImGui::PushFont(nullptr, st.FontSizeBase * 0.8f);
+    const float hint_h = ImGui::GetFontSize();
+    ImGui::PopFont();
+    const float block = line + px(3) + hint_h;
+    const float y = std::round((size.y - block) * 0.5f);
+    ImGui::SetCursorPos(ImVec2(pad, y));
+    ImGui::PushStyleColor(ImGuiCol_Text, ink);
+    ImGui::TextUnformatted(fit(summary, room).c_str());
+    ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip) && ImGui::CalcTextSize(summary.c_str()).x > room)
+        ui::tooltip(summary.c_str());
+    ImGui::SetCursorPos(ImVec2(pad, y + line + px(3)));
+    ImGui::PushFont(nullptr, st.FontSizeBase * 0.8f);
+    ImGui::PushStyleColor(ImGuiCol_Text, ui::kTextDim);
+    ImGui::TextUnformatted(fit(!s.c.native && !s.classic_installed
+                                   ? "mpv and ReShade are downloaded on Play  \xC2\xB7  Tab opens the menu while playing"
+                                   : "Enter plays  \xC2\xB7  Tab opens the menu while playing",
+                               room)
+                               .c_str());
+    ImGui::PopStyleColor();
+    ImGui::PopFont();
+
+    // Right: Play.
+    ImGui::SetCursorPos(ImVec2(size.x - pad - button_w, std::round((size.y - button_h) * 0.5f)));
+    ImGui::PushStyleColor(ImGuiCol_Button, ui::kGold);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ui::kGoldBright);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.75f, 0.58f, 0.18f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Text, ui::kOnGold);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, st.FrameRounding * 1.25f);
+    ImGui::PushFont(ui::bold_font(), st.FontSizeBase * 1.1f);
+    if (ImGui::Button("Play", ImVec2(button_w, button_h))) finish(s, LauncherAction::Play);
+    ImGui::PopFont();
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor(4);
+}
+
+// ------------------------------------------------ the whole window
+
+void draw(Screen &s) {
+    const ImGuiIO &io = ImGui::GetIO();
+    // Enter plays, unless a list is open, something is being typed, or the
+    // keyboard's ring is on an item (Enter is then that item's).
+    const bool enter = (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)) &&
+                       !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel) &&
+                       !ImGui::IsAnyItemActive() && !io.NavVisible;
+
+    ImGui::SetNextWindowPos(ImVec2(0, 0));
+    ImGui::SetNextWindowSize(io.DisplaySize);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, kPane);
+    ImGui::Begin("launcher", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                     ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
+
+    Choice &c = s.c;
+    const Resolved r = resolve(c, s.found);
+    keep_scaling_possible(c, s.found);
+
+    const ImVec2 size = io.DisplaySize;
+    const float rail_w = px(185), footer_h = px(64);
+    const float body_h = std::max(1.0f, size.y - footer_h);
+    const ImU32 hairline = ImGui::GetColorU32(kHairline);
+    constexpr ImGuiWindowFlags fixed = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
+
+    // The rail.
+    ImGui::SetCursorPos(ImVec2(0, 0));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, kRail);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(px(12), px(18)));
+    ImGui::BeginChild("rail", ImVec2(rail_w, body_h), ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_NavFlattened,
+                      fixed);
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor();
+    {
+        const ImVec2 p = ImGui::GetWindowPos();
+        ImGui::GetWindowDrawList()->AddLine(ImVec2(p.x + rail_w - 0.5f, p.y), ImVec2(p.x + rail_w - 0.5f, p.y + body_h),
+                                            hairline, 1.0f);
+    }
+    draw_rail(s);
+    ImGui::EndChild();
+
+    // The page, scrolled where it is longer than the window.
+    ImGui::SetCursorPos(ImVec2(rail_w, 0));
+    if (s.page_changed) ImGui::SetNextWindowScroll(ImVec2(0, 0));
+    s.page_changed = false;
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, kPane);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(px(24), px(20)));
+    ImGui::BeginChild("page", ImVec2(size.x - rail_w, body_h),
+                      ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_NavFlattened);
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor();
+    switch (s.page) {
+    case PageGraphics: page_graphics(s); break;
+    case PageDisplay: page_display(s); break;
+    case PageSystem: page_system(s); break;
+    default: page_play(s, r); break;
+    }
+    ImGui::Dummy(ImVec2(0, px(2)));
+    ImGui::EndChild();
+
+    // The bar with Play.
+    ImGui::SetCursorPos(ImVec2(0, body_h));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, kFooter);
+    ImGui::BeginChild("footer", ImVec2(size.x, footer_h), ImGuiChildFlags_NavFlattened, fixed);
+    ImGui::PopStyleColor();
+    {
+        const ImVec2 p = ImGui::GetWindowPos();
+        ImGui::GetWindowDrawList()->AddLine(ImVec2(p.x, p.y + 0.5f), ImVec2(p.x + size.x, p.y + 0.5f), hairline, 1.0f);
+    }
+    draw_footer(s, r);
+    ImGui::EndChild();
+
+    ImGui::End();
+    if (enter && !s.finished) finish(s, LauncherAction::Play);
+}
+
 
 // What changed goes into glasir.ini; what did not stays as the user wrote it.
 void save(const std::wstring &path, const Choice &c, const Choice &o, bool nr_gpu) {
@@ -885,6 +1492,8 @@ void save(const std::wstring &path, const Choice &c, const Choice &o, bool nr_gp
         v.push_back({L"video", L"scaling_quality", scaling_quality_name(c.scaling_quality)});
     if (c.scale_to != o.scale_to) v.push_back({L"video", L"scale_to", scale_to_name(c.scale_to)});
     if (c.sharpen != o.sharpen) v.push_back({L"video", L"sharpen", sharpen_name(c.sharpen)});
+    if (c.sharpen_method != o.sharpen_method)
+        v.push_back({L"video", L"sharpen_method", sharpen_method_name(Settings::SharpenMethod(c.sharpen_method))});
     if (c.low_latency != o.low_latency) v.push_back({L"video", L"low_latency", low_latency_name(c.low_latency)});
     if (v.empty()) return;
     save_settings(path, v);
@@ -940,6 +1549,7 @@ Choice from(const Settings &s) {
     c.scaling_quality = s.scaling_quality;
     c.scale_to = s.scale_to;
     c.sharpen = s.sharpen;
+    c.sharpen_method = int(s.sharpen_method);
     c.low_latency = s.low_latency;
     return c;
 }
@@ -1034,23 +1644,7 @@ LauncherAction run_launcher(const std::wstring &settings_path, const std::wstrin
         ImGui::NewFrame();
         draw(screen);
         ImGui::Render();
-        // The window takes the height its contents need (up to the screen's).
-        RECT client{};
-        GetClientRect(w.hwnd, &client);
-        const int want = int(std::ceil(screen.content_height));
-        if (want > 0 && std::abs(want - int(client.bottom)) > 2) {
-            RECT r{0, 0, client.right, want};
-            const UINT dpi = GetDpiForWindow(w.hwnd);
-            AdjustWindowRectExForDpi(&r, DWORD(GetWindowLongPtrW(w.hwnd, GWL_STYLE)), FALSE, 0, dpi);
-            MONITORINFO mi{sizeof(mi)};
-            GetMonitorInfoW(MonitorFromWindow(w.hwnd, MONITOR_DEFAULTTONEAREST), &mi);
-            RECT now{};
-            GetWindowRect(w.hwnd, &now);
-            const int height = std::min(int(r.bottom - r.top), int(mi.rcWork.bottom - mi.rcWork.top));
-            const int top = std::max(mi.rcWork.top, std::min(now.top, mi.rcWork.bottom - height));
-            SetWindowPos(w.hwnd, nullptr, now.left, top, r.right - r.left, height, SWP_NOZORDER | SWP_NOACTIVATE);
-        }
-        const float clear[4] = {0.06f, 0.06f, 0.07f, 1.0f};
+        const float clear[4] = {0.078f, 0.078f, 0.094f, 1.0f};
         ID3D11RenderTargetView *target = w.rtv.Get();
         w.context->OMSetRenderTargets(1, &target, nullptr);
         w.context->ClearRenderTargetView(target, clear);
