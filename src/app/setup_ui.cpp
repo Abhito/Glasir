@@ -97,7 +97,7 @@ std::optional<std::vector<Component>> ask_native_setup(const SetupChoice &choice
         L"(github.com/NVIDIA/DLSS), about 250 MB, in the versions this Glasir was tested with. Each keeps its own "
         L"licence (" + notices + L").";
     const wchar_t *footer =
-        L"The classic engine (Engine under More options) plays through mpv with ReShade's add-ons: ArtCNN and "
+        L"The classic engine (Engine on the System page) plays through mpv with ReShade's add-ons: ArtCNN and "
         L"Anime4K scaling, and capture cards offered through DirectShow only.";
     const TASKDIALOG_BUTTON buttons[] = {{kDownload, L"Download"}};
     TASKDIALOGCONFIG c{};

@@ -952,7 +952,7 @@ int play_native(const Settings &s, Source &src, const MpvPlan &plan, PictureMode
                 const std::wstring &settings_path, HANDLE quit_event, bool &stuck, bool &restart) {
     if (!src.raw) {  // run() plays it with the classic engine when mpv is there
         report(L"The native engine reads capture cards through Media Foundation, and \"" + src.device_name +
-               L"\" is offered through DirectShow only. Pick Engine: Classic (mpv) under More options in Glasir's "
+               L"\" is offered through DirectShow only. Pick Classic (mpv) under Engine on the System page in Glasir's "
                L"window (it downloads mpv and ReShade), or set [engine] backend = classic in glasir.ini.");
         return 1;
     }

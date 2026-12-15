@@ -538,7 +538,7 @@ hud = 0
 ; and the in-game menu (Tab), without mpv or ReShade; only DLSS 5's runtime
 ; is downloaded. classic: mpv with ReShade's add-ons, as Glasir up to 0.4
 ; showed it (setup then downloads mpv and ReShade); it also plays cards that
-; Media Foundation cannot open (DirectShow only). The window's More options
+; Media Foundation cannot open (DirectShow only). The window's System page
 ; switches it. Glasir.exe --engine classic|native does for one start.
 backend = native
 

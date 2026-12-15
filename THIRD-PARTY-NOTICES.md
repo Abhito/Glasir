@@ -105,8 +105,9 @@ SOFTWARE.
 
 ### AMD FidelityFX Super Resolution 1
 
-`engine\portable_config\shaders\glasir_fsr1.glsl` (the FSR 1 scaling) and
-`glasir_rcas.glsl` beside it (Sharpen: FSR 1's sharpening pass alone) are
+`engine\portable_config\shaders\glasir_fsr1.glsl` (the FSR 1 scaling),
+`glasir_rcas.glsl` beside it (Sharpen: FSR 1's sharpening pass alone), and the
+native engine's `PSEasu`/`PSRcas` passes in `src/native/scale.hlsl` are
 Glasir's port of AMD's `ffx_fsr1.h`, from
 https://github.com/GPUOpen-Effects/FidelityFX-FSR (v1.0.2).
 
@@ -244,8 +245,8 @@ include it.
 <!--
 Added as each part is ported (docs/PLAN.md):
 - MPV-SW-Capture by TyRaS-SW (MIT) - scripts we keep, marked as modified.
-- NVIDIA Image Scaling (MIT), Adaptive Sharpen (BSD-2-Clause),
-  KrigBilateral (LGPL-3.0, own file + LICENSES/LGPL-3.0.txt), if ever used.
+- NVIDIA Image Scaling (MIT), KrigBilateral (LGPL-3.0, own file +
+  LICENSES/LGPL-3.0.txt), if ever used.
 - DLSS5-Feeder (MIT, Jean-Laurent Rouzies; portions NIGos, MIT) if shipped.
 -->
 

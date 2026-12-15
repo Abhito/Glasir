@@ -1917,6 +1917,10 @@ int Engine::run(std::wstring &error) {
     for (const auto &v : values)
         log(L"keeping {}.{} = {} in {}", widen(v.section), widen(v.key), widen(v.value), c_.settings_path);
     if (!values.empty() && !c_.settings_path.empty()) ini_save_values(c_.settings_path, values);
+    if (rs_.device_lost) {
+        error = L"The GPU was reset (driver update or crash). Start Glasir again.";
+        return 1;
+    }
     return 0;
 }
 
