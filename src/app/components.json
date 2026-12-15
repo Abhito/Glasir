@@ -1,10 +1,10 @@
 {
   "about": "The versions of the downloaded programs this Glasir was tested with (src/app/components.h). Written by tools/pin_components.py from an engine folder's components.ini.",
   "mpv": {
-    "version": "20261212-git-55de5f1627",
-    "url": "https://github.com/zhongfly/mpv-winbuild/releases/download/2026-12-12-55de5f1627/mpv-x86_64-20261212-git-55de5f1627.7z",
-    "sha256": "a66f7a57c0a4bf7d33d7e074bd12bf60647de7b07efe66eb5b826116ac124c59",
-    "size": 34232222
+    "version": "20261214-git-55de5f1627",
+    "url": "https://github.com/zhongfly/mpv-winbuild/releases/download/2026-12-14-55de5f1627/mpv-x86_64-20261214-git-55de5f1627.7z",
+    "sha256": "31d8dbb3b296ea127a57df31499c38cd8e71a8b5b0834d2cd3722aae929dd8f5",
+    "size": 34247402
   },
   "reshade": {
     "version": "6.8.0",
