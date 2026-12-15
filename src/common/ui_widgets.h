@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cfloat>
+#include <cstddef>
 #include <cmath>
 #include <cstdio>
 #include <initializer_list>
@@ -52,18 +53,27 @@ inline void alert(const char *text) {
     ImGui::PopStyleColor();
 }
 
-// What the last item is for, shown while the mouse rests on it.
+// What the last item is for, shown while the mouse rests on it: a sentence
+// or two, wrapped to a short line.
 inline void tooltip(const char *text) {
-    if (!ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) return;
+    if (!text || !*text || !ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) return;
     const float size = ImGui::GetFontSize();
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(size * 0.6f, size * 0.45f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(size * 0.65f, size * 0.5f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(size * 0.4f, size * 0.25f));
     if (ImGui::BeginTooltip()) {
-        ImGui::PushTextWrapPos(size * 20.0f);
+        ImGui::PushTextWrapPos(size * 18.0f);
         ImGui::TextUnformatted(text);
         ImGui::PopTextWrapPos();
         ImGui::EndTooltip();
     }
-    ImGui::PopStyleVar();
+    ImGui::PopStyleVar(2);
+}
+
+// The tooltip of a row's i-th choice: its own where it has one, else the
+// row's.
+inline const char *option_tip(std::initializer_list<const char *> option_tips, int i, const char *tip) {
+    if (i >= 0 && std::size_t(i) < option_tips.size() && option_tips.begin()[i]) return option_tips.begin()[i];
+    return tip;
 }
 
 // A group's name above its card.
@@ -116,7 +126,7 @@ inline bool toggle(const char *label, bool *value, const char *tip = nullptr) {
     const bool pressed = ImGui::InvisibleButton("##toggle", ImVec2(w, h), ImGuiButtonFlags_EnableNav);
     ImGui::PopID();
     if (pressed) *value = !*value;
-    if (tip) tooltip(tip);
+    tooltip(tip);
     const bool hovered = ImGui::IsItemHovered();
     const float on = eased(*value ? 1.0f : 0.0f);
     ImDrawList *d = ImGui::GetWindowDrawList();
@@ -133,10 +143,11 @@ inline bool toggle(const char *label, bool *value, const char *tip = nullptr) {
 }
 
 // A row of choices, one chosen, across `width` (0: what is left of the
-// line); tip: what they are for. The one clicked if it is not the chosen
-// one, else -1.
+// line); tip: what they are for; option_tips: what each one does, shown on
+// that choice alone (a null one, or none: tip). The one clicked if it is not
+// the chosen one, else -1.
 inline int segmented(const char *id, std::initializer_list<const char *> labels, int current, float width = 0,
-                     const char *tip = nullptr) {
+                     const char *tip = nullptr, std::initializer_list<const char *> option_tips = {}) {
     const ImGuiStyle &s = ImGui::GetStyle();
     const float h = ImGui::GetFrameHeight();
     if (width <= 0) width = ImGui::GetContentRegionAvail().x;
@@ -163,7 +174,7 @@ inline int segmented(const char *id, std::initializer_list<const char *> labels,
         ImGui::PushID(i);
         if (ImGui::InvisibleButton("##choice", ImVec2(std::max(w, 1.0f), h), ImGuiButtonFlags_EnableNav) && i != current) clicked = i;
         ImGui::PopID();
-        if (tip) tooltip(tip);
+        tooltip(option_tip(option_tips, i, tip));
         const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
         const bool chosen = i == current, hovered = ImGui::IsItemHovered();
         if (chosen)
@@ -190,14 +201,16 @@ inline float segmented_width(std::initializer_list<const char *> labels) {
 
 // A label, and the choices in the rest of the line from `column` on - or
 // under the label, across the line, where they would be squeezed there.
+// tip: on the label (and on a choice without its own); option_tips: one for
+// each choice, as segmented().
 inline int choice(const char *label, std::initializer_list<const char *> labels, int current, float column,
-                  const char *tip = nullptr) {
+                  const char *tip = nullptr, std::initializer_list<const char *> option_tips = {}) {
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(label);
-    if (tip) tooltip(tip);
+    tooltip(tip);
     const float right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
     if (segmented_width(labels) <= right - column) ImGui::SameLine(column);
-    return segmented(label, labels, current, 0, tip);
+    return segmented(label, labels, current, 0, tip, option_tips);
 }
 
 // The track of a slider across the line (Dear ImGui's slider underneath,

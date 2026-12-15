@@ -39,8 +39,8 @@ bool dlss5_running(const MenuModel &m) { return m.dlss5 && m.dlss5_state == "on"
 void dlss5_toggle(const MenuModel &m, MenuChanges &c) {
     bool on = m.dlss5;
     if (ui::toggle("DLSS 5", &on,
-                   "NVIDIA's neural rendering on the picture: more detail and cleaner edges, for a few milliseconds "
-                   "of GPU time a frame. RTX 30, 40 and 50 series. F6 switches it for the session; here it is kept."))
+                   "NVIDIA's neural rendering: more detail and cleaner edges (RTX 30, 40, 50). F6 switches it for "
+                   "the session; here it is kept."))
         c.dlss5 = on;
     if (m.dlss5 && m.dlss5_state == "unavailable" && !m.dlss5_why.empty()) {
         const std::string why = "Not running: " + m.dlss5_why + ".";
@@ -51,7 +51,7 @@ void dlss5_toggle(const MenuModel &m, MenuChanges &c) {
 void framegen_controls(const MenuModel &m, MenuChanges &c, bool full) {
     if (!m.framegen_available) ImGui::BeginDisabled();
     bool fg = m.framegen && m.framegen_available;
-    if (ui::toggle("Frame generation", &fg, "Makes frames in between the game's for smoother motion. F8 switches it "
+    if (ui::toggle("Frame generation", &fg, "Makes frames between the game's for smoother motion. F8 switches it "
                                             "for the session."))
         c.framegen = fg;
     if (!m.framegen_available) {
@@ -62,15 +62,19 @@ void framegen_controls(const MenuModel &m, MenuChanges &c, bool full) {
     }
     if (!m.framegen) return;
     const int frames = ui::choice("Rate", {"2x", "3x", "4x"}, std::clamp(m.multiplier, 2, 4) - 2, column(),
-                                  "How many frames are shown for each of the game's: 2x makes 30 fps look like 60, "
-                                  "3x like 90, 4x like 120. Where the display or the GPU cannot keep up with that "
-                                  "many, the highest that holds steady is shown.");
+                                  "Frames shown for each of the game's. Where the display or GPU cannot keep up, "
+                                  "the highest steady rate is shown.",
+                                  {"Two frames for each of the game's: 30 fps looks like 60, 60 like 120.",
+                                   "Three frames for each of the game's: 30 fps looks like 90.",
+                                   "Four frames for each of the game's: 30 fps looks like 120."});
     if (frames >= 0) c.multiplier = frames + 2;
     if (full) {
         // NVIDIA Video Frame Generation, where it is downloaded (or chosen).
         if (m.vfg_offered || m.framegen_nvidia) {
             const int by = ui::choice("Made by", {"Glasir", "NVIDIA"}, m.framegen_nvidia ? 1 : 0, column(),
-                                      "Glasir: its own frame generation. NVIDIA: NVIDIA Video Frame Generation.");
+                                      "Whose frame generation makes the frames.",
+                                      {"Glasir's own frame generation, on any GPU.",
+                                       "NVIDIA Video Frame Generation (RTX 40 or 50 series)."});
             if (by >= 0) c.framegen_nvidia = by == 1;
         }
         // Chosen, but it could not run: Glasir's own makes the frames.
@@ -86,10 +90,11 @@ void framegen_controls(const MenuModel &m, MenuChanges &c, bool full) {
             ImGui::PushID("nvidia");
             const int q = ui::choice("Quality", {"Low", "Medium", "High", pick}, std::clamp(m.nvidia_quality, 0, 3),
                                      column(),
-                                     "NVIDIA's model. A larger one is cleaner and takes more GPU time, which adds "
-                                     "delay. High is for 30 fps games with DLSS 5 off: with DLSS 5 on, Medium gives "
-                                     "more even frames.\nAuto picks the largest that keeps up with the game, and "
-                                     "picks again when the load changes.");
+                                     "NVIDIA's model: a larger one is cleaner, and takes more GPU time and delay.",
+                                     {"The smallest model: the least GPU time and delay.",
+                                      "A middle model: the most even frames with DLSS 5 on.",
+                                      "The largest model: for 30 fps games with DLSS 5 off.",
+                                      "Picks the largest model that keeps up, and again when the load changes."});
             ImGui::PopID();
             if (q >= 0) c.nvidia_quality = q;
             if (m.nvidia_quality == 2 && dlss5_running(m)) ui::note("With DLSS 5 on, Medium gives more even frames.");
@@ -112,13 +117,17 @@ void scaling_choice(const MenuModel &m, MenuChanges &c) {
     int mode_at = -1;
     for (int i = 0; i < 4; ++i)
         if (kModes[i] == m.scaling) mode_at = i;
-    const char *const kTip =
-        "How the capture is scaled to its place on the screen. Lanczos: as mpv scales. FSR 1: AMD's edge-adaptive "
-        "upscaling, sharper (scaling down, Lanczos either way). VSR: NVIDIA RTX Video Super Resolution, its quality "
-        "level set in the NVIDIA app (System, Video). NVIDIA SR: NVIDIA's Video Super Resolution with quality "
-        "levels. G-SYNC stays on with both here.";
-    const int scaling = nvidia_modes ? ui::choice("Scaling", {"Lanczos", "FSR 1", "VSR", "NVIDIA SR"}, mode_at, column(), kTip)
-                                     : ui::choice("Scaling", {"Lanczos", "FSR 1"}, mode_at, column(), kTip);
+    const char *const kTip = "How the capture is scaled to its place on the screen.";
+    // One for each choice; with two choices the last two go unused.
+    const std::initializer_list<const char *> kTips = {
+        "As mpv scales: soft and clean, the lightest on the GPU.",
+        "AMD's edge-adaptive upscaling: sharper. Scaling down is Lanczos either way.",
+        "NVIDIA RTX Video Super Resolution; its quality is set in the NVIDIA app (System, Video). G-SYNC stays on.",
+        "NVIDIA's Video Super Resolution with quality levels, run by Glasir. G-SYNC stays on.",
+    };
+    const int scaling = nvidia_modes
+                            ? ui::choice("Scaling", {"Lanczos", "FSR 1", "VSR", "NVIDIA SR"}, mode_at, column(), kTip, kTips)
+                            : ui::choice("Scaling", {"Lanczos", "FSR 1"}, mode_at, column(), kTip, kTips);
     if (scaling >= 0) c.scaling = kModes[scaling];
 }
 
@@ -126,9 +135,10 @@ void picture_choice(const MenuModel &m, MenuChanges &c) {
     if (!(m.hdr || m.hdr_available)) return;
     const int picture = ui::choice(
         "Picture", {"Auto", "SDR", "HDR"}, m.picture, column(),
-        m.live ? "Auto tells SDR from HDR by the picture and follows the console. SDR and HDR say it yourself."
-               : "Auto tells SDR from HDR by the picture and follows the console. A change here starts the picture "
-                 "again: the card has to be opened in another mode.");
+        m.live ? "Whether the picture is shown as SDR or HDR."
+               : "Whether the picture is shown as SDR or HDR. A change restarts the picture in another mode.",
+        {"Tells SDR from HDR by the picture, and follows the console.", "Always SDR, whatever the console sends.",
+         "Always HDR, whatever the console sends."});
     if (picture >= 0) c.picture = picture;
 }
 
@@ -259,9 +269,8 @@ void tab_dlss5(const MenuModel &m, MenuChanges &c) {
             std::snprintf(text, sizeof(text), "NR idle (a still picture)");
         ImGui::TextUnformatted(text);
         ImGui::PopFont();
-        ui::tooltip("DLSS 5's GPU time for each new frame of the game (its input, motion vectors, the model and the "
-                    "resolve), against the time between the frames shown. The graph: a second's time over the "
-                    "last 30 s; the red line is the frame's time.");
+        ui::tooltip("DLSS 5's GPU time per new game frame, against the time between frames shown. The graph covers "
+                    "30 s; the red line is the frame's time.");
         sparkline(m.dlss5_history, frame_ms);
     } else if (m.dlss5 && m.dlss5_state == "on") {
         ui::note("Starting: the model loads (a second or two the first time).");
@@ -274,18 +283,17 @@ void tab_dlss5(const MenuModel &m, MenuChanges &c) {
     ui::section("IMAGE");
     ui::begin_card("dlss5_image");
     ui::slider_reset("Strength", "##d5_strength", &d.intensity, 0, 100, 5, defaults.intensity, "%.2f", 100.0f,
-                     "How much of DLSS 5's picture is shown: 1.00 is the model's own, lower blends the capture back "
-                     "in, 0 leaves it as it is. Free: the model does the blend.");
+                     "How much of DLSS 5's picture is shown: 1.00 the model's own, lower blends the capture back in. "
+                     "Costs nothing.");
     ImGui::PushID("d5");
     int v = ui::choice("Style", {"Default", "Natural", "Cinematic"}, std::clamp(d.style, 0, 2), column(),
-                       "The model's look (DLSSNR.Style, as RenoDX names them): Default is the runtime's own, Natural "
-                       "and Cinematic force those looks. Each changes the picture; switching starts the model's "
-                       "history again for a moment.");
+                       "The model's look (DLSSNR.Style). Switching restarts its history for a moment.",
+                       {"The runtime's own look.", "Forces the Natural look.", "Forces the Cinematic look."});
     if (v >= 0) d.style = v;
     v = ui::choice("Model", {"Default", "Alternate"}, std::clamp(d.preset, 0, 1), column(),
-                   "The runtime has two models (render presets 0 and 1; the others give preset 0's picture). "
-                   "Alternate is larger: it changes the picture a little more and takes about 1.7x the GPU time. "
-                   "Switching loads it, and the picture stops for a moment.");
+                   "Which of the runtime's two models runs. Switching stops the picture for a moment.",
+                   {"Render preset 0: the usual model.",
+                    "Render preset 1: larger, changes the picture a little more, about 1.7x the GPU time."});
     if (v >= 0) d.preset = v;
     ui::divider();
     static constexpr int kScales[] = {100, 67, 58, 50};  // dlss5_stage.h's kDlss5Scale*
@@ -293,11 +301,11 @@ void tab_dlss5(const MenuModel &m, MenuChanges &c) {
     for (int i = 0; i < 4; ++i)
         if (kScales[i] == d.scale) scale_at = i;
     const char *const kScaleTip =
-        "The size DLSS 5 works at, as a share of the picture's: lower takes much less GPU time (about half at "
-        "Performance), and its change is brought back to full size along the picture's edges, so the picture stays "
-        "sharp. Full 100 %, Quality 67 %, Balanced 58 %, Performance 50 %. A new size makes the model again: the "
-        "picture stops for a moment.";
-    v = ui::choice("Resolution", {"Full", "Quality", "Balanced", "Perf."}, scale_at, column(), kScaleTip);
+        "The size DLSS 5 works at; lower takes less GPU time and the picture stays sharp. A change stops the picture "
+        "for a moment.";
+    v = ui::choice("Resolution", {"Full", "Quality", "Balanced", "Perf."}, scale_at, column(), kScaleTip,
+                   {"100 %: the picture's own size.", "67 %: a little less GPU time.", "58 %: less GPU time.",
+                    "50 %: Performance, about half the GPU time."});
     if (v >= 0) d.scale = kScales[v];
     ui::slider_reset("Resolution scale", "##d5_scale", &d.scale, 50, 100, 1, defaults.scale, "%d %%", 0.0f, kScaleTip);
     if (running && (m.dlss5_w != m.dlss5_out_w || m.dlss5_h != m.dlss5_out_h)) {
@@ -307,22 +315,21 @@ void tab_dlss5(const MenuModel &m, MenuChanges &c) {
         ui::note(text);
     }
     v = ui::choice("Hook point", {"After scaling", "Before scaling"}, m.enhance_first ? 1 : 0, column(),
-                   "After scaling: DLSS 5 runs on the picture at the screen's size, as in the classic engine. Before "
-                   "scaling: on the capture at its own size, then the scaling (less GPU time where the capture is "
-                   "smaller than the screen).");
+                   "Where DLSS 5 runs: before or after the picture is scaled.",
+                   {"On the picture at the screen's size, as in the classic engine.",
+                    "On the capture at its own size, then scaled: less GPU time on a smaller capture."});
     if (v >= 0) c.enhance_first = v == 1;
     if (m.hdr || m.rtx_now) {
         ui::divider();
         v = ui::choice("HDR white", {"Auto", "Manual"}, d.white_auto ? 0 : 1, column(),
-                       "HDR only: the brightness DLSS 5 takes as white (its model is made for SDR pictures). Auto: "
-                       "203 nits, HDR's diffuse white, lowered slowly in dark scenes (to 64 nits at the darkest) so "
-                       "DLSS 5 sees their shadows clearly; the picture's brightness stays the console's either way, "
-                       "and highlights brighter than the white are kept as they were. Manual sets a fixed white.");
+                       "The brightness DLSS 5 takes as white in HDR. The picture's brightness stays the console's.",
+                       {"203 nits, lowered in dark scenes (to 64) so DLSS 5 sees shadows clearly.",
+                        "A fixed white, set below."});
         if (v >= 0) d.white_auto = v == 0;
         if (!d.white_auto) {
             ui::slider_reset("HDR diffuse white", "##d5_white", &d.white, 203, 1000, 10, 203, "%d nits", 0.0f,
-                             "Higher: DLSS 5 works on more of the highlights, and the rest of the picture looks "
-                             "darker to it. Lower: the other way. 203 is Auto's in a normal scene.");
+                             "Higher: DLSS 5 works on more of the highlights, and the rest looks darker to it. 203 "
+                             "is Auto's in a normal scene.");
         }
     }
     ImGui::PopID();
@@ -332,50 +339,45 @@ void tab_dlss5(const MenuModel &m, MenuChanges &c) {
     ui::section("LOOK");
     ui::begin_card("dlss5_look");
     ui::slider_reset("Local tone", "##d5_tone", &d.local_tone, 0, 100, 5, defaults.local_tone, "%.2f", 100.0f,
-                     "How much the model reworks brightness and contrast region by region (DLSSNR.LocalToneStrength). "
-                     "Lower keeps the game's own lighting while its detail still comes through. 1.00 is the model's "
-                     "own.");
+                     "How much the model reworks brightness and contrast region by region. Lower keeps the game's "
+                     "lighting.");
     ui::slider_reset("Structure", "##d5_structure", &d.structure, 0, 100, 5, defaults.structure, "%.2f", 100.0f,
-                     "How much the model reworks fine structure and detail (DLSSNR.LocalStructureStrength). 1.00 is "
-                     "the model's own.");
+                     "How much the model reworks fine structure and detail.");
     ui::slider_reset("Color strength", "##d5_color", &d.color, 0, 100, 5, defaults.color, "%.2f", 100.0f,
-                     "How much of the model's change of colour is kept (Glasir's own blend after it): lower keeps the "
-                     "game's colours and saturation, with the model's light and detail.");
+                     "How much of the model's colour change is kept. Lower keeps the game's colours, with the "
+                     "model's light and detail.");
     ui::slider_reset("Temporal stability", "##d5_stability", &d.stability, 0, 100, 5, defaults.stability, "%.2f",
                      100.0f,
-                     "Calms the flicker DLSS 5 makes in dark scenes: where the game's own picture has not changed, "
-                     "part of what the model did the frames before is kept (followed along the motion). Moving "
-                     "things, flashes and the game's own pixels are not blurred. Mostly in shadows; 0 is the model "
-                     "as it is.");
+                     "Calms DLSS 5's flicker in dark scenes by keeping some of its earlier frames where the game's "
+                     "picture is unchanged. Motion is not blurred.");
     ui::divider();
     ui::toggle("Character mask", &d.character_mask,
-               "Lets the model find people, so Character / skin applies to their skin (DLSSNR.UseAutoMask). It also "
-               "changes the rest of the picture slightly.");
+               "Lets the model find people, so Character / skin applies to them. Changes the rest slightly too.");
     ImGui::BeginDisabled(!d.character_mask);
     int skin = d.skin_independent ? d.skin : d.structure;
     // While skin follows Structure there is nothing to set here (nor to reset).
     ImGui::BeginDisabled(!d.skin_independent);
     if (ui::slider_reset("Character / skin", "##d5_skin", &skin, 0, 100, 5, defaults.skin,
                          d.skin_independent ? "%.2f" : "%.2f = Structure", 100.0f,
-                         d.character_mask ? "How much the model reworks the skin of the people the mask finds: 0 is "
-                                            "the least (no plastic look), 1 the model's own."
-                                          : "Needs the Character mask: without it the model finds no skin and ignores "
-                                            "this setting.") &&
+                         d.character_mask ? "How much the model reworks skin: 0 the least (no plastic look), 1 the "
+                                            "model's own."
+                                          : "Needs the Character mask: without it there is no skin to rework.") &&
         d.skin_independent)
         d.skin = skin;
     ImGui::EndDisabled();
     ui::toggle("Independent skin", &d.skin_independent,
-               "On: skin keeps its Character / skin value whatever Structure is. Off: skin follows Structure.");
+               "On: skin keeps its own value. Off: skin follows Structure.");
     ImGui::EndDisabled();
     ui::divider();
     ui::toggle("UI correction", &d.ui_correction,
-               "Keeps the game's HUD crisp: where the picture has been still for about a second and has sharp edges "
-               "(text, icons, bars), the original is shown instead of the model's. Glasir's own (the runtime's "
-               "UI correction changed nothing on its own in tests). A paused game's sharp edges are kept too.");
+               "Keeps the HUD crisp: sharp edges still for about a second (text, icons, bars) are shown as the "
+               "game drew them.");
     ImGui::PushID("d5look");
     v = ui::choice("Stack passes", {"1", "2", "3", "4"}, std::clamp(d.passes, 1, 4) - 1, column(),
-                   "How many times the model runs on each frame, each on the one before's picture: a stronger effect, "
-                   "and each pass costs about as much GPU time as the first (2 passes: about twice).");
+                   "How many times the model runs on each frame, each on the last one's picture.",
+                   {"One pass: the model as it is.", "Two passes: stronger, about twice the GPU time.",
+                    "Three passes: stronger still, about three times the GPU time.",
+                    "Four passes: the strongest, about four times the GPU time."});
     ImGui::PopID();
     if (v >= 0) d.passes = v + 1;
     if (d.passes > 1 && running && m.dlss5_passes_now < d.passes) {
@@ -400,8 +402,7 @@ void tab_dlss5(const MenuModel &m, MenuChanges &c) {
         ImGui::BeginDisabled(look_default);
         if (ImGui::Button("Reset the look", ImVec2(ImGui::GetContentRegionAvail().x, 0))) d = fresh;
         ImGui::EndDisabled();
-        ui::tooltip("Style, Local tone, Structure, Color strength, Temporal stability, the skin and mask, UI "
-                    "correction and Stack passes back to their defaults.");
+        ui::tooltip("Puts every Look setting, and Style, back to its default.");
     }
     ui::end_card();
     if (!(d == m.dlss5_set)) c.dlss5_set = d;
@@ -421,9 +422,11 @@ void tab_frames(const MenuModel &m, MenuChanges &c) {
     if (m.scaling == 5) {
         ImGui::PushID("scaling");
         const int q = ui::choice("Quality", {"Low", "Medium", "High", "Ultra"}, std::clamp(m.scaling_quality, 0, 3),
-                                 column(),
-                                 "NVIDIA's quality level. A higher one is a larger model and takes more GPU time, "
-                                 "which DLSS 5 and frame generation also need.");
+                                 column(), "NVIDIA's model: a higher level is larger and takes more GPU time.",
+                                 {"The smallest model: leaves the most GPU time for DLSS 5 and frame generation.",
+                                  "A middle model: a good pick beside DLSS 5 or frame generation.",
+                                  "A larger model: best without DLSS 5 or frame generation.",
+                                  "The largest model: the most GPU time, for when nothing else runs."});
         ImGui::PopID();
         if (q >= 0) c.scaling_quality = q;
     }
@@ -440,18 +443,20 @@ void tab_frames(const MenuModel &m, MenuChanges &c) {
                                          "it (Lanczos)."
                                        : "Not used now: the capture already fills the window.");
     const int sharpen = ui::choice("Sharpen", {"Off", "Low", "Medium", "High"}, std::clamp(m.sharpen, 0, 3), column(),
-                                   "Sharpens the picture as it is shown, whatever its size, for next to no GPU time. "
-                                   "High also brings up a game's grain. FSR 1 has sharpening of its own: this adds to "
-                                   "it. With NVIDIA's scaling it sharpens what that made.");
+                                   "Sharpens the picture as it is shown, for next to no GPU time. It adds to FSR 1's "
+                                   "own.",
+                                   {"No sharpening pass.", "A light touch.", "Clearly crisper.",
+                                    "The strongest: also brings up a game's grain."});
     if (sharpen >= 0) c.sharpen = sharpen;
     if (m.sharpen > 0) {
         const int method = ui::choice(
             "Sharpener", {"RCAS", "NIS", "Adaptive", "Luma Bilateral", "FineSharp"}, std::clamp(m.sharpen_method, 0, 4),
-            column(),
-            "What sharpens. RCAS: FSR 1's, the default. NIS: in the manner of NVIDIA Image Scaling, along edges, "
-            "clean on diagonals. Adaptive: most on edges, held back from halos around text and a HUD. Luma Bilateral: "
-            "fine texture only, strong edges and colours left alone. FineSharp: brings up fine detail, then "
-            "evens out thin lines and text. All but RCAS sharpen the brightness only.");
+            column(), "Which sharpener runs Sharpen.",
+            {"FSR 1's sharpener, the default; the only one that sharpens colour too.",
+             "In the manner of NVIDIA Image Scaling: along edges, clean on diagonals; brightness only.",
+             "Most on edges, held back from halos around text and a HUD; brightness only.",
+             "Fine texture only, strong edges and colours left alone; brightness only.",
+             "Brings up fine detail, then evens out thin lines and text; brightness only."});
         if (method >= 0) c.sharpen_method = method;
     }
     ui::divider();
@@ -459,9 +464,8 @@ void tab_frames(const MenuModel &m, MenuChanges &c) {
     if (m.scale_to > 0) g_state.supersample_lines = m.scale_to;
     bool on = m.scale_to > 0;
     if (ui::toggle("Supersample", &on,
-                   "Has the scaling make a size of its own first (Scale to), from which the picture goes to the "
-                   "screen: larger than the screen, it is scaled down to it, for smoother edges and more GPU time. "
-                   "Off: the picture is scaled to the screen and no further.")) {
+                   "Scales to a size larger than the screen first, then down to it: smoother edges for more GPU "
+                   "time. Off: scaled to the screen only.")) {
         int lines = g_state.supersample_lines;
         for (int i = 0; lines <= 0 && i < 3; ++i)
             if (kLines[i] > std::max(m.place_h, m.video_h) || i == 2) lines = kLines[i];
@@ -472,8 +476,10 @@ void tab_frames(const MenuModel &m, MenuChanges &c) {
         for (int i = 0; i < 3; ++i)
             if (kLines[i] == m.scale_to) at = i;
         const int to = ui::choice("Scale to", {"1440p", "4K", "8K"}, at, column(),
-                                  "The size the picture is scaled up to before it goes to the screen. A scaling makes "
-                                  "it at most four times larger.");
+                                  "The size the picture is scaled up to before it goes to the screen.",
+                                  {"2560x1440: the lightest; supersamples a 1080p screen.",
+                                   "3840x2160: supersamples a 1440p screen.",
+                                   "7680x4320: the most GPU time. A scaling makes at most 4x the capture's size."});
         if (to >= 0) c.scale_to = kLines[to];
         if (m.scaling == 0)
             ui::note("Not used now: Lanczos goes straight to the screen. Pick FSR 1.");
@@ -487,7 +493,9 @@ void tab_display(const MenuModel &m, MenuChanges &c) {
     ui::section("DISPLAY");
     ui::begin_card("display");
     const int shown = ui::choice("Show as", {"Full screen", "Borderless", "Window"}, m.fullscreen ? 0 : m.borderless ? 1 : 2,
-                                 column());
+                                 column(), "How the picture's window is shown.",
+                                 {"The screen is Glasir's alone.", "A window without a frame that fills the screen.",
+                                  "An ordinary window with a frame, to move and size."});
     if (shown >= 0) c.show_as = shown;
     picture_choice(m, c);
     if (m.hdr || m.hdr_available) {
@@ -496,8 +504,8 @@ void tab_display(const MenuModel &m, MenuChanges &c) {
         bool rtx = m.rtx_hdr;
         if (rtx_offered &&
             ui::toggle("RTX HDR for SDR", &rtx,
-                       "When the console sends SDR, NVIDIA RTX Video HDR turns it into HDR and the screen stays in "
-                       "HDR. Glasir tells SDR from HDR by the picture. Off: everything is shown as HDR."))
+                       "When the console sends SDR, NVIDIA RTX Video HDR turns it into HDR. Off: everything is "
+                       "shown as HDR."))
             c.rtx_hdr = rtx;
         if (m.picture == 0) {
             ui::note(m.hdr ? "The console sends HDR." : "The console sends SDR.");
@@ -510,16 +518,16 @@ void tab_display(const MenuModel &m, MenuChanges &c) {
         ui::warn("Windows HDR is off on this display. Press Win+Alt+B or turn on Use HDR in Windows Display settings.");
     bool hud = m.hud;
     if (ui::toggle("Status HUD", &hud,
-                   "Shows a small status strip (SDR/HDR, fps, G-SYNC) in the top-left corner. F7 toggles it while "
-                   "playing."))
+                   "A small strip in the top-left corner: SDR/HDR, fps, G-SYNC. F7 switches it while playing."))
         c.hud = hud;
     // NVIDIA Reflex's low latency mode, where the driver has it.
     if (m.reflex) {
         const int latency = ui::choice("NVIDIA Reflex", {"Off", "On", "Boost"}, std::clamp(m.low_latency, 0, 2), column(),
-                                       "NVIDIA Reflex's low latency mode. With frame generation on a GPU that has time "
-                                       "to spare, frames reach the screen a few milliseconds sooner and more evenly. "
-                                       "Where DLSS 5 keeps the GPU busy it changes little. Boost also keeps the GPU at "
-                                       "full clock speed: more power and heat.");
+                                       "NVIDIA's low latency mode. It helps most with frame generation on a GPU with "
+                                       "time to spare.",
+                                       {"No low latency mode.",
+                                        "Frames reach the screen a few milliseconds sooner and more evenly.",
+                                        "As On, and keeps the GPU at full clock speed: more power and heat."});
         if (latency >= 0) c.low_latency = latency;
     }
     ui::end_card();

@@ -421,14 +421,19 @@ bool scaling_rows(Choice &c, const Found *f, bool sr_installed) {
     struct Option {
         Settings::Scaling value;
         const char *label;
+        const char *tip;
     };
     const Option options[] = {
-        {Settings::Scaling::Mpv, "Lanczos (mpv's)"},
-        {Settings::Scaling::Fsr, "AMD FSR 1 (sharper)"},
-        {Settings::Scaling::Vsr, vsr_label},
-        {Settings::Scaling::Nvidia, "NVIDIA Super Resolution (quality levels, keeps G-SYNC)"},
-        {Settings::Scaling::Cnn, "ArtCNN (neural, the most detail)"},
-        {Settings::Scaling::Anime4k, "Anime4K (cel-shaded and drawn styles)"},
+        {Settings::Scaling::Mpv, "Lanczos (mpv's)", "A classic soft, clean scaler: the lightest on the GPU."},
+        {Settings::Scaling::Fsr, "AMD FSR 1 (sharper)", "AMD's edge-adaptive upscaling: sharper than Lanczos, on any GPU."},
+        {Settings::Scaling::Vsr, vsr_label,
+         "The GPU's own video super resolution, in its video engine (FSR 1 where it cannot run)."},
+        {Settings::Scaling::Nvidia, "NVIDIA Super Resolution (quality levels, keeps G-SYNC)",
+         "NVIDIA's models for clean pictures, run by Glasir: a choice of quality, and G-SYNC stays on. RTX GPUs."},
+        {Settings::Scaling::Cnn, "ArtCNN (neural, the most detail)",
+         "A neural scaler with the most detail, for more GPU time. Classic engine only."},
+        {Settings::Scaling::Anime4k, "Anime4K (cel-shaded and drawn styles)",
+         "Made for cel-shaded and drawn styles, for more GPU time. Classic engine only."},
     };
     // What the scaling has to do as things are: the capture against its place on this screen (16:9), and
     // the size Supersample names.
@@ -445,15 +450,12 @@ bool scaling_rows(Choice &c, const Found *f, bool sr_installed) {
                              (o.value == Settings::Scaling::Nvidia && vsr != L"nvidia") || classic_only(o.value);
             if (off) ImGui::BeginDisabled();
             if (ImGui::Selectable(o.label, o.value == c.scaling)) c.scaling = o.value;
+            ui::tooltip(o.tip);
             if (off) ImGui::EndDisabled();
         }
         ImGui::EndCombo();
     }
-    ui::tooltip("How a capture smaller than the screen is scaled up, before DLSS 5. Video super resolution uses the "
-                "GPU's video engine (FSR 1 where it cannot run); ArtCNN and Anime4K take more GPU time, which DLSS 5 "
-                "and frame generation also need.\nNVIDIA Super Resolution (an RTX GPU) is NVIDIA's again, run by "
-                "Glasir itself: with its models for clean pictures such as a console's, a choice among them, and "
-                "G-SYNC.");
+    ui::tooltip("How a capture smaller than the screen is scaled up, before DLSS 5.");
     // Nothing for it to scale up: say so, or the choice looks as if it did something.
     if (classic_only(c.scaling))
         dim("Not in the native engine: FSR 1 scales instead. Pick another Scaling, or the classic engine (System).");
@@ -475,8 +477,11 @@ bool scaling_rows(Choice &c, const Found *f, bool sr_installed) {
     if (c.scaling == Settings::Scaling::Nvidia) {
         ImGui::PushID("scaling");
         const int q = ui::choice("Quality", {"Low", "Medium", "High", "Ultra"}, c.scaling_quality, column(),
-                                 "NVIDIA's quality level. A higher one is a larger model and takes more GPU time, which DLSS 5 "
-                                 "and frame generation also need: Low or Medium beside them, High or Ultra without.");
+                                 "NVIDIA's model: a higher level is larger and takes more GPU time.",
+                                 {"The smallest model: leaves the most GPU time for DLSS 5 and frame generation.",
+                                  "A middle model: a good pick beside DLSS 5 or frame generation.",
+                                  "A larger model: best without DLSS 5 or frame generation.",
+                                  "The largest model: the most GPU time, for when nothing else runs."});
         if (q >= 0) c.scaling_quality = q;
         if (!sr_installed) {
             dim("NVIDIA's Video Super Resolution is not downloaded yet (NVIDIA's package, about 440 MB). Until it is, "
@@ -492,13 +497,11 @@ bool scaling_rows(Choice &c, const Found *f, bool sr_installed) {
     // Apart from the scaling: a sharpening pass on the picture as it is shown.
     const int sharpen = ui::choice(
         "Sharpen", {"Off", "Low", "Medium", "High"}, c.sharpen, column(),
-        c.native
-            ? "Sharpens the picture as it is shown, whatever its size, for next to no GPU time. DLSS 5 keeps most of "
-              "it.\nHigh also brings up a game's grain. FSR 1 has sharpening of its own: this adds to it. With NVIDIA's "
-              "scaling it sharpens what that made."
-            : "Sharpens the picture as it is shown, whatever its size, for next to no GPU time. DLSS 5 keeps most of "
-              "it.\nHigh also brings up a game's grain. FSR 1 has sharpening of its own: this adds to it. With NVIDIA "
-              "Super Resolution it sharpens the capture, before NVIDIA's model scales it.");
+        c.native ? "Sharpens the picture as it is shown, for next to no GPU time. It adds to FSR 1's own, and DLSS 5 "
+                   "keeps most of it."
+                 : "Sharpens the picture as it is shown, for next to no GPU time. It adds to FSR 1's own; with NVIDIA "
+                   "Super Resolution it sharpens the capture first.",
+        {"No sharpening pass.", "A light touch.", "Clearly crisper.", "The strongest: also brings up a game's grain."});
     if (sharpen >= 0) c.sharpen = sharpen;
     // Which sharpener runs it (glasir.ini video.sharpen_method): the native engine's five; the classic engine
     // has FSR 1's RCAS alone.
@@ -506,11 +509,12 @@ bool scaling_rows(Choice &c, const Found *f, bool sr_installed) {
         if (c.native) {
             const int method = ui::choice(
                 "Sharpener", {"RCAS", "NIS", "Adaptive", "Luma Bilateral", "FineSharp"}, std::clamp(c.sharpen_method, 0, 4),
-                column(),
-                "What sharpens.\nRCAS: FSR 1's, the default.\nNIS: in the manner of NVIDIA Image Scaling, along edges, "
-                "clean on diagonals.\nAdaptive: most on edges, held back from halos around text and a HUD.\nLuma "
-                "Bilateral: fine texture only, strong edges and colours left alone.\nFineSharp: brings up fine detail, "
-                "then evens out thin lines and text.\nAll but RCAS sharpen the brightness only.");
+                column(), "Which sharpener runs Sharpen.",
+                {"FSR 1's sharpener, the default; the only one that sharpens colour too.",
+                 "In the manner of NVIDIA Image Scaling: along edges, clean on diagonals; brightness only.",
+                 "Most on edges, held back from halos around text and a HUD; brightness only.",
+                 "Fine texture only, strong edges and colours left alone; brightness only.",
+                 "Brings up fine detail, then evens out thin lines and text; brightness only."});
             if (method >= 0) c.sharpen_method = method;
         } else if (c.sharpen_method != 0) {
             dim("Not used now: the classic engine sharpens with RCAS (FSR 1's) only. The other sharpeners are the "
@@ -526,9 +530,8 @@ bool scaling_rows(Choice &c, const Found *f, bool sr_installed) {
     if (c.scale_to) c.supersample_lines = c.scale_to;
     bool supersample = c.scale_to > 0;
     if (ui::toggle("Supersample", &supersample,
-                   "Has the scaling make a size of its own first (Scale to), from which the picture goes to the "
-                   "screen: larger than the screen, it is scaled down to it, for smoother edges and more GPU time. "
-                   "Off: the picture is scaled to the screen and no further.")) {
+                   "Scales to a size larger than the screen first, then down to it: smoother edges for more GPU "
+                   "time. Off: scaled to the screen only.")) {
         // The size it had before, or the first one taller than the screen and the capture.
         int lines = c.supersample_lines;
         for (int i = 0; lines <= 0 && i < 3; ++i)
@@ -540,8 +543,10 @@ bool scaling_rows(Choice &c, const Found *f, bool sr_installed) {
         for (int i = 0; i < 3; ++i)
             if (kLines[i] == c.scale_to) at = i;
         const int to = ui::choice("Scale to", {"1440p", "4K", "8K"}, at, column(),
-                                  "The size the picture is scaled up to before it goes to the screen. A scaling makes "
-                                  "it at most four times larger.");
+                                  "The size the picture is scaled up to before it goes to the screen.",
+                                  {"2560x1440: the lightest; supersamples a 1080p screen.",
+                                   "3840x2160: supersamples a 1440p screen.",
+                                   "7680x4320: the most GPU time. A scaling makes at most 4x the capture's size."});
         if (to >= 0) c.scale_to = kLines[to];
         if (c.scaling == Settings::Scaling::Mpv)
             dim("Not used now: Lanczos goes straight to the screen. Pick another Scaling.");
@@ -933,8 +938,7 @@ void draw_rail(Screen &s) {
         default: break;
         }
         pill("##hdr", text, ui::kText, &dot,
-             "Whether Windows has HDR on for the display this window is on (Windows Display settings, Use HDR). An HDR "
-             "picture needs it on.");
+             "Windows' Use HDR for this display (Display settings). An HDR picture needs it on.");
     }
     {
         const ImVec4 dot = s.c.native ? ui::kGold : ui::kTextDim;
@@ -982,10 +986,11 @@ void capture_card(Screen &s, const Resolved &r) {
 
     const int picture = ui::choice(
         "Picture", {"Automatic", "SDR", "HDR"}, c.hdr_auto ? 0 : c.hdr ? 2 : 1, column(),
-        "Automatic: SDR or HDR as the console sends it. Glasir tells from the picture, in the card's 10-bit modes, "
-        "and follows it while you play.\nSDR also offers the card's 8-bit modes, which are often larger or faster.\n"
-        "HDR lists only the card's HDR (10-bit) modes and keeps the screen in HDR. With an NVIDIA RTX GPU an SDR "
-        "signal is then turned into HDR (Graphics).");
+        "Whether the console's picture is shown as SDR or HDR.",
+        {"SDR or HDR as the console sends it: told from the picture in the card's 10-bit modes, and followed while "
+         "you play.",
+         "Always SDR; also offers the card's 8-bit modes, often larger or faster.",
+         "Only the card's HDR (10-bit) modes, the screen kept in HDR. RTX GPUs can turn SDR into HDR (Graphics)."});
     if (picture == 0) c.hdr_auto = true;
     else if (picture > 0) c.hdr_auto = false, c.hdr = picture == 2;
     if (c.hdr_auto && r.device && !r.ten_bit_modes) dim("This card has no 10-bit mode: SDR.");
@@ -1039,8 +1044,8 @@ bool dlss5_controls(Screen &s, const char *label) {
     if (!d.ready) ImGui::BeginDisabled();
     bool dlss5 = c.dlss5 && d.ready;
     if (ui::toggle(label, &dlss5,
-                   "NVIDIA's DLSS 5 neural rendering on the picture, on an RTX 30, 40 or 50 series GPU. How it "
-                   "looks is set while playing."))
+                   "NVIDIA's neural rendering on the picture (RTX 30, 40 or 50 series). Its look is set while "
+                   "playing."))
         c.dlss5 = dlss5;
     if (!d.ready) ImGui::EndDisabled();
     if (f && !d.gpu && !s.dlss5_forced)
@@ -1054,12 +1059,17 @@ bool dlss5_controls(Screen &s, const char *label) {
 }
 
 const char *const kFramegenTip =
-    "Draws a frame between each two of the game's, so 30 fps looks like 60 and 60 like 120, when the display can "
-    "show it. The game reacts no faster.";
+    "Draws frames between the game's for smoother motion, where the display can show them. The game reacts no "
+    "faster.";
 const char *const kRateTip =
-    "How many frames are shown for each of the game's: 2x makes 30 fps look like 60, 3x like 90, 4x like 120. Where "
-    "the display or the GPU cannot keep up with that many, the highest that holds steady is shown; the menu (Tab) "
-    "says when.";
+    "Frames shown for each of the game's. Where the display or GPU cannot keep up, the highest steady rate is shown "
+    "(the menu, Tab, says when).";
+// Rate's choices, each on its own (no "not recommended" here: the owner had it taken out of these tooltips).
+const std::initializer_list<const char *> kRateTips = {
+    "Two frames for each of the game's: 30 fps looks like 60, 60 like 120.",
+    "Three frames for each of the game's: 30 fps looks like 90.",
+    "Four frames for each of the game's: 30 fps looks like 120.",
+};
 
 void page_play(Screen &s, const Resolved &r) {
     Choice &c = s.c;
@@ -1080,7 +1090,7 @@ void page_play(Screen &s, const Resolved &r) {
     begin_tile("framegen-tile", tile_w, tile_h);
     ui::toggle("Frame generation", &c.framegen, kFramegenTip);
     if (c.framegen) {
-        const int rate = ui::segmented("rate", {"2x", "3x", "4x"}, c.multiplier - 2, 0, kRateTip);
+        const int rate = ui::segmented("rate", {"2x", "3x", "4x"}, c.multiplier - 2, 0, kRateTip, kRateTips);
         if (rate >= 0) c.multiplier = rate + 2;
     } else {
         small_text("Off: the game's own frames only.", ui::kTextDim);
@@ -1110,15 +1120,16 @@ void page_graphics(Screen &s) {
     ui::begin_card("framegen");
     ui::toggle("Frame generation", &c.framegen, kFramegenTip);
     if (c.framegen) {
-        const int rate = ui::choice("Rate", {"2x", "3x", "4x"}, c.multiplier - 2, column(), kRateTip);
+        const int rate = ui::choice("Rate", {"2x", "3x", "4x"}, c.multiplier - 2, column(), kRateTip, kRateTips);
         if (rate >= 0) c.multiplier = rate + 2;
         // NVIDIA's frame generation in place of Glasir's own, where the GPU runs it.
         const bool nvidia_gpu = f && vfg_gpu(f->gpu);
         if (nvidia_gpu) {
             const int by = ui::choice("Made by", {"Glasir", "NVIDIA"}, c.nvidia ? 1 : 0, column(),
-                                      "Glasir: its own frame generation, on any GPU.\nNVIDIA: NVIDIA Video Frame "
-                                      "Generation, on an RTX 40 or 50 series GPU. A separate download, under NVIDIA's "
-                                      "licences; Glasir's own makes the frames where it cannot run.");
+                                      "Whose frame generation makes the frames.",
+                                      {"Glasir's own frame generation, on any GPU.",
+                                       "NVIDIA Video Frame Generation (RTX 40 or 50 series): a separate download under "
+                                       "NVIDIA's licences. Glasir's own steps in where it cannot run."});
             if (by >= 0) c.nvidia = by == 1;
         }
         if (nvidia_gpu && c.nvidia && !s.vfg_installed) {
@@ -1128,16 +1139,18 @@ void page_graphics(Screen &s) {
         } else if (nvidia_gpu && c.nvidia) {
             ImGui::PushID("nvidia");
             const int q = ui::choice("Quality", {"Low", "Medium", "High", "Auto"}, c.nvidia_quality, column(),
-                                     "NVIDIA's model. A larger one is cleaner and takes more GPU time, which adds "
-                                     "delay. High is for 30 fps games with DLSS 5 off: with DLSS 5 on, Medium "
-                                     "gives more even frames.\nAuto picks the largest that keeps up with the game, "
-                                     "and picks again when the load changes.");
+                                     "NVIDIA's model: a larger one is cleaner, and takes more GPU time and delay.",
+                                     {"The smallest model: the least GPU time and delay.",
+                                      "A middle model: the most even frames with DLSS 5 on.",
+                                      "The largest model: for 30 fps games with DLSS 5 off.",
+                                      "Picks the largest model that keeps up, and again when the load changes."});
             ImGui::PopID();
             if (q >= 0) c.nvidia_quality = q;
             if (c.nvidia_quality == 2 && dlss5) dim("With DLSS 5 on, Medium gives more even frames.");
         } else {
             const int q = ui::choice("Quality", {"High", "Fast"}, c.fast ? 1 : 0, column(),
-                                     "Fast takes about half the GPU time and is a little less clean.");
+                                     "How Glasir's frame generation spends GPU time.",
+                                     {"The cleanest frames.", "About half the GPU time, a little less clean."});
             if (q >= 0) c.fast = q == 1;
         }
     }
@@ -1159,18 +1172,17 @@ void page_graphics(Screen &s) {
         if (reflex) {
             const int latency = ui::choice(
                 "NVIDIA Reflex", {"Off", "On", "Boost"}, c.low_latency, column(),
-                "NVIDIA Reflex's low latency mode for the picture. With frame generation on a GPU that has time to "
-                "spare, frames reach the screen a few milliseconds sooner and more evenly. Where DLSS 5 keeps the "
-                "GPU busy, or without frame generation, it changes little.\nBoost also keeps the GPU at full clock "
-                "speed: more power and heat.");
+                "NVIDIA's low latency mode. It helps most with frame generation on a GPU with time to spare.",
+                {"No low latency mode.",
+                 "Frames reach the screen a few milliseconds sooner and more evenly.",
+                 "As On, and keeps the GPU at full clock speed: more power and heat."});
             if (latency >= 0) c.low_latency = latency;
         }
         // NVIDIA RTX Video HDR, in the GPU's video processor (as its super resolution).
         if (rtx_hdr)
             ui::toggle("RTX HDR for SDR", &c.rtx_hdr,
-                       "With Picture set to HDR: when the console sends SDR, NVIDIA RTX Video HDR turns it into HDR "
-                       "and the screen stays in HDR. Glasir tells SDR from HDR by the picture. HDR must be on in "
-                       "Windows. Off: everything is shown as HDR.");
+                       "When the console sends SDR, NVIDIA RTX Video HDR turns it into HDR (needs Windows HDR on). "
+                       "Off: everything is shown as HDR.");
         ui::end_card();
     }
 }
@@ -1184,24 +1196,20 @@ void page_display(Screen &s) {
     ui::section("DISPLAY");
     ui::begin_card("display");
     const int shown = ui::choice("Show as", {"Full screen", "Borderless", "Window"}, c.fullscreen ? 0 : c.borderless ? 1 : 2,
-                                 column(),
-                                 c.native ? "Full screen: the screen is Glasir's alone.\nBorderless: a window without a "
-                                            "frame that fills the screen."
-                                          : "Full screen: mpv's own, as f or a double-click switches it.\nBorderless: a "
-                                            "window without a frame that fills the screen.");
+                                 column(), "How the picture's window is shown.",
+                                 {c.native ? "The screen is Glasir's alone."
+                                           : "mpv's own full screen, as f or a double-click switches it.",
+                                  "A window without a frame that fills the screen.",
+                                  "An ordinary window with a frame, to move and size."});
     if (shown == 0) c.borderless = c.fullscreen = true;
     else if (shown == 1) c.borderless = true, c.fullscreen = false;
     else if (shown == 2) c.borderless = c.fullscreen = false;
     // The native engine draws the bars itself and keeps the whole screen (independent flip): not needed there.
     if (c.borderless && !c.fullscreen && !c.native)
         ui::toggle("Skip the black bars", &c.skip_bars,
-                   "For a picture of another shape than the screen (16:9 on an ultrawide): DLSS 5 and frame "
-                   "generation work on the picture only, a lighter load. On some PCs Windows then composes the "
-                   "window: G-SYNC cannot follow it and frame generation falls short of double. The menu (Tab) "
-                   "says when.");
-    ui::toggle("Status HUD (F7)", &c.hud,
-               "Shows a small status strip (SDR/HDR, fps, G-SYNC) in the top-left corner. F7 toggles it while "
-               "playing.");
+                   "For 16:9 on an ultrawide: DLSS 5 and frame generation work on the picture only. On some PCs this "
+                   "costs G-SYNC and full frame generation (the menu, Tab, says when).");
+    ui::toggle("Status HUD (F7)", &c.hud, "A small strip in the top-left corner: SDR/HDR, fps, G-SYNC.");
     ui::end_card();
 
     ui::section("SOUND");
@@ -1224,9 +1232,8 @@ void page_display(Screen &s) {
     }
     if (c.audio) {
         ui::toggle("Follow frame generation", &c.audio_auto_delay,
-                   "Automatically adds frame generation's pacing delay on top of the audio delay (in the Tab menu "
-                   "or glasir.ini) while it is running, and smoothly removes it when it is off. Set your base "
-                   "delay with frame generation off so it is not counted twice.");
+                   "Adds frame generation's delay to the audio delay while it runs. Set the audio delay with frame "
+                   "generation off.");
         if (c.audio_auto_delay && !c.framegen) dim("Not used now: frame generation is off.");
     }
     ui::end_card();
@@ -1240,12 +1247,10 @@ void page_system(Screen &s) {
     // What shows the picture: Glasir's own engine, or mpv with ReShade (Glasir up to 0.4).
     ui::section("ENGINE");
     ui::begin_card("engine");
-    const char *engine_tip =
-        "Native: Glasir shows the picture itself, with DLSS 5, frame generation and the scalings, and keeps G-SYNC "
-        "on with the GPU's super resolution and RTX HDR. Needs no other program.\nClassic: through mpv with "
-        "ReShade's add-ons, as Glasir up to 0.4 did: ArtCNN and Anime4K scaling, and capture cards offered through "
-        "DirectShow only.";
-    const int engine = ui::segmented("engine", {"Native (Direct3D 12)", "Classic (mpv)"}, c.native ? 0 : 1, 0, engine_tip);
+    const int engine = ui::segmented(
+        "engine", {"Native (Direct3D 12)", "Classic (mpv)"}, c.native ? 0 : 1, 0, "What shows the picture.",
+        {"Glasir shows the picture itself and keeps G-SYNC on with VSR and RTX HDR. Needs no other program.",
+         "mpv with ReShade's add-ons, as Glasir up to 0.4: ArtCNN, Anime4K and DirectShow-only cards."});
     if (engine >= 0) c.native = engine == 0;
     dim(c.native ? "Glasir shows the picture itself and keeps G-SYNC on. Needs no other program."
                  : "mpv with ReShade's add-ons, as Glasir up to 0.4: ArtCNN, Anime4K and DirectShow-only cards.");

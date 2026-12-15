@@ -182,9 +182,11 @@ void picture(const MenuFrame &f, const MpvState &mpv) {
         // frames, and its model's size in place of Glasir's quality.
         if (h.multiplier && h.set_multiplier) {
             const int frames = ui::choice("Rate", {"2x", "3x", "4x"}, h.multiplier() - 2, column(),
-                                          "How many frames are shown for each of the game's: 2x makes 30 fps look "
-                                          "like 60, 3x like 90, 4x like 120. Where the display or the GPU cannot keep "
-                                          "up with that many, the highest that holds steady is shown.");
+                                          "Frames shown for each of the game's. Where the display or GPU cannot keep "
+                                          "up, the highest steady rate is shown.",
+                                          {"Two frames for each of the game's: 30 fps looks like 60, 60 like 120.",
+                                           "Three frames for each of the game's: 30 fps looks like 90.",
+                                           "Four frames for each of the game's: 30 fps looks like 120."});
             if (frames >= 0) {
                 h.set_multiplier(frames + 2);
                 save(f, "framegen", "multiplier", std::to_string(frames + 2));
@@ -194,7 +196,9 @@ void picture(const MenuFrame &f, const MpvState &mpv) {
         bool nvidia = offered && h.framegen_nvidia();
         if (offered) {
             const int by = ui::choice("Made by", {"Glasir", "NVIDIA"}, nvidia ? 1 : 0, column(),
-                                      "Glasir: its own frame generation. NVIDIA: NVIDIA Video Frame Generation.");
+                                      "Whose frame generation makes the frames.",
+                                      {"Glasir's own frame generation, on any GPU.",
+                                       "NVIDIA Video Frame Generation (RTX 40 or 50 series)."});
             if (by >= 0) {
                 nvidia = by == 1;
                 h.set_framegen_nvidia(nvidia);
@@ -214,10 +218,11 @@ void picture(const MenuFrame &f, const MpvState &mpv) {
             const char *const pick = h.nvidia_quality() == 3 && h.nvidia_state && h.nvidia_state() > 0 ? kPicked[now] : "Auto";
             ImGui::PushID("nvidia");
             const int q = ui::choice("Quality", {"Low", "Medium", "High", pick}, h.nvidia_quality(), column(),
-                                     "NVIDIA's model. A larger one is cleaner and takes more GPU time, which adds "
-                                     "delay. High is for 30 fps games with DLSS 5 off: with DLSS 5 on, Medium "
-                                     "gives more even frames.\nAuto picks the largest that keeps up with the game, "
-                                     "and picks again when the load changes.");
+                                     "NVIDIA's model: a larger one is cleaner, and takes more GPU time and delay.",
+                                     {"The smallest model: the least GPU time and delay.",
+                                      "A middle model: the most even frames with DLSS 5 on.",
+                                      "The largest model: for 30 fps games with DLSS 5 off.",
+                                      "Picks the largest model that keeps up, and again when the load changes."});
             ImGui::PopID();
             if (q >= 0) {
                 h.set_nvidia_quality(q);
@@ -227,7 +232,8 @@ void picture(const MenuFrame &f, const MpvState &mpv) {
             if (h.nvidia_quality() == 2 && dlss5_on) ui::note("With DLSS 5 on, Medium gives more even frames.");
         } else {
             const int q = ui::choice("Quality", {"High", "Fast"}, fast ? 1 : 0, column(),
-                                     "Fast takes about half the GPU time and is a little less clean.");
+                                     "How Glasir's frame generation spends GPU time.",
+                                     {"The cleanest frames.", "About half the GPU time, a little less clean."});
             if (q >= 0 && h.set_framegen_fast) {
                 h.set_framegen_fast(q == 1);
                 save(f, "framegen", "quality", q == 1 ? "fast" : "high");
@@ -313,13 +319,12 @@ void sound(const MenuFrame &f, const MpvState &mpv, double now) {
             c.command({"script-message", "glasir-audio-delay", std::to_string(g_menu.delay.value), "quiet"});
         }
         if (ImGui::IsItemActive()) g_menu.delay.changed(now);
-        ui::tooltip("Holds the sound back to match the picture, which DLSS 5 and frame generation make a little later.");
+        ui::tooltip("Holds the sound back to match the picture, which DLSS 5 and frame generation delay.");
         if (mpv.auto_delay >= 0) {
             bool auto_delay = mpv.auto_delay == 1;
             if (ui::toggle("Follow frame generation", &auto_delay,
-                           "Automatically adds frame generation's pacing delay on top of Audio delay while it is "
-                           "running, and smoothly removes it when it is off. Set Audio delay with frame generation "
-                           "off so it is not counted twice.")) {
+                           "Adds frame generation's delay to Audio delay while it runs. Set Audio delay with frame "
+                           "generation off.")) {
                 c.command({"script-message", "glasir-audio-auto-delay", auto_delay ? "1" : "0"});
                 save(f, "audio", "auto_delay", auto_delay ? "1" : "0");
             }
@@ -344,10 +349,10 @@ void scaling_more(const MenuFrame &f, const MpvState &mpv) {
     if (mpv.sharpen >= 0) {
         static const char *const kSharpen[] = {"off", "low", "medium", "high"};
         const int sharpen = ui::choice("Sharpen", {"Off", "Low", "Medium", "High"}, std::min(mpv.sharpen, 3), column(),
-                                       "Sharpens the picture as it is shown, whatever its size, for next to no GPU "
-                                       "time. DLSS 5 keeps most of it. High also brings up a game's grain. FSR 1 has "
-                                       "sharpening of its own: this adds to it. With NVIDIA SR it sharpens the "
-                                       "capture, before NVIDIA's model scales it.");
+                                       "Sharpens the picture as it is shown, for next to no GPU time. It adds to "
+                                       "FSR 1's own; with NVIDIA SR it sharpens the capture first.",
+                                       {"No sharpening pass.", "A light touch.", "Clearly crisper.",
+                                        "The strongest: also brings up a game's grain."});
         if (sharpen >= 0) {
             f.mpv->command({"script-message", "glasir-sharpen", std::to_string(sharpen)});
             save(f, "video", "sharpen", kSharpen[sharpen]);
@@ -364,6 +369,14 @@ void scaling_more(const MenuFrame &f, const MpvState &mpv) {
         static const char *const kLabels[] = {"mpv (Lanczos)", "FSR 1 (sharper)", "VSR (NVIDIA RTX, Intel)",
                                               "NVIDIA SR (quality levels, G-SYNC)", "ArtCNN (more GPU time)",
                                               "Anime4K (more GPU time)"};
+        static const char *const kTips[] = {
+            "mpv's own scaler: soft and clean, the lightest on the GPU.",
+            "AMD's edge-adaptive upscaling: sharper, on any GPU.",
+            "The GPU's video super resolution. NVIDIA's: quality set in the NVIDIA app, and no G-SYNC while it runs.",
+            "NVIDIA's models for clean pictures, run by Glasir: a choice of quality, and G-SYNC stays on.",
+            "A neural scaler with the most detail, for more GPU time.",
+            "Made for cel-shaded and drawn styles, for more GPU time.",
+        };
         constexpr int kCount = 6, kNvidia = 3;
         int current = -1;
         for (int i = 0; i < kCount; ++i)
@@ -373,15 +386,15 @@ void scaling_more(const MenuFrame &f, const MpvState &mpv) {
         const bool nvidia_gpu = f.host->low_latency && f.host->low_latency() >= 0;
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted("Scaling");
-        ui::tooltip("How a capture smaller than the screen is scaled up, before DLSS 5. NVIDIA's VSR has quality "
-                    "levels (1 to 4, or Auto): those are set in the NVIDIA app, under System, Video. G-SYNC does "
-                    "not run while NVIDIA's VSR does; leaving it starts the picture again to get G-SYNC back.");
+        ui::tooltip("How a capture smaller than the screen is scaled up, before DLSS 5.");
         ImGui::SameLine(column());
         ImGui::SetNextItemWidth(-1);
         if (ui::begin_combo("##scaling", current >= 0 ? kLabels[current] : mpv.scaling.c_str())) {
             for (int i = 0; i < kCount; ++i) {
                 if (i == kNvidia && !nvidia_gpu && i != current) continue;
-                if (ImGui::Selectable(kLabels[i], i == current) && i != current) {
+                const bool picked = ImGui::Selectable(kLabels[i], i == current) && i != current;
+                ui::tooltip(kTips[i]);
+                if (picked) {
                     f.mpv->command({"script-message", "glasir-scaling", kModes[i]});
                     save(f, "video", "scaling", kModes[i]);
                 }
@@ -401,8 +414,11 @@ void scaling_more(const MenuFrame &f, const MpvState &mpv) {
             static const char *const kQuality[] = {"low", "medium", "high", "ultra"};
             ImGui::PushID("scaling");
             const int q = ui::choice("Quality", {"Low", "Medium", "High", "Ultra"}, scaler.level(), column(),
-                                     "NVIDIA's quality level. A higher one is a larger model and takes more GPU time, which "
-                                     "DLSS 5 and frame generation also need.");
+                                     "NVIDIA's model: a higher level is larger and takes more GPU time.",
+                                     {"The smallest model: leaves the most GPU time for DLSS 5 and frame generation.",
+                                      "A middle model: a good pick beside DLSS 5 or frame generation.",
+                                      "A larger model: best without DLSS 5 or frame generation.",
+                                      "The largest model: the most GPU time, for when nothing else runs."});
             ImGui::PopID();
             if (q >= 0) {
                 scaler.set_level(q);
@@ -424,9 +440,8 @@ void scaling_more(const MenuFrame &f, const MpvState &mpv) {
             if (supersample) g_menu.supersample_lines = mpv.target;
             bool on = supersample;
             if (ui::toggle("Supersample", &on,
-                           "Has the scaling make a size of its own first (Scale to), from which the picture goes to "
-                           "the screen: larger than the screen, it is scaled down to it, for smoother edges and more "
-                           "GPU time. Off: the picture is scaled to the screen and no further.")) {
+                           "Scales to a size larger than the screen first, then down to it: smoother edges for more "
+                           "GPU time. Off: scaled to the screen only.")) {
                 // The size it had before, or the first one taller than the window and the capture.
                 int lines = g_menu.supersample_lines;
                 for (int i = 0; lines <= 0 && i < 3; ++i)
@@ -439,8 +454,11 @@ void scaling_more(const MenuFrame &f, const MpvState &mpv) {
                 for (int i = 0; i < 3; ++i)
                     if (kLines[i] == mpv.target) at = i;
                 const int to = ui::choice("Scale to", {"1440p", "4K", "8K"}, at, column(),
-                                          "The size the picture is scaled up to before it goes to the screen. A "
-                                          "scaling makes it at most four times larger.");
+                                          "The size the picture is scaled up to before it goes to the screen.",
+                                          {"2560x1440: the lightest; supersamples a 1080p screen.",
+                                           "3840x2160: supersamples a 1440p screen.",
+                                           "7680x4320: the most GPU time. A scaling makes at most 4x the capture's "
+                                           "size."});
                 if (to >= 0) {
                     f.mpv->command({"script-message", "glasir-target", std::to_string(kLines[to])});
                     save(f, "video", "scale_to", std::to_string(kLines[to]));
@@ -463,7 +481,10 @@ void display_more(const MenuFrame &f, const MpvState &mpv) {
     // it goes back to the borderless window or the window it came from.
     const bool borderless = g_menu.borderless < 0 ? f.borderless : g_menu.borderless == 1;
     const int shown = ui::choice("Show as", {"Full screen", "Borderless", "Window"}, mpv.fullscreen ? 0 : borderless ? 1 : 2,
-                                 column());
+                                 column(), "How the picture's window is shown.",
+                                 {"mpv's own full screen, as f or a double-click switches it.",
+                                  "A window without a frame that fills the screen.",
+                                  "An ordinary window with a frame, to move and size."});
     if (shown == 0) {
         f.mpv->command({"set", "fullscreen", "yes"});
         save(f, "window", "mode", "fullscreen");
@@ -483,10 +504,10 @@ void display_more(const MenuFrame &f, const MpvState &mpv) {
         const int mode = picture_mode(f);
         const int picture = ui::choice(
             "Picture", {"Automatic", "SDR", "HDR"}, mode, column(),
-            f.picture_live ? "Automatic tells SDR from HDR by the picture and follows the console. SDR and HDR say it "
-                             "yourself."
-                           : "Automatic tells SDR from HDR by the picture and follows the console. A change here "
-                             "starts the picture again: the card has to be opened in another mode.");
+            f.picture_live ? "Whether the picture is shown as SDR or HDR."
+                           : "Whether the picture is shown as SDR or HDR. A change restarts the picture in another mode.",
+            {"Tells SDR from HDR by the picture, and follows the console.", "Always SDR, whatever the console sends.",
+             "Always HDR, whatever the console sends."});
         if (picture >= 0) {
             save(f, "video", "mode", kPicture[picture]);
             if (f.picture_live) {
@@ -505,8 +526,8 @@ void display_more(const MenuFrame &f, const MpvState &mpv) {
         const bool rtx_offered = f.rtx_hdr >= 0 && f.picture_live && picture_mode(f) == 2;
         if (rtx_offered &&
             ui::toggle("RTX HDR for SDR", &rtx,
-                       "When the console sends SDR, NVIDIA RTX Video HDR turns it into HDR and the screen stays in "
-                       "HDR. Glasir tells SDR from HDR by the picture. Off: everything is shown as HDR.")) {
+                       "When the console sends SDR, NVIDIA RTX Video HDR turns it into HDR. Off: everything is "
+                       "shown as HDR.")) {
             g_menu.rtx_hdr = rtx ? 1 : 0;
             save(f, "video", "rtx_hdr", rtx ? "1" : "0");
             f.mpv->command({"script-message", "glasir-rtx-hdr", rtx ? "on" : "off"});
@@ -520,8 +541,7 @@ void display_more(const MenuFrame &f, const MpvState &mpv) {
     }
     if (f.hud) {
         if (ui::toggle("Status HUD", f.hud,
-                       "Shows a small status strip (SDR/HDR, fps, G-SYNC) in the top-left corner. F7 toggles it while "
-                       "playing."))
+                       "A small strip in the top-left corner: SDR/HDR, fps, G-SYNC. F7 switches it while playing."))
             save(f, "window", "hud", *f.hud ? "1" : "0");
     }
     // NVIDIA Reflex's low latency mode, where the driver has it.
@@ -530,10 +550,11 @@ void display_more(const MenuFrame &f, const MpvState &mpv) {
         static const char *const kLatency[] = {"off", "on", "boost"};
         // "Reflex" alone: the label has the room of "Scale to".
         const int latency = ui::choice("Reflex", {"Off", "On", "Boost"}, h.low_latency(), column(),
-                                       "NVIDIA Reflex's low latency mode. With frame generation on a GPU that has "
-                                       "time to spare, frames reach the screen a few milliseconds sooner and more "
-                                       "evenly. Where DLSS 5 keeps the GPU busy it changes little. Boost also keeps "
-                                       "the GPU at full clock speed: more power and heat.");
+                                       "NVIDIA Reflex's low latency mode. It helps most with frame generation on a GPU "
+                                       "with time to spare.",
+                                       {"No low latency mode.",
+                                        "Frames reach the screen a few milliseconds sooner and more evenly.",
+                                        "As On, and keeps the GPU at full clock speed: more power and heat."});
         if (latency >= 0) {
             h.set_low_latency(latency);
             save(f, "video", "low_latency", kLatency[latency]);
