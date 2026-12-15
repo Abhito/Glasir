@@ -4,7 +4,7 @@
 // messages' "+N"/"-N"/"N"; the stages' order (seams.h), what the FrameSlot
 // says about a frame it hands over, whether a frame follows the one before,
 // frame generation's clock with the stages' GPU time (pacing.h),
-// the scaler's steps (scaler_d3d12.h), NVIDIA's scaling and RTX Video HDR's
+// the scaler's steps and sharpeners (scaler_d3d12.h), NVIDIA's scaling and RTX Video HDR's
 // plan (island_scaler.h), Picture with RTX HDR for SDR, the glasir.ini words
 // of Reflex, NVIDIA's models and the scaling; and glasir.ini's engine.backend
 // and video.enhance_before_upscale; [dlss5]'s keys, the model's working size
@@ -214,10 +214,67 @@ void scale_tests() {
     expect(!p.supersample && !p.easu_w, "scale: Supersample is FSR 1's only");
     lanczos.sharpen = 2;
     p = plan_scale(lanczos, 1920, 1080, 1920, 1080);
-    expect(p.rcas && !p.lanczos, "scale: Sharpen alone at the same size");
+    expect(p.sharpen_passes == 1 && !p.lanczos, "scale: Sharpen alone at the same size");
     expect(sharpen_strength(0) == 0 && close_to(sharpen_strength(1), 0.25, 1e-6) && close_to(sharpen_strength(2), 0.5, 1e-6) &&
                close_to(sharpen_strength(3), std::exp2(-0.5), 1e-6),
            "scale: Sharpen's strengths (2, 1, 0.5 stops)");
+}
+
+void sharpen_method_tests() {
+    static const char *const kWords[] = {"rcas", "nis", "adaptive", "luma", "finesharp"};
+    bool words = true;
+    for (int i = 0; i < 5; ++i)
+        words = words && std::string(sharpen_method_word(i)) == kWords[i] && sharpen_method_from(kWords[i]) == i &&
+                sharpen_method_from(std::string(1, char('0' + i))) == i;
+    expect(words, "sharpen_method: rcas, nis, adaptive, luma, finesharp (and 0-4) both ways");
+    expect(sharpen_method_from("NIS") == 1 && sharpen_method_from("FineSharp") == 4 && sharpen_method_from("Luma") == 3,
+           "sharpen_method: any case");
+    expect(sharpen_method_from("cas") == -1 && sharpen_method_from("") == -1 && sharpen_method_from("5") == -1 &&
+               sharpen_method_from("lumas") == -1 && sharpen_method_from("bilateral") == -1,
+           "sharpen_method: unknown words");
+    expect(std::string(sharpen_method_word(-1)) == "rcas" && std::string(sharpen_method_word(9)) == "finesharp",
+           "sharpen_method_word: out of range clamped");
+
+    ScalerConfig a, b;
+    expect(a == b && a.sharpen_method == SharpenMethod::Rcas, "ScalerConfig: RCAS by default");
+    b.sharpen_method = SharpenMethod::Nis;
+    expect(!(a == b), "ScalerConfig: another sharpener is another configuration");
+    a.sharpen_method = SharpenMethod::Nis;
+    expect(a == b, "ScalerConfig: the same sharpener, equal");
+
+    // The passes at the rectangle's size, for each sharpener, and none while off.
+    ScalerConfig c;
+    bool passes = true, off = true;
+    for (int m = 0; m < 5; ++m) {
+        c.sharpen_method = SharpenMethod(m);
+        c.sharpen = 0;
+        off = off && plan_scale(c, 1920, 1080, 1920, 1080).nothing();
+        c.sharpen = 2;
+        const ScalePlan p = plan_scale(c, 1920, 1080, 1920, 1080);
+        const int want = (m == int(SharpenMethod::Adaptive) || m == int(SharpenMethod::FineSharp)) ? 2 : 1;
+        passes = passes && p.sharpen_passes == want && !p.lanczos && !p.easu_w && !p.nothing();
+    }
+    expect(off, "scale: Sharpen off is untouched whatever the sharpener");
+    expect(passes, "scale: RCAS, NIS, Luma Bilateral one pass; Adaptive, FineSharp two");
+    c.mode = ScaleMode::Fsr;
+    c.sharpen_method = SharpenMethod::FineSharp;
+    c.sharpen = 3;
+    const ScalePlan up = plan_scale(c, 1280, 720, 2560, 1440);
+    expect(up.easu_w == 2560 && up.sharpen_passes == 2, "scale: FSR 1 up, then FineSharp's two passes");
+
+    // The strengths: 0 while off; for each sharpener, Low < Medium < High;
+    // RCAS's are sharpen_strength's.
+    bool rising = true;
+    for (int m = 0; m < 5; ++m) {
+        const SharpenMethod sm = SharpenMethod(m);
+        rising = rising && sharpen_amount(sm, 0) == 0.0f && sharpen_amount(sm, 1) > 0.0f &&
+                 sharpen_amount(sm, 1) < sharpen_amount(sm, 2) && sharpen_amount(sm, 2) < sharpen_amount(sm, 3) &&
+                 sharpen_amount(sm, 9) == sharpen_amount(sm, 3);
+    }
+    expect(rising, "sharpen_amount: off 0, then Low < Medium < High for each sharpener");
+    expect(sharpen_amount(SharpenMethod::Rcas, 1) == sharpen_strength(1) &&
+               sharpen_amount(SharpenMethod::Rcas, 3) == sharpen_strength(3),
+           "sharpen_amount: RCAS's are its strengths");
 }
 
 }  // namespace
@@ -324,6 +381,7 @@ int main() {
     pacing_tests();
     stage_interface_tests();
     scale_tests();
+    sharpen_method_tests();
     island_tests();
     picture_tests();
 

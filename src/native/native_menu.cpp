@@ -27,6 +27,8 @@ State g_state;
 float column() { return ImGui::GetFontSize() * 6.3f; }
 
 const char *const kSharpenNames[] = {"", "Low", "Medium", "High"};
+// Before "Sharpen" in the menu's first line (RCAS, the default, unnamed).
+const char *const kSharpenMethods[] = {"", "NIS ", "Adaptive ", "Luma Bilateral ", "FineSharp "};
 const ImVec4 kGreen(0.36f, 0.84f, 0.52f, 1.0f);  // running
 const ImVec4 kBlue(0.45f, 0.70f, 1.0f, 1.0f);    // HDR10
 
@@ -442,6 +444,16 @@ void tab_frames(const MenuModel &m, MenuChanges &c) {
                                    "High also brings up a game's grain. FSR 1 has sharpening of its own: this adds to "
                                    "it. With NVIDIA's scaling it sharpens what that made.");
     if (sharpen >= 0) c.sharpen = sharpen;
+    if (m.sharpen > 0) {
+        const int method = ui::choice(
+            "Sharpener", {"RCAS", "NIS", "Adaptive", "Luma Bilateral", "FineSharp"}, std::clamp(m.sharpen_method, 0, 4),
+            column(),
+            "What sharpens. RCAS: FSR 1's, the default. NIS: NVIDIA Image Scaling's, along edges, clean on "
+            "diagonals. Adaptive: most on edges, held back from halos around text and a HUD. Luma Bilateral: "
+            "fine texture only, strong edges and colours left alone. FineSharp: brings up fine detail, then "
+            "evens out thin lines and text. All but RCAS sharpen the brightness only.");
+        if (method >= 0) c.sharpen_method = method;
+    }
     ui::divider();
     static constexpr int kLines[] = {1440, 2160, 4320};
     if (m.scale_to > 0) g_state.supersample_lines = m.scale_to;
@@ -541,7 +553,9 @@ std::string picture_line(const MenuModel &m) {
     std::snprintf(text, sizeof(text), "%dx%d", m.video_w, m.video_h);
     std::string out = text;
     std::string by = m.scaling_way;
-    if (m.sharpen > 0) by += std::string(by.empty() ? "" : ", ") + "Sharpen " + kSharpenNames[std::min(m.sharpen, 3)];
+    if (m.sharpen > 0)
+        by += std::string(by.empty() ? "" : ", ") + kSharpenMethods[std::clamp(m.sharpen_method, 0, 4)] + "Sharpen " +
+              kSharpenNames[std::min(m.sharpen, 3)];
     // In the order it happens: DLSS 5 on the capture before the scaling, or
     // on the scaled picture after it (with its resolution scale and passes).
     const bool dlss5 = dlss5_running(m);

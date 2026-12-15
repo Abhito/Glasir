@@ -74,6 +74,7 @@ struct Config {
     Scaling scaling = Scaling::Mpv;
     int scale_to = 0;              // Supersample's height, 0 = the screen
     int sharpen = 0;               // 0 off .. 3 high
+    int sharpen_method = 0;        // [video] sharpen_method: 0 rcas, 1 nis, 2 adaptive, 3 luma, 4 finesharp
     int scaling_quality = 1;       // NVIDIA SR's: 0 low, 1 medium, 2 high, 3 ultra
     bool rtx_hdr = false;          // [video] rtx_hdr: Picture = HDR shows an SDR signal through RTX Video HDR
     int low_latency = 0;           // [video] low_latency: NVIDIA Reflex 0 off, 1 on, 2 boost

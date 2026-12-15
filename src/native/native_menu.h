@@ -62,6 +62,7 @@ struct MenuModel {
     bool vsr_ok = false, sr_ok = false;  // RTX VSR, NVIDIA SR can run (once asked for)
     std::string vsr_why, sr_why;   // why not (words)
     int sharpen = 0;               // 0 off .. 3 high
+    int sharpen_method = 0;        // 0 RCAS, 1 NIS, 2 Adaptive, 3 Luma Bilateral, 4 FineSharp
     int scale_to = 0;              // Supersample's height, 0 off
     bool enhance_first = false;
     std::string scaling_way;       // what the scaling did to the last picture ("" nothing)
@@ -102,7 +103,7 @@ struct MenuChanges {
     std::optional<int> scaling;  // native::Scaling
     std::optional<int> scaling_quality, nvidia_quality, low_latency;
     std::optional<bool> rtx_hdr, framegen_nvidia;
-    std::optional<int> sharpen;
+    std::optional<int> sharpen, sharpen_method;
     std::optional<int> scale_to;  // 0 off, else a height
     std::optional<bool> enhance_first, framegen, dlss5;
     std::optional<Dlss5Settings> dlss5_set;

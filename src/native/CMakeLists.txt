@@ -8,7 +8,7 @@ set(_shader_dir "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 file(MAKE_DIRECTORY "${_shader_dir}")
 set(_headers)
 # file|profile|entry|variable|header: the picture's conversion and present
-# passes, the scaler's (Lanczos, FSR 1's EASU and RCAS), and the overlay's
+# passes, the scaler's (Lanczos, FSR 1's EASU and RCAS, the other sharpeners), and the overlay's
 # composite pass as the classic menu has it (src/overlay/composite.hlsl).
 foreach(_item IN ITEMS
         "present.hlsl|vs_5_0|VSMain|g_native_present_vs|native_present_vs.h"
@@ -18,6 +18,12 @@ foreach(_item IN ITEMS
         "scale.hlsl|ps_5_0|PSLanczos|g_native_lanczos_ps|native_lanczos_ps.h"
         "scale.hlsl|ps_5_0|PSEasu|g_native_easu_ps|native_easu_ps.h"
         "scale.hlsl|ps_5_0|PSRcas|g_native_rcas_ps|native_rcas_ps.h"
+        "scale.hlsl|ps_5_0|PSNis|g_native_nis_ps|native_nis_ps.h"
+        "scale.hlsl|ps_5_0|PSAdaptiveEdge|g_native_adaptive_edge_ps|native_adaptive_edge_ps.h"
+        "scale.hlsl|ps_5_0|PSAdaptiveSharpen|g_native_adaptive_ps|native_adaptive_ps.h"
+        "scale.hlsl|ps_5_0|PSLumaBilateral|g_native_luma_ps|native_luma_ps.h"
+        "scale.hlsl|ps_5_0|PSFineSharp|g_native_finesharp_ps|native_finesharp_ps.h"
+        "scale.hlsl|ps_5_0|PSFineRepair|g_native_fine_repair_ps|native_fine_repair_ps.h"
         "dlss5.hlsl|cs_5_0|CSEncode|g_native_dlss5_encode_cs|native_dlss5_encode_cs.h"
         "dlss5.hlsl|cs_5_0|CSResolve|g_native_dlss5_resolve_cs|native_dlss5_resolve_cs.h"
         "dlss5.hlsl|cs_5_0|CSStill|g_native_dlss5_still_cs|native_dlss5_still_cs.h"

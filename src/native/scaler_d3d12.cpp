@@ -4,8 +4,14 @@
 #include <format>
 
 // fxc output (CMakeLists.txt): scale.hlsl.
+#include "native_adaptive_edge_ps.h"
+#include "native_adaptive_ps.h"
 #include "native_easu_ps.h"
+#include "native_fine_repair_ps.h"
+#include "native_finesharp_ps.h"
 #include "native_lanczos_ps.h"
+#include "native_luma_ps.h"
+#include "native_nis_ps.h"
 #include "native_rcas_ps.h"
 #include "native_scale_vs.h"
 
@@ -14,7 +20,11 @@ namespace {
 
 constexpr DXGI_FORMAT kOutFormat = DXGI_FORMAT_R10G10B10A2_UNORM;
 constexpr DXGI_FORMAT kMidFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;  // across, before down: ringing kept
-constexpr UINT kViews = 32;  // a ring: more than the passes of the frames in flight
+// The sharpeners' first pass: the picture as it came (exact for 10 bits, as a
+// 16-bit float's rounding is not) and what the second pass needs in alpha.
+constexpr DXGI_FORMAT kSharpMidFormat = DXGI_FORMAT_R16G16B16A16_UNORM;
+constexpr UINT kViews = 48;  // a ring: more than the passes of the frames in flight (at most 5 a frame)
+constexpr UINT kConstants = 12;  // scale.hlsl's Constants
 
 }  // namespace
 
@@ -23,7 +33,7 @@ bool D3D12Scaler::init(ID3D12Device *device, std::string &why) {
     D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0};
     D3D12_ROOT_PARAMETER params[2]{};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    params[0].Constants.Num32BitValues = 8;
+    params[0].Constants.Num32BitValues = kConstants;
     params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     params[1].DescriptorTable.NumDescriptorRanges = 1;
@@ -43,11 +53,17 @@ bool D3D12Scaler::init(ID3D12Device *device, std::string &why) {
     if (!pso(g_native_lanczos_ps, sizeof(g_native_lanczos_ps), kMidFormat, lanczos_mid_pso_) ||
         !pso(g_native_lanczos_ps, sizeof(g_native_lanczos_ps), kOutFormat, lanczos_pso_) ||
         !pso(g_native_easu_ps, sizeof(g_native_easu_ps), kOutFormat, easu_pso_) ||
-        !pso(g_native_rcas_ps, sizeof(g_native_rcas_ps), kOutFormat, rcas_pso_))
+        !pso(g_native_rcas_ps, sizeof(g_native_rcas_ps), kOutFormat, rcas_pso_) ||
+        !pso(g_native_nis_ps, sizeof(g_native_nis_ps), kOutFormat, nis_pso_) ||
+        !pso(g_native_adaptive_edge_ps, sizeof(g_native_adaptive_edge_ps), kSharpMidFormat, adaptive_edge_pso_) ||
+        !pso(g_native_adaptive_ps, sizeof(g_native_adaptive_ps), kOutFormat, adaptive_pso_) ||
+        !pso(g_native_luma_ps, sizeof(g_native_luma_ps), kOutFormat, luma_pso_) ||
+        !pso(g_native_finesharp_ps, sizeof(g_native_finesharp_ps), kSharpMidFormat, finesharp_pso_) ||
+        !pso(g_native_fine_repair_ps, sizeof(g_native_fine_repair_ps), kOutFormat, fine_repair_pso_))
         return false;
     D3D12_DESCRIPTOR_HEAP_DESC sd{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kViews,
                                   D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
-    D3D12_DESCRIPTOR_HEAP_DESC rtd{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 4, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+    D3D12_DESCRIPTOR_HEAP_DESC rtd{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 5, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
     if (FAILED(device->CreateDescriptorHeap(&sd, IID_PPV_ARGS(&srv_heap_))) ||
         FAILED(device->CreateDescriptorHeap(&rtd, IID_PPV_ARGS(&rtv_heap_)))) {
         why = "descriptor heaps";
@@ -58,12 +74,13 @@ bool D3D12Scaler::init(ID3D12Device *device, std::string &why) {
     mid_.rtv = 0;
     easu_.rtv = 1;
     lanczos_.rtv = 2;
-    rcas_.rtv = 3;
+    sharp_.rtv = 3;
+    sharp_mid_.rtv = 4;
     return true;
 }
 
 void D3D12Scaler::release() {
-    for (Target *t : {&mid_, &easu_, &lanczos_, &rcas_}) {
+    for (Target *t : {&mid_, &easu_, &lanczos_, &sharp_, &sharp_mid_}) {
         t->tex.Reset();
         t->w = t->h = 0;
     }
@@ -77,6 +94,12 @@ void D3D12Scaler::shutdown() {
     lanczos_pso_.Reset();
     easu_pso_.Reset();
     rcas_pso_.Reset();
+    nis_pso_.Reset();
+    adaptive_edge_pso_.Reset();
+    adaptive_pso_.Reset();
+    luma_pso_.Reset();
+    finesharp_pso_.Reset();
+    fine_repair_pso_.Reset();
     rs_.Reset();
     srv_heap_.Reset();
     rtv_heap_.Reset();
@@ -103,7 +126,7 @@ bool D3D12Scaler::ensure(Target &t, UINT w, UINT h, DXGI_FORMAT format, Gpu &gpu
 }
 
 FrameDesc D3D12Scaler::pass(Gpu &gpu, ID3D12PipelineState *pso, const FrameDesc &in, Target &out,
-                            const float constants[8]) {
+                            const float constants[12]) {
     ID3D12GraphicsCommandList *l = gpu.list();
     ID3D12DescriptorHeap *heaps[] = {srv_heap_.Get()};
     l->SetDescriptorHeaps(1, heaps);
@@ -130,7 +153,7 @@ FrameDesc D3D12Scaler::pass(Gpu &gpu, ID3D12PipelineState *pso, const FrameDesc 
     l->RSSetScissorRects(1, &all);
     l->SetGraphicsRootSignature(rs_.Get());
     l->SetPipelineState(pso);
-    l->SetGraphicsRoot32BitConstants(0, 8, constants, 0);
+    l->SetGraphicsRoot32BitConstants(0, kConstants, constants, 0);
     l->SetGraphicsRootDescriptorTable(1, gpu_view);
     l->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     l->DrawInstanced(3, 1, 0, 0);
@@ -146,11 +169,29 @@ FrameDesc D3D12Scaler::pass(Gpu &gpu, ID3D12PipelineState *pso, const FrameDesc 
 
 FrameDesc D3D12Scaler::lanczos(Gpu &gpu, const FrameDesc &in, UINT w, UINT h) {
     if (!ensure(mid_, w, in.height, kMidFormat, gpu) || !ensure(lanczos_, w, h, kOutFormat, gpu)) return in;
-    const float across[8] = {float(in.width), float(in.height), float(w), float(in.height),
-                             1.0f, 0.0f, float(in.width) / float(w), 0.0f};
+    const float across[kConstants] = {float(in.width), float(in.height), float(w), float(in.height),
+                                      1.0f, 0.0f, float(in.width) / float(w), 0.0f};
     const FrameDesc m = pass(gpu, lanczos_mid_pso_.Get(), in, mid_, across);
-    const float down[8] = {float(w), float(in.height), float(w), float(h), 0.0f, 1.0f, float(in.height) / float(h), 0.0f};
+    const float down[kConstants] = {float(w), float(in.height), float(w), float(h),
+                                    0.0f, 1.0f, float(in.height) / float(h), 0.0f};
     return pass(gpu, lanczos_pso_.Get(), m, lanczos_, down);
+}
+
+FrameDesc D3D12Scaler::sharpen(Gpu &gpu, const FrameDesc &in) {
+    const SharpenMethod method = config_.sharpen_method;
+    const float k[kConstants] = {float(in.width), float(in.height), float(in.width), float(in.height), 0, 0, 0,
+                                 sharpen_amount(method, config_.sharpen), in.encoding == Encoding::Pq ? 1.0f : 0.0f};
+    if (!ensure(sharp_, in.width, in.height, kOutFormat, gpu)) return in;
+    if (sharpen_passes(method) == 2) {
+        if (!ensure(sharp_mid_, in.width, in.height, kSharpMidFormat, gpu)) return in;
+        const bool adaptive = method == SharpenMethod::Adaptive;
+        const FrameDesc m = pass(gpu, (adaptive ? adaptive_edge_pso_ : finesharp_pso_).Get(), in, sharp_mid_, k);
+        return pass(gpu, (adaptive ? adaptive_pso_ : fine_repair_pso_).Get(), m, sharp_, k);
+    }
+    ID3D12PipelineState *pso = method == SharpenMethod::Nis    ? nis_pso_.Get()
+                               : method == SharpenMethod::Luma ? luma_pso_.Get()
+                                                               : rcas_pso_.Get();
+    return pass(gpu, pso, in, sharp_, k);
 }
 
 FrameDesc D3D12Scaler::record(const StageFrame &f) {
@@ -163,7 +204,7 @@ FrameDesc D3D12Scaler::record(const StageFrame &f) {
     FrameDesc cur = f.input;
     if (plan.easu_w) {
         if (ensure(easu_, plan.easu_w, plan.easu_h, kOutFormat, gpu)) {
-            const float k[8] = {float(cur.width), float(cur.height), float(plan.easu_w), float(plan.easu_h), 0, 0, 0, 0};
+            const float k[kConstants] = {float(cur.width), float(cur.height), float(plan.easu_w), float(plan.easu_h)};
             cur = pass(gpu, easu_pso_.Get(), cur, easu_, k);
             way_ = plan.supersample ? std::format("FSR 1 to {}x{}", plan.easu_w, plan.easu_h) : "FSR 1";
         }
@@ -173,11 +214,7 @@ FrameDesc D3D12Scaler::record(const StageFrame &f) {
         cur = lanczos(gpu, cur, f.out_width, f.out_height);
         way_ += way_.empty() ? (down ? "Lanczos (down)" : "Lanczos") : ", Lanczos down";
     }
-    if (plan.rcas && ensure(rcas_, cur.width, cur.height, kOutFormat, gpu)) {
-        const float k[8] = {float(cur.width), float(cur.height), float(cur.width), float(cur.height),
-                            0, 0, 0, sharpen_strength(config_.sharpen)};
-        cur = pass(gpu, rcas_pso_.Get(), cur, rcas_, k);
-    }
+    if (plan.sharpen_passes) cur = sharpen(gpu, cur);
     return cur;
 }
 

@@ -47,6 +47,12 @@ struct Settings {
     // it, whatever scaled it (glasir_scaling.lua, glasir_rcas.glsl): 0 off,
     // 1 low, 2 medium, 3 high.
     int sharpen = 0;
+    // sharpen_method (native engine only, not in the default file): which
+    // sharpener Sharpen runs (src/native/scale.hlsl): rcas (FSR 1's, the
+    // default and the classic engine's only one), nis, adaptive, luma
+    // (Luma Bilateral), finesharp.
+    enum class SharpenMethod { Rcas, Nis, Adaptive, Luma, FineSharp };
+    SharpenMethod sharpen_method = SharpenMethod::Rcas;
     // low_latency: NVIDIA Reflex's low latency mode in mpv (the frame
     // generation add-on asks the driver for it): 0 off, 1 on, 2 on with boost
     // (the GPU kept at full clock speed). Nothing on another GPU.
@@ -150,6 +156,8 @@ const wchar_t *scaling_quality_name(int quality);
 std::wstring scale_to_name(int scale_to);
 // "off", "low", "medium", "high": glasir.ini's video.sharpen.
 const wchar_t *sharpen_name(int sharpen);
+// "rcas", "nis", "adaptive", "luma", "finesharp": glasir.ini's video.sharpen_method.
+const wchar_t *sharpen_method_name(Settings::SharpenMethod method);
 // "classic" or "native": glasir.ini's engine.backend and the --engine argument.
 const wchar_t *engine_name(Settings::Engine engine);
 bool parse_engine(const std::wstring &name, Settings::Engine &engine);

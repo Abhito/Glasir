@@ -13,9 +13,11 @@
 //   Supersample (video.scale_to = a height, FSR 1 only, as in the classic
 //             engine): EASU to that size first (at most four times the
 //             capture's height), then Lanczos down to the rectangle.
-//   Sharpen   (video.sharpen = low, medium, high): FSR 1's RCAS at the
-//             rectangle's size, whatever scaled it, 2, 1 and 0.5 stops under
-//             RCAS's most (glasir_scaling.lua's).
+//   Sharpen   (video.sharpen = low, medium, high): at the rectangle's size,
+//             whatever scaled it, by video.sharpen_method: FSR 1's RCAS (the
+//             default; 2, 1 and 0.5 stops under RCAS's most, as
+//             glasir_scaling.lua has it), NIS, Adaptive (two passes), Luma
+//             Bilateral or FineSharp (two passes): scale.hlsl.
 //
 // A picture already its rectangle's size, without Sharpen, goes by untouched.
 #pragma once
@@ -33,13 +35,17 @@ namespace glasir::native {
 using Microsoft::WRL::ComPtr;
 
 enum class ScaleMode { Lanczos, Fsr };
+// glasir.ini video.sharpen_method, in its order (sharpen_method_word, native_util.h).
+enum class SharpenMethod { Rcas, Nis, Adaptive, Luma, FineSharp };
 
 struct ScalerConfig {
     ScaleMode mode = ScaleMode::Lanczos;
     int target_lines = 0;  // Supersample's height; 0 = the rectangle
     int sharpen = 0;       // 0 off, 1 low, 2 medium, 3 high
+    SharpenMethod sharpen_method = SharpenMethod::Rcas;
     bool operator==(const ScalerConfig &o) const {
-        return mode == o.mode && target_lines == o.target_lines && sharpen == o.sharpen;
+        return mode == o.mode && target_lines == o.target_lines && sharpen == o.sharpen &&
+               sharpen_method == o.sharpen_method;
     }
 };
 
@@ -51,14 +57,39 @@ inline float sharpen_strength(int level) {
     return std::exp2(-stops);
 }
 
+// How much a sharpener sharpens at a Sharpen level (scale.hlsl's
+// `sharpness`): RCAS's strength, the others' amount; 0 for off. Set so
+// that each method's Low, Medium and High look about as strong as RCAS's
+// on the same picture.
+inline float sharpen_amount(SharpenMethod method, int level) {
+    if (level <= 0) return 0.0f;
+    const int i = std::min(level, 3) - 1;
+    static const float kNis[] = {0.33f, 0.7f, 1.2f};
+    static const float kAdaptive[] = {0.33f, 0.68f, 1.2f};
+    static const float kLuma[] = {0.42f, 0.9f, 1.7f};
+    static const float kFine[] = {0.4f, 0.85f, 1.6f};
+    switch (method) {
+    case SharpenMethod::Nis: return kNis[i];
+    case SharpenMethod::Adaptive: return kAdaptive[i];
+    case SharpenMethod::Luma: return kLuma[i];
+    case SharpenMethod::FineSharp: return kFine[i];
+    default: return sharpen_strength(level);
+    }
+}
+
+// The passes a sharpener takes: Adaptive and FineSharp two, the others one.
+inline int sharpen_passes(SharpenMethod method) {
+    return method == SharpenMethod::Adaptive || method == SharpenMethod::FineSharp ? 2 : 1;
+}
+
 // What the scaling does for a picture of src at a rectangle of dst: the
 // sizes of its steps (header only for the tests).
 struct ScalePlan {
     UINT easu_w = 0, easu_h = 0;  // EASU's output (0: no EASU)
     bool lanczos = false;         // Lanczos to the rectangle after it
-    bool rcas = false;
+    int sharpen_passes = 0;       // Sharpen's passes at the rectangle's size (0: none)
     bool supersample = false;     // EASU made Supersample's size
-    bool nothing() const { return !easu_w && !lanczos && !rcas; }
+    bool nothing() const { return !easu_w && !lanczos && !sharpen_passes; }
 };
 inline ScalePlan plan_scale(const ScalerConfig &c, UINT src_w, UINT src_h, UINT dst_w, UINT dst_h) {
     ScalePlan p;
@@ -81,7 +112,7 @@ inline ScalePlan plan_scale(const ScalerConfig &c, UINT src_w, UINT src_h, UINT 
             p.lanczos = true;
         }
     }
-    p.rcas = c.sharpen > 0;
+    p.sharpen_passes = c.sharpen > 0 ? sharpen_passes(c.sharpen_method) : 0;
     return p;
 }
 
@@ -109,16 +140,20 @@ private:
         UINT rtv = 0;  // its slot in rtv_heap_
     };
     bool ensure(Target &t, UINT w, UINT h, DXGI_FORMAT format, Gpu &gpu);
-    FrameDesc pass(Gpu &gpu, ID3D12PipelineState *pso, const FrameDesc &in, Target &out, const float constants[8]);
+    FrameDesc pass(Gpu &gpu, ID3D12PipelineState *pso, const FrameDesc &in, Target &out, const float constants[12]);
     FrameDesc lanczos(Gpu &gpu, const FrameDesc &in, UINT w, UINT h);
+    FrameDesc sharpen(Gpu &gpu, const FrameDesc &in);
 
     ScalerConfig config_;
     ComPtr<ID3D12Device> device_;
     ComPtr<ID3D12RootSignature> rs_;
-    ComPtr<ID3D12PipelineState> lanczos_mid_pso_, lanczos_pso_, easu_pso_, rcas_pso_;
+    ComPtr<ID3D12PipelineState> lanczos_mid_pso_, lanczos_pso_, easu_pso_;
+    // The sharpeners: one pass each, or two with sharp_mid_ (16-bit unorm) between.
+    ComPtr<ID3D12PipelineState> rcas_pso_, nis_pso_, adaptive_edge_pso_, adaptive_pso_, luma_pso_, finesharp_pso_,
+        fine_repair_pso_;
     ComPtr<ID3D12DescriptorHeap> srv_heap_, rtv_heap_;
     UINT srv_size_ = 0, rtv_size_ = 0, srv_next_ = 0;
-    Target mid_, easu_, lanczos_, rcas_;
+    Target mid_, easu_, lanczos_, sharp_, sharp_mid_;
     std::vector<std::pair<ComPtr<ID3D12Resource>, UINT64>> retired_;  // freed once the GPU is past them
     std::string way_;
 };

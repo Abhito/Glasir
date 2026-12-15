@@ -151,6 +151,14 @@ bool apply(Settings &s, const std::wstring &section, const std::wstring &key, co
         else if (l == L"medium") s.sharpen = 2;
         else if (l == L"high") s.sharpen = 3;
         else return bad(L"off, low, medium or high");
+    } else if (name == L"video.sharpen_method") {
+        const std::wstring l = lower(value);
+        if (l == L"rcas") s.sharpen_method = Settings::SharpenMethod::Rcas;
+        else if (l == L"nis") s.sharpen_method = Settings::SharpenMethod::Nis;
+        else if (l == L"adaptive") s.sharpen_method = Settings::SharpenMethod::Adaptive;
+        else if (l == L"luma") s.sharpen_method = Settings::SharpenMethod::Luma;
+        else if (l == L"finesharp") s.sharpen_method = Settings::SharpenMethod::FineSharp;
+        else return bad(L"rcas, nis, adaptive, luma or finesharp");
     } else if (name == L"video.low_latency") {
         const std::wstring l = lower(value);
         if (l == L"off" || l == L"0") s.low_latency = 0;
@@ -331,6 +339,16 @@ const wchar_t *dlss5_style_name(int style) { return style == 2 ? L"cinematic" : 
 
 const wchar_t *sharpen_name(int sharpen) {
     return sharpen >= 3 ? L"high" : sharpen == 2 ? L"medium" : sharpen == 1 ? L"low" : L"off";
+}
+
+const wchar_t *sharpen_method_name(Settings::SharpenMethod method) {
+    switch (method) {
+    case Settings::SharpenMethod::Nis: return L"nis";
+    case Settings::SharpenMethod::Adaptive: return L"adaptive";
+    case Settings::SharpenMethod::Luma: return L"luma";
+    case Settings::SharpenMethod::FineSharp: return L"finesharp";
+    default: return L"rcas";
+    }
 }
 
 const wchar_t *low_latency_name(int low_latency) {

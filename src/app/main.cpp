@@ -1003,6 +1003,7 @@ int play_native(const Settings &s, Source &src, const MpvPlan &plan, PictureMode
     c.scaling = native::Scaling(int(s.scaling));
     c.scale_to = s.scale_to;
     c.sharpen = s.sharpen;
+    c.sharpen_method = int(s.sharpen_method);
     c.scaling_quality = s.scaling_quality;
     c.rtx_hdr = s.rtx_hdr;
     c.low_latency = s.low_latency;

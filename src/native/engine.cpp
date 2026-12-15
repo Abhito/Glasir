@@ -142,7 +142,7 @@ private:
 struct Status {
     UINT64 new_frames = 0, presented = 0, dropped = 0, generated = 0, keepalives = 0, stage_runs = 0;
     double shown_fps = 0, refresh_hz = 0;
-    std::string upscaler, scaling_way, sharpen = "off", order, framegen = "off", framegen_why;
+    std::string upscaler, scaling_way, sharpen = "off", sharpen_method = "rcas", order, framegen = "off", framegen_why;
     std::string dlss5 = "off", dlss5_why, dlss5_way;
     UINT dlss5_w = 0, dlss5_h = 0;
     UINT64 dlss5_evaluates = 0, dlss5_resets = 0;
@@ -228,6 +228,7 @@ private:
     void set_multiplier(int m);
     void set_scaling(Scaling s);
     void set_sharpen(int s);
+    void set_sharpen_method(int m);
     void set_scale_to(int lines);
     void set_enhance_first(bool on);
     void set_scaling_quality(int q);
@@ -256,7 +257,7 @@ private:
 
     // The picture's stages, as the menu and the keys leave them.
     Scaling scaling_ = Scaling::Mpv;
-    int sharpen_ = 0, scale_to_ = 0, multiplier_ = 2;
+    int sharpen_ = 0, sharpen_method_ = 0, scale_to_ = 0, multiplier_ = 2;
     bool enhance_first_ = false, framegen_ = true, dlss5_ = false;
     // DLSS 5's settings ([dlss5]): the choices and switches are kept in
     // glasir.ini when chosen, the sliders at the end (as the volume). The
@@ -660,6 +661,7 @@ RenderSettings Engine::render_settings() const {
     s.scaler.mode = scaling_ == Scaling::Mpv ? ScaleMode::Lanczos : ScaleMode::Fsr;  // FSR 1: also where NVIDIA's cannot
     s.scaler.target_lines = scale_to_;
     s.scaler.sharpen = sharpen_;
+    s.scaler.sharpen_method = SharpenMethod(sharpen_method_);
     s.island.mode = scaling_ == Scaling::Vsr ? IslandMode::Vsr : scaling_ == Scaling::Nvidia ? IslandMode::Sr : IslandMode::None;
     s.island.sr_level = scaling_quality_;
     s.island.target_lines = scale_to_;
@@ -795,6 +797,12 @@ void Engine::set_sharpen(int s) {
     static const char *const kNames[] = {"off", "low", "medium", "high"};
     sharpen_ = std::clamp(s, 0, 3);
     save("video", "sharpen", kNames[sharpen_]);
+    push_settings();
+}
+
+void Engine::set_sharpen_method(int m) {
+    sharpen_method_ = std::clamp(m, 0, 4);
+    save("video", "sharpen_method", sharpen_method_word(sharpen_method_));
     push_settings();
 }
 
@@ -1060,6 +1068,10 @@ void Engine::command(const std::vector<std::string> &w) {
             if (q >= 0) set_nvidia_quality(q);
         } else if (m == "glasir-sharpen") {
             set_sharpen(std::atoi(a.c_str()));  // 0 off .. 3 high, as glasir_scaling.lua takes it
+        } else if (m == "glasir-sharpen-method") {
+            // As glasir.ini's video.sharpen_method: rcas, nis, adaptive, luma, finesharp (or 0-4).
+            const int sm = sharpen_method_from(a);
+            if (sm >= 0) set_sharpen_method(sm);
         } else if (m == "glasir-target") {
             set_scale_to(a == "screen" ? 0 : std::atoi(a.c_str()));
         } else if (m == "glasir-order") {
@@ -1193,6 +1205,7 @@ std::optional<std::string> Engine::property(const std::string &name) {
     if (key == "upscaler") return str(s.upscaler);
     if (key == "scaling-way") return str(s.scaling_way);
     if (key == "sharpen") return str(s.sharpen);
+    if (key == "sharpen-method") return str(s.sharpen_method);
     if (key == "scale-to") return num(s.scale_to);
     if (key == "scaling") return str(s.scaling);
     if (key == "scaling-quality") return str(s.scaling_quality);
@@ -1281,6 +1294,7 @@ void Engine::publish() {
     s.upscaler = rs_.upscaler;
     s.scaling_way = rs_.scaling_way;
     s.sharpen = kSharpen[std::clamp(sharpen_, 0, 3)];
+    s.sharpen_method = sharpen_method_word(sharpen_method_);
     s.scale_to = scale_to_;
     s.scaling = scaling_word(int(scaling_));
     s.scaling_quality = scaling_quality_word(scaling_quality_);
@@ -1423,6 +1437,7 @@ MenuModel Engine::model() const {
     m.reflex = rs_.reflex;
     m.low_latency = low_latency_;
     m.sharpen = sharpen_;
+    m.sharpen_method = sharpen_method_;
     m.scale_to = scale_to_;
     m.enhance_first = enhance_first_;
     m.scaling_way = rs_.scaling_way;
@@ -1546,6 +1561,7 @@ void Engine::apply(const MenuChanges &changes) {
     if (changes.framegen_nvidia) set_framegen_nvidia(*changes.framegen_nvidia);
     if (changes.nvidia_quality) set_nvidia_quality(*changes.nvidia_quality);
     if (changes.sharpen) set_sharpen(*changes.sharpen);
+    if (changes.sharpen_method) set_sharpen_method(*changes.sharpen_method);
     if (changes.scale_to) set_scale_to(*changes.scale_to);
     if (changes.enhance_first) set_enhance_first(*changes.enhance_first);
     if (changes.dlss5) set_dlss5(*changes.dlss5, false, true);
@@ -1661,6 +1677,7 @@ int Engine::run(std::wstring &error) {
     hud_ = c_.hud;
     scaling_ = c_.scaling;
     sharpen_ = std::clamp(c_.sharpen, 0, 3);
+    sharpen_method_ = std::clamp(c_.sharpen_method, 0, 4);
     scale_to_ = std::max(0, c_.scale_to);
     enhance_first_ = c_.enhance_first;
     dlss5_ = c_.dlss5;
@@ -1718,12 +1735,13 @@ int Engine::run(std::wstring &error) {
         widen(display_hdr_name(windows_hdr_)));
     static const wchar_t *const kScaling[] = {L"Lanczos", L"FSR 1", L"RTX VSR", L"FSR 1 (ArtCNN is classic only)",
                                               L"FSR 1 (Anime4K is classic only)", L"NVIDIA SR"};
-    log(L"native: stages {}: scaling {}{}, Sharpen {}, Supersample {}; enhancer {}; frame generation {} ({}x{}); "
+    log(L"native: stages {}: scaling {}{}, Sharpen {} ({}), Supersample {}; enhancer {}; frame generation {} ({}x{}); "
         L"NVIDIA Reflex {}",
         widen(stage_order_name(enhance_first_)), kScaling[std::clamp(int(scaling_), 0, 5)],
         scaling_ == Scaling::Nvidia ? std::format(L" (quality {})", widen(scaling_quality_word(scaling_quality_)))
                                     : std::wstring(),
-        widen(kSharpen[sharpen_]), scale_to_ > 0 ? std::to_wstring(scale_to_) : std::wstring(L"off"),
+        widen(kSharpen[sharpen_]), widen(sharpen_method_word(sharpen_method_)),
+        scale_to_ > 0 ? std::to_wstring(scale_to_) : std::wstring(L"off"),
         c_.test_stage ? L"the test stage"
         : dlss5_      ? std::format(L"DLSS 5 (strength {}%, preset {}, style {}, local tone {}, structure {}, "
                                     L"skin {}{}, colour {}, stability {}, UI correction {}, {} pass(es), {} %, HDR white {})",

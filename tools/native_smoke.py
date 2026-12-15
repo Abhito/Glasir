@@ -10,7 +10,7 @@ PrintWindow, never a copy of the screen.
 
     python tools/native_smoke.py                  # all of them
     python tools/native_smoke.py play colours     # some: play, hdr, switch, overlay, colours,
-                                                  # seam, order, scaling, framegen, fg_overlay, heap,
+                                                  # seam, order, scaling, sharpen, framegen, fg_overlay, heap,
                                                   # dlss5, dlss5_tune, dlss5_scale, dlss5_look, dlss5_dark,
                                                   # dlss5_stable,
                                                   # menu_look, reflex, vsr, rtx, nvsr, vfg,
@@ -39,6 +39,13 @@ scaling   Lanczos, FSR 1, Sharpen (RCAS) and Supersample (scale_to), switched
           while playing, on a still 640x360 pattern in a 1280x720 window, SDR
           and P010 HDR10: valid pictures, Lanczos as PIL's, each as sharp as
           it should be against bilinear
+sharpen   the five sharpeners (video.sharpen_method: rcas, nis, adaptive,
+          luma, finesharp; script-message glasir-sharpen-method) at Low,
+          Medium and High on a still textured picture that Lanczos scales
+          from 640x360 to 1280x720, SDR and HDR10 (mastered at 1000 nits),
+          under the Direct3D 12 debug layer (GLASIR_D3D12_DEBUG=1): each
+          sharper than off and Low < Medium < High, its colours kept, the
+          method kept in glasir.ini; no errors; clean exits
 framegen  fg_interp 2x on a 30 fps source with dedup: about 60 frames shown a
           second, every other one made in between; F8 switches it off and on
           while playing; 3x and 4x (provided as is, not recommended: as many
@@ -208,7 +215,8 @@ class Ipc:
             pass
 
 
-BASELINE = ['video.scaling=mpv', 'video.scaling_quality=medium', 'video.sharpen=off', 'video.scale_to=screen',
+BASELINE = ['video.scaling=mpv', 'video.scaling_quality=medium', 'video.sharpen=off', 'video.sharpen_method=rcas',
+            'video.scale_to=screen',
             'video.rtx_hdr=0', 'video.low_latency=off', 'framegen.method=glasir', 'framegen.nvidia_quality=auto',
             'video.enhance_before_upscale=0', 'dlss5.intensity=100', 'dlss5.preset=default',
             'dlss5.hdr_white_nits=auto', 'dlss5.style=default', 'dlss5.local_tone=1', 'dlss5.structure=1',
@@ -685,6 +693,60 @@ def check_scaling(_):
             print(f'  {kind}: sharper in order (bilinear < Lanczos ~ FSR 1 < FSR 1 + Sharpen; Lanczos < Lanczos + '
                   f'Sharpen); exit {code}: {"ok" if good else "FAIL"}')
             ok = ok and good
+    return ok
+
+
+SHARPENERS = ('rcas', 'nis', 'adaptive', 'luma', 'finesharp')
+
+
+def check_sharpen(_):
+    ok = True
+    size = '640x360'
+    for kind in ('sdr', 'hdr'):
+        r = Run('nv12' if kind == 'sdr' else 'p010', size=size,
+                sets=['video.mode=' + kind, 'video.rtx_hdr=0', 'video.scaling=mpv', 'video.scale_to=screen',
+                      'framegen.enabled=0'],
+                source=TEXTURE.format(size=size),
+                vf='scale=out_color_matrix=bt709:out_range=tv' if kind == 'sdr' else HDR10_MASTER,
+                env={'GLASIR_D3D12_DEBUG': '1'})
+        time.sleep(1.5)
+        r.ipc('set_property', 'geometry', '1280x720')
+        time.sleep(1.5)
+        off = take_screenshot(r)
+        base = sharpness(off) if off is not None else 0
+        # Cb and Cr (BT.709) of the screenshot: the sharpeners other than RCAS change the luma only.
+        cbcr = np.array([[-0.1146, -0.3854, 0.5], [0.5, -0.4542, -0.0458]])
+        for method in SHARPENERS:
+            r.ipc('script-message', 'glasir-sharpen-method', method)
+            levels, colour = [], 0.0
+            for level in (1, 2, 3):
+                r.ipc('script-message', 'glasir-sharpen', str(level))
+                time.sleep(0.6)
+                shot = take_screenshot(r)
+                levels.append(sharpness(shot) if shot is not None else 0)
+                if shot is not None and off is not None:
+                    colour = max(colour, float(np.abs((shot - off) @ cbcr.T).mean()))
+            got = r.ipc.user('sharpen-method')
+            good = (got == method and base > 0 and base < levels[0] < levels[1] < levels[2] and
+                    (method == 'rcas' or colour < 0.5))
+            print(f'  {kind} {method}: sharpness off {base:.2f}, low {levels[0]:.2f}, medium {levels[1]:.2f}, '
+                  f'high {levels[2]:.2f}; colour change {colour:.3f}: {"ok" if good else "FAIL"}')
+            ok = ok and good
+        r.ipc('script-message', 'glasir-sharpen', '0')
+        time.sleep(0.6)
+        back = take_screenshot(r)
+        same = back is not None and off is not None and float(np.abs(back - off).mean()) < 0.05
+        errors = r.ipc.user('d3d12-errors')
+        code = r.finish()
+        debug_on = any('debug layer on' in line for line in log_lines())
+        for line in [line for line in log_lines() if 'D3D12 ERROR' in line][:5]:
+            print('   log: ' + line)
+        ini = open(os.path.join(APP, 'glasir.ini'), encoding='utf-8-sig', errors='replace').read()
+        kept = re.search(r'^\s*sharpen_method\s*=\s*finesharp\s*$', ini, re.M) is not None
+        good = debug_on and errors == 0 and same and kept and clean_exit(code)
+        print(f'  {kind}: off again as before {same}; glasir.ini sharpen_method = finesharp {kept}; debug layer '
+              f'{"on" if debug_on else "NOT on"}, D3D12 errors {errors}; exit {code}: {"ok" if good else "FAIL"}')
+        ok = ok and good
     return ok
 
 
@@ -2120,6 +2182,7 @@ def check_bug_report(_):
 
 CHECKS = {'play': check_play, 'hdr': check_hdr, 'switch': check_switch, 'colours': check_colours,
           'overlay': check_overlay, 'seam': check_seam, 'order': check_order, 'scaling': check_scaling,
+          'sharpen': check_sharpen,
           'framegen': check_framegen, 'fg_overlay': check_fg_overlay, 'heap': check_heap, 'dlss5': check_dlss5,
           'dlss5_tune': check_dlss5_tune, 'dlss5_scale': check_dlss5_scale, 'dlss5_look': check_dlss5_look,
           'dlss5_dark': check_dlss5_dark, 'dlss5_stable': check_dlss5_stable, 'menu_look': check_menu_look, 'reflex': check_reflex,

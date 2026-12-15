@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -550,6 +551,19 @@ int main() {
         expect(load_settings(path, again, error) && again.volume == 35 && again.audio_delay_ms == 120 &&
                    again.boost == 100,
                "settings: the saved values load back");
+        expect(again.sharpen_method == Settings::SharpenMethod::Rcas &&
+                   save_settings(path, {{L"video", L"sharpen_method", L"adaptive"}}),
+               "settings: video.sharpen_method saved");
+        {
+            Settings method;
+            std::ifstream in(path);
+            const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            const size_t video = text.find("[video]"), key = text.find("sharpen_method");
+            const size_t next = text.find("\n[", video + 1);
+            expect(load_settings(path, method, error) && method.sharpen_method == Settings::SharpenMethod::Adaptive &&
+                       method.volume == 35 && video != std::string::npos && key > video && key < next,
+                   "settings: video.sharpen_method loads back, in [video]");
+        }
         DeleteFileW(path.c_str());
 
         MpvWatch watch;
@@ -700,6 +714,23 @@ int main() {
                    apply_override(s, L"video.sharpen=low", error) && std::wstring(sharpen_name(s.sharpen)) == L"low" &&
                    apply_override(s, L"video.sharpen=off", error) && s.sharpen == 0,
                "video.sharpen: off by default, low, medium, high");
+        {
+            using M = Settings::SharpenMethod;
+            auto set = [&](const wchar_t *value) {
+                return apply_override(s, std::wstring(L"video.sharpen_method=") + value, error);
+            };
+            auto name = [](M m) { return std::wstring(sharpen_method_name(m)); };
+            expect(s.sharpen_method == M::Rcas && name(s.sharpen_method) == L"rcas" && set(L"NIS") &&
+                       s.sharpen_method == M::Nis && set(L"adaptive") && s.sharpen_method == M::Adaptive &&
+                       set(L"Luma") && s.sharpen_method == M::Luma && set(L"FINESHARP") &&
+                       s.sharpen_method == M::FineSharp && name(s.sharpen_method) == L"finesharp" && !set(L"cas") &&
+                       !set(L"2") && s.sharpen_method == M::FineSharp && name(M::Nis) == L"nis" &&
+                       name(M::Adaptive) == L"adaptive" && name(M::Luma) == L"luma" && set(L"rcas") &&
+                       s.sharpen_method == M::Rcas,
+                   "video.sharpen_method: rcas by default; nis, adaptive, luma, finesharp in any case");
+        }
+        expect(std::string(default_settings_text()).find("sharpen_method") == std::string::npos,
+               "video.sharpen_method: not in the default file (the native menu writes it)");
         expect(s.low_latency == 0 && apply_override(s, L"video.low_latency=on", error) && s.low_latency == 1 &&
                    apply_override(s, L"video.low_latency=Boost", error) && s.low_latency == 2 &&
                    std::wstring(low_latency_name(s.low_latency)) == L"boost" &&

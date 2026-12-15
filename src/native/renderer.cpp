@@ -310,9 +310,10 @@ void Renderer::apply_settings(double now) {
         rerun_ = true;
         forget_all();
         if (!first)
-            log(L"native: scaling {}, Supersample {}, Sharpen {}; order {}", widen(scaler_.name()),
+            log(L"native: scaling {}, Supersample {}, Sharpen {} ({}); order {}", widen(scaler_.name()),
                 s_.scaler.target_lines > 0 ? std::to_wstring(s_.scaler.target_lines) : std::wstring(L"off"),
-                s_.scaler.sharpen, widen(stage_order_name(s_.enhance_first)));
+                s_.scaler.sharpen, widen(sharpen_method_word(int(s_.scaler.sharpen_method))),
+                widen(stage_order_name(s_.enhance_first)));
     }
     if (s_.framegen && !fg_tried_) {
         fg_tried_ = true;
@@ -644,7 +645,8 @@ bool Renderer::process(Presenter::Upload &upload) {
             } else {
                 island_.idle();  // NVIDIA's scaling left: its timings come back once it is quiet
             }
-            scaler_.configure(scaled ? ScalerConfig{ScaleMode::Lanczos, 0, s_.scaler.sharpen} : s_.scaler);
+            scaler_.configure(scaled ? ScalerConfig{ScaleMode::Lanczos, 0, s_.scaler.sharpen, s_.scaler.sharpen_method}
+                                     : s_.scaler);
             if (scaler_ok_ && scaler_.active()) f.input = scaler_.record(f);
         } else {
             IStage *stage = enhancer();

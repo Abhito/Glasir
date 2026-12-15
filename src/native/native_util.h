@@ -183,6 +183,24 @@ inline int scaling_from(std::string_view word) {
         if (word == kNames[i]) return i;
     return -1;
 }
+// glasir.ini video.sharpen_method (native::SharpenMethod's order): rcas, nis,
+// adaptive, luma, finesharp; from any case, or 0-4 (IPC).
+inline const char *sharpen_method_word(int m) {
+    static const char *const kNames[] = {"rcas", "nis", "adaptive", "luma", "finesharp"};
+    return kNames[std::clamp(m, 0, 4)];
+}
+inline int sharpen_method_from(std::string_view word) {
+    static const char *const kNames[] = {"rcas", "nis", "adaptive", "luma", "finesharp"};
+    if (word.size() == 1 && word[0] >= '0' && word[0] <= '4') return word[0] - '0';
+    for (int i = 0; i < 5; ++i) {
+        const std::string_view name = kNames[i];
+        bool same = name.size() == word.size();
+        for (size_t j = 0; same && j < name.size(); ++j)
+            same = (word[j] >= 'A' && word[j] <= 'Z' ? char(word[j] - 'A' + 'a') : word[j]) == name[j];
+        if (same) return i;
+    }
+    return -1;
+}
 inline const char *scaling_quality_word(int q) {
     static const char *const kNames[] = {"low", "medium", "high", "ultra"};
     return kNames[std::clamp(q, 0, 3)];
