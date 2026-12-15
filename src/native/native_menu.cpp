@@ -448,8 +448,8 @@ void tab_frames(const MenuModel &m, MenuChanges &c) {
         const int method = ui::choice(
             "Sharpener", {"RCAS", "NIS", "Adaptive", "Luma Bilateral", "FineSharp"}, std::clamp(m.sharpen_method, 0, 4),
             column(),
-            "What sharpens. RCAS: FSR 1's, the default. NIS: NVIDIA Image Scaling's, along edges, clean on "
-            "diagonals. Adaptive: most on edges, held back from halos around text and a HUD. Luma Bilateral: "
+            "What sharpens. RCAS: FSR 1's, the default. NIS: in the manner of NVIDIA Image Scaling, along edges, "
+            "clean on diagonals. Adaptive: most on edges, held back from halos around text and a HUD. Luma Bilateral: "
             "fine texture only, strong edges and colours left alone. FineSharp: brings up fine detail, then "
             "evens out thin lines and text. All but RCAS sharpen the brightness only.");
         if (method >= 0) c.sharpen_method = method;

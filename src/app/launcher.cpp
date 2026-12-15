@@ -194,6 +194,9 @@ void make_target(Window &w) {
 }
 
 LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
+    // Ignore auto-repeated Enter key-downs (e.g. Enter still held from launching Glasir
+    // or closing a setup dialog) so Enter-to-play only fires on a fresh press.
+    if (msg == WM_KEYDOWN && wparam == VK_RETURN && (lparam & (1 << 30)) != 0) return 0;
     if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wparam, lparam)) return 1;
     Window *w = g_window;
     switch (msg) {
@@ -489,9 +492,13 @@ bool scaling_rows(Choice &c, const Found *f, bool sr_installed) {
     // Apart from the scaling: a sharpening pass on the picture as it is shown.
     const int sharpen = ui::choice(
         "Sharpen", {"Off", "Low", "Medium", "High"}, c.sharpen, column(),
-        "Sharpens the picture as it is shown, whatever its size, for next to no GPU time. DLSS 5 keeps most of "
-        "it.\nHigh also brings up a game's grain. FSR 1 has sharpening of its own: this adds to it. With NVIDIA "
-        "Super Resolution it sharpens the capture, before NVIDIA's model scales it.");
+        c.native
+            ? "Sharpens the picture as it is shown, whatever its size, for next to no GPU time. DLSS 5 keeps most of "
+              "it.\nHigh also brings up a game's grain. FSR 1 has sharpening of its own: this adds to it. With NVIDIA's "
+              "scaling it sharpens what that made."
+            : "Sharpens the picture as it is shown, whatever its size, for next to no GPU time. DLSS 5 keeps most of "
+              "it.\nHigh also brings up a game's grain. FSR 1 has sharpening of its own: this adds to it. With NVIDIA "
+              "Super Resolution it sharpens the capture, before NVIDIA's model scales it.");
     if (sharpen >= 0) c.sharpen = sharpen;
     // Which sharpener runs it (glasir.ini video.sharpen_method): the native engine's five; the classic engine
     // has FSR 1's RCAS alone.
@@ -500,10 +507,10 @@ bool scaling_rows(Choice &c, const Found *f, bool sr_installed) {
             const int method = ui::choice(
                 "Sharpener", {"RCAS", "NIS", "Adaptive", "Luma Bilateral", "FineSharp"}, std::clamp(c.sharpen_method, 0, 4),
                 column(),
-                "What sharpens.\nRCAS: FSR 1's, the default.\nNIS: NVIDIA Image Scaling's, along edges, clean on "
-                "diagonals.\nAdaptive: most on edges, held back from halos around text and a HUD.\nLuma Bilateral: "
-                "fine texture only, strong edges and colours left alone.\nFineSharp: brings up fine detail, then evens "
-                "out thin lines and text.\nAll but RCAS sharpen the brightness only.");
+                "What sharpens.\nRCAS: FSR 1's, the default.\nNIS: in the manner of NVIDIA Image Scaling, along edges, "
+                "clean on diagonals.\nAdaptive: most on edges, held back from halos around text and a HUD.\nLuma "
+                "Bilateral: fine texture only, strong edges and colours left alone.\nFineSharp: brings up fine detail, "
+                "then evens out thin lines and text.\nAll but RCAS sharpen the brightness only.");
             if (method >= 0) c.sharpen_method = method;
         } else if (c.sharpen_method != 0) {
             dim("Not used now: the classic engine sharpens with RCAS (FSR 1's) only. The other sharpeners are the "
