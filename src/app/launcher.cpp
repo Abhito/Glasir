@@ -614,7 +614,8 @@ struct Screen {
     bool vfg_installed = false;  // NVIDIA Video Frame Generation is downloaded
     bool sr_installed = false;   // and NVIDIA's Video Super Resolution (the same download)
     std::string versions;  // "mpv 20261031  ·  ReShade 6.8.0  ·  DLSS 5 10.8.0", "" if none
-    bool other_versions = false;  // not the ones this Glasir was tested with: Update installs those
+    bool other_versions_native = false;   // native engine's installed components not at tested versions
+    bool other_versions_classic = false;  // classic engine's installed components not at tested versions
     const LauncherExtras *extras = nullptr;
     Release release;  // the newer Glasir, once the update check found one
     BugReport *bug = nullptr;
@@ -736,10 +737,12 @@ float small_buttons_width(std::initializer_list<const char *> labels) {
     return w;
 }
 
+bool other_versions(const Screen &s) { return s.c.native ? s.other_versions_native : s.other_versions_classic; }
+
 // What asks for a decision stays in sight, at the top of every page: other
 // versions installed, a newer Glasir.
 void banners(Screen &s) {
-    if (!s.versions.empty() && s.other_versions) {
+    if (!s.versions.empty() && other_versions(s)) {
         begin_banner("other-versions", ui::kGold);
         banner_line("This Glasir was tested with other versions of the programs it runs on.", ui::kText,
                     small_buttons_width({"Update"}));
@@ -1266,10 +1269,11 @@ void page_system(Screen &s) {
     ui::section("INSTALLED COMPONENTS");
     ui::begin_card("components");
     dim(s.versions.empty() ? std::string("Nothing downloaded yet.") : s.versions);
-    if (!s.versions.empty() && s.other_versions)
+    const bool other = other_versions(s);
+    if (!s.versions.empty() && other)
         ui::warn("This Glasir was tested with other versions of the programs it runs on.");
     if (ImGui::SmallButton(s.versions.empty() ? "Download components"
-                           : s.other_versions ? "Update components"
+                           : other            ? "Update components"
                                               : "Download again"))
         finish(s, LauncherAction::Setup);
     if (update_available(s)) {
@@ -1616,8 +1620,12 @@ LauncherAction run_launcher(const std::wstring &settings_path, const std::wstrin
     screen.vfg_installed = component_installed(engine_dir, Component::Vfg);
     screen.sr_installed = nvidia_sr_installed(engine_dir);
     screen.versions = versions_line(engine_dir);
-    for (Component c : {Component::Mpv, Component::ReShade, Component::Dlss5, Component::Dlss5Runtime, Component::Vfg})
-        screen.other_versions = screen.other_versions || (component_installed(engine_dir, c) && !component_as_tested(engine_dir, c));
+    for (Component c : {Component::Dlss5Runtime, Component::Vfg})
+        screen.other_versions_native =
+            screen.other_versions_native || (component_installed(engine_dir, c) && !component_as_tested(engine_dir, c));
+    for (Component c : {Component::Mpv, Component::ReShade, Component::Dlss5, Component::Vfg})
+        screen.other_versions_classic =
+            screen.other_versions_classic || (component_installed(engine_dir, c) && !component_as_tested(engine_dir, c));
     screen.extras = &extras;
     screen.bug = &bug;
     float style_scale = 0;
