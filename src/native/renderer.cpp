@@ -305,13 +305,9 @@ void Renderer::apply_settings(double now) {
             forget_all();
         }
     }
-    if (first || s_.antialiasing != old.antialiasing) {
-        scaler_.retire_unused_aa(presenter_, s_.antialiasing);
-        rerun_ = true;
-        framegen_.forget();
-        governor_.forget_stage_time();
-    }
-    if (first || !(s_.scaler == old.scaler) || s_.enhance_first != old.enhance_first) {
+    if (first || !(s_.scaler == old.scaler) || s_.enhance_first != old.enhance_first ||
+        s_.antialiasing != old.antialiasing) {
+        if (s_.antialiasing == AntiAliasing::Off) scaler_.release_fxaa(presenter_);
         scaler_.configure(s_.scaler);
         rerun_ = true;
         forget_all();
@@ -561,17 +557,17 @@ double median_of(std::vector<double> &v) {
 // The GPU times measured (each once): the stages' into frame generation's
 // schedule, and medians over a second for the menu, the HUD and IPC.
 void Renderer::take_times() {
-    std::array<double, 4> s{};
+    std::array<double, 3> s{};
     UINT used = 0;
     while (stage_timer_.take(presenter_, s, used)) {
         if (used < 3) continue;
         const double first = s[1], second = s[2] - s[1];
         const double up = s_.enhance_first ? second : first;
         const double en = s_.enhance_first ? first : second;
-        governor_.add_stage_time(s[used - 1]);
+        governor_.add_stage_time(s[2]);
         upscale_ms_.push_back(up * 1000);
         enhance_ms_.push_back(en * 1000);
-        stages_ms_.push_back(s[used - 1] * 1000);
+        stages_ms_.push_back(s[2] * 1000);
     }
     float mx = 0, my = 0;
     if (dlss5_.take_motion(presenter_, mx, my))
@@ -642,6 +638,15 @@ bool Renderer::process(Presenter::Upload &upload) {
     island_way_.clear();
     for (const StageKind kind : stage_order(s_.enhance_first)) {
         if (kind == StageKind::Upscale) {
+            // FXAA runs at input resolution, before either scaler and also at 1:1.
+            bool failed = false;
+            if (s_.antialiasing == AntiAliasing::Fxaa) {
+                const auto original = f.input.resource;
+                if (scaler_ok_) f.input = scaler_.fxaa(f);
+                failed = f.input.resource == original;
+                if (failed && !aa_failed_) log(L"native: FXAA unavailable, showing unfiltered frames");
+            }
+            aa_failed_ = failed;
             // NVIDIA's scaling first; then the D3D12 scaler: from what it made down to the rectangle
             // (Lanczos) and Sharpen, or, where it did not scale, as FSR 1 (the fallback).
             bool scaled = false;
@@ -661,15 +666,6 @@ bool Renderer::process(Presenter::Upload &upload) {
         }
         if (timed) stage_timer_.stamp(presenter_.list(), ++index);
     }
-    bool failed = false;
-    if (s_.antialiasing != AntiAliasing::Off) {
-        const auto original = f.input.resource;
-        if (scaler_ok_) f.input = scaler_.antialias(f, s_.antialiasing);
-        failed = f.input.resource == original;
-        if (failed && !aa_failed_) log(L"native: anti-aliasing unavailable, showing unfiltered frames");
-        if (timed) stage_timer_.stamp(presenter_.list(), 3);
-    }
-    aa_failed_ = failed;
     if (timed) stage_timer_.end(presenter_);
     // Frame generation keeps new pictures; a picture made again for a
     // setting starts its pairs again; a keepalive is not one of them.

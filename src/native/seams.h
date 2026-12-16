@@ -3,9 +3,8 @@
 // the presenter around it:
 //
 //   capture frame -> picture (RGB, the source's size, its own encoding)
-//                 -> IUpscaler       (Lanczos, FSR 1, RCAS, Supersample)  } either order:
+//                 -> IUpscaler       (FXAA, scaling, Sharpen)             } either order:
 //                 -> IEnhancer       (DLSS 5 through NGX, dlss5_stage.h)  } [video] enhance_before_upscale
-//                 -> optional FXAA or SMAA 1x at the resulting size
 //                 -> IFrameGenerator (fg_interp on the Direct3D 11 island)
 //                 -> back buffer (the output's encoding), overlay, present
 //

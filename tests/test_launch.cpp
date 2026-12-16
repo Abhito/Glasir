@@ -552,9 +552,12 @@ int main() {
                    again.boost == 100,
                "settings: the saved values load back");
         expect(again.antialiasing == AntiAliasing::Off &&
-                   save_settings(path, {{L"video", L"antialiasing", L"smaa"}}) &&
-                   load_settings(path, again, error) && again.antialiasing == AntiAliasing::Smaa && again.volume == 35,
-               "settings: SMAA survives reload without changing audio");
+                   save_settings(path, {{L"video", L"antialiasing", L"fxaa"}}) &&
+                   load_settings(path, again, error) && again.antialiasing == AntiAliasing::Fxaa && again.volume == 35,
+               "settings: FXAA survives reload without changing audio");
+        expect(save_settings(path, {{L"video", L"antialiasing", L"smaa"}}) &&
+                   load_settings(path, again, error) && again.antialiasing == AntiAliasing::Off,
+               "settings: an older experimental mode loads as off");
         expect(again.sharpen_method == Settings::SharpenMethod::Rcas &&
                    save_settings(path, {{L"video", L"sharpen_method", L"adaptive"}}),
                "settings: video.sharpen_method saved");
@@ -712,11 +715,11 @@ int main() {
                    apply_override(s, L"video.scale_to=Screen", error) && s.scale_to == 0,
                "video.scale_to: the screen by default, or an even height in lines");
         expect(s.antialiasing == AntiAliasing::Off && apply_override(s, L"video.antialiasing=FXAA", error) &&
-                   s.antialiasing == AntiAliasing::Fxaa && apply_override(s, L"video.antialiasing=smaa", error) &&
-                   !apply_override(s, L"video.antialiasing=unknown", error) && s.antialiasing == AntiAliasing::Smaa &&
-                   aa_name<wchar_t>(s.antialiasing) == L"smaa" && apply_override(s, L"video.antialiasing=off", error) &&
+                   s.antialiasing == AntiAliasing::Fxaa &&
+                   !apply_override(s, L"video.antialiasing=unknown", error) && s.antialiasing == AntiAliasing::Fxaa &&
+                   aa_name<wchar_t>(s.antialiasing) == L"fxaa" && apply_override(s, L"video.antialiasing=off", error) &&
                    s.antialiasing == AntiAliasing::Off,
-               "video.antialiasing: default off, FXAA, SMAA, invalid leaves selection unchanged, off");
+               "video.antialiasing: default off, FXAA, invalid leaves selection unchanged, off");
         expect(s.sharpen == 0 && std::wstring(sharpen_name(s.sharpen)) == L"off" &&
                    apply_override(s, L"video.sharpen=Medium", error) && s.sharpen == 2 &&
                    std::wstring(sharpen_name(s.sharpen)) == L"medium" && apply_override(s, L"video.sharpen=high", error) &&
