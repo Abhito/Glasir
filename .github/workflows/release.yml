@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: MIT
+# A tag vX.Y.Z pushed for a commit on main builds the release zip
+# (build.yml) and makes a draft release "Glasir X.Y.Z" with it and notes
+# listing the pull requests merged since the last release (.github/release.yml).
+# A draft is not seen by Glasir's update check (releases/latest): try its zip
+# with the card (Glasir.exe --update-from), write the summary at the top of
+# the notes, then publish it.
+# A tag vX.Y.Z-anything (e.g. v0.5.4-test1) makes a draft pre-release.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # main's history, to see the tag's commit is on it
+      - name: The tag matches CMakeLists.txt's version and is on main
+        id: tag
+        run: |
+          version=$(sed -n 's/^ *VERSION \([0-9][0-9.]*\)$/\1/p' CMakeLists.txt | head -n 1)
+          tag="$GITHUB_REF_NAME"
+          case "$tag" in
+            "v$version") prerelease=false ;;
+            "v$version"-*) prerelease=true ;;
+            *) echo "::error::Tag $tag does not match the version in CMakeLists.txt ($version): change project(Glasir VERSION ...) first, or tag v$version"
+               exit 1 ;;
+          esac
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::Tag $tag is not on main: releases are made from main only"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: check
+    uses: ./.github/workflows/build.yml
+
+  release:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: glasir-zip
+          path: dist
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+          PRERELEASE: ${{ needs.check.outputs.prerelease }}
+        run: |
+          flags=(--draft --verify-tag --generate-notes)
+          if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" dist/Glasir-*.zip --repo "$GITHUB_REPOSITORY" \
+            --title "Glasir ${GITHUB_REF_NAME#v}" "${flags[@]}"

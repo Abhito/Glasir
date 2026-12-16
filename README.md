@@ -387,11 +387,31 @@ To move to newer versions of mpv, ReShade or DLSS 5's parts first: run
 `python tools\pin_components.py --engine COPY\engine` writes them into
 `src/app/components.json`.
 
-`build.cmd package` makes `out\Glasir-x.y.z.zip` (the version is set in the
-root `CMakeLists.txt`). Publish it as an asset of a GitHub release tagged
-`vx.y.z`; the update check finds the newest release's `Glasir-x.y.z.zip`
-and GitHub's SHA-256 for it. `Glasir.exe --update-from Glasir-x.y.z.zip`
-installs a zip from disk (to try one before publishing).
+A release holds whatever is on `main`: merge the pull requests it should
+have, then:
+
+1. Set the version in the root `CMakeLists.txt` (`project(Glasir VERSION
+   x.y.z)`), commit it to `main`.
+2. Tag that commit and push the tag: `git tag vx.y.z` and
+   `git push origin vx.y.z`. GitHub builds the zip
+   (`.github/workflows/release.yml`) and makes a **draft** release
+   "Glasir x.y.z" with `Glasir-x.y.z.zip` and notes listing the merged pull
+   requests. It refuses a tag that doesn't match the version or isn't on
+   `main`.
+3. Try the draft's zip with the card: `Glasir.exe --update-from
+   Glasir-x.y.z.zip` installs a zip from disk (on a copy of the app folder).
+4. Write the summary at the top of the notes and press **Publish**. Until
+   then the update check doesn't see it: it finds the newest published
+   release's `Glasir-x.y.z.zip` and GitHub's SHA-256 for it.
+
+`build.cmd package` still makes the same zip on your own PC
+(`out\Glasir-x.y.z.zip`).
+
+Every pull request and push to `main` is built and unit-tested
+(`.github/workflows/build.yml`); its zip is kept for 14 days under the run's
+**Artifacts**. Every Monday `.github/workflows/pins.yml` checks the pinned
+downloads (`python tools\check_pins.py` does the same locally) and opens an
+issue when one is gone or changed.
 
 </details>
 

@@ -300,7 +300,12 @@
   (`--set dlss5.enabled=on --each 25`).
 - Updates and bug reports (`src/app/update.cpp`, `bug_report.cpp`): the repo
   is public and releases are real (v0.1.0 first); publishing one is the
-  owner's call. Test with `GLASIR_UPDATE_TEST_RELEASE=<release.json>` (GitHub's
+  owner's call, and so is its version number. GitHub Actions (since
+  2026-12-16, README's "Making a release"): `build.yml` builds and
+  unit-tests every pull request and push to main (no GPU there); a tag
+  `vX.Y.Z` on main makes a draft release (`release.yml`), never a
+  published one; `pins.yml` checks `components.json`'s downloads every
+  Monday (`tools/check_pins.py`). Test with `GLASIR_UPDATE_TEST_RELEASE=<release.json>` (GitHub's
   answer from a file), `GLASIR_UPDATE_REPO=owner/name`,
   `Glasir.exe --update-from out\Glasir-x.y.z.zip`, or an older-version build
   running `--update` against GitHub, always on a copy of the app folder
