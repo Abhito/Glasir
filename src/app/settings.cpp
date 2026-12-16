@@ -539,7 +539,7 @@ hud = 0
 [display]
 ; The native engine's screen and GPU (the classic engine opens on the
 ; primary screen). monitor: primary, or a screen's name as the window's
-; Display & Sound page lists it (Windows' name for the screen, with #2 after
+; Display & Sound page lists it (Windows' name for the screen, with (2) after
 ; the second of the same name). A screen not connected now: the primary.
 monitor = primary
 ; auto: the GPU the screen is connected to. Or a GPU's name as the window's

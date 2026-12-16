@@ -642,12 +642,13 @@ struct Screen {
     bool finished = false;
 };
 
-// The screen [display] monitor names, with the native engine and only when it
-// is connected; nullptr: the picture goes where it always did.
+// The screen the native engine opens on: [display] monitor's, or the primary
+// when it names none or one not connected. nullptr: the classic engine (its
+// window opens where this one is), or no screens listed yet.
 const Monitor *picture_monitor(const Screen &s) {
-    if (!s.found || !s.c.native || is_primary_monitor(s.c.monitor)) return nullptr;
+    if (!s.found || !s.c.native) return nullptr;
     const DisplayPick p = pick_display(s.found->monitors, s.found->gpus, s.c.monitor, s.c.gpu);
-    return p.monitor_missing || p.monitor < 0 ? nullptr : &s.found->monitors[size_t(p.monitor)];
+    return p.monitor < 0 ? nullptr : &s.found->monitors[size_t(p.monitor)];
 }
 
 void finish(Screen &s, LauncherAction a) {
@@ -1242,10 +1243,11 @@ void page_display(Screen &s) {
                                         ? primary
                                         : monitor_summary(f->monitors[size_t(pick.monitor)], labels[size_t(pick.monitor)]);
         if (ui::begin_combo("##monitor", current.c_str())) {
-            if (ImGui::Selectable(primary.c_str(), is_primary_monitor(c.monitor))) c.monitor = L"primary";
+            const bool on_primary = is_primary_monitor(c.monitor) || pick.monitor_missing;
+            if (ImGui::Selectable(primary.c_str(), on_primary)) c.monitor = L"primary";
             for (size_t i = 0; i < f->monitors.size(); ++i) {
                 ImGui::PushID(int(i));
-                const bool on = !is_primary_monitor(c.monitor) && int(i) == pick.monitor;
+                const bool on = !on_primary && int(i) == pick.monitor;
                 if (ImGui::Selectable(monitor_summary(f->monitors[i], labels[i]).c_str(), on)) c.monitor = labels[i];
                 ImGui::PopID();
             }
@@ -1733,8 +1735,8 @@ LauncherAction run_launcher(const std::wstring &settings_path, const std::wstrin
         if (survey.done() && !screen.found) screen.found = &survey.found();
         survey.follow(screen.c.native, screen.c.monitor, screen.c.gpu);
         const ULONGLONG tick = GetTickCount64();
-        // Windows HDR for the screen the picture goes to: [display]'s with the
-        // native engine, else the one this window is on.
+        // Windows HDR for the screen the picture goes to: the native engine's
+        // (picture_monitor), else the one this window is on.
         const Monitor *shown_on = picture_monitor(screen);
         const std::wstring shown_gdi = shown_on ? shown_on->gdi_name : std::wstring();
         if (!hdr_checked || tick - hdr_checked >= 2000 || shown_gdi != hdr_gdi) {

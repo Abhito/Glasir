@@ -468,7 +468,7 @@ bool Engine::create_window(std::wstring &error) {
 
 // The screen whose GDI name ([display] monitor, resolved by Glasir.exe) is
 // gdi, else the primary.
-HMONITOR monitor_named(const std::wstring &gdi) {
+static HMONITOR monitor_named(const std::wstring &gdi) {
     struct Find {
         const std::wstring *gdi;
         HMONITOR found;
@@ -1735,7 +1735,7 @@ int Engine::run(std::wstring &error) {
     }
     if (!create_window(error)) return 1;
     std::wstring why;
-    if (!presenter_.init(hwnd_, c_.layout, why, c_.gpu_named ? &c_.gpu : nullptr)) {
+    if (!presenter_.init(hwnd_, c_.layout, why, c_.gpu_set ? &c_.gpu : nullptr)) {
         error = L"The native engine could not start Direct3D 12: " + why + L". Set engine.backend = classic.";
         DestroyWindow(hwnd_);
         return 1;

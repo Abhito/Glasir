@@ -71,9 +71,11 @@ struct Config {
     bool hud = false;
     // [display] (src/app/display.h): the screen the window opens on (its GDI
     // name, \\.\DISPLAY2; empty: the primary), and the GPU everything runs
-    // on when the settings named one (else the screen's, as before).
+    // on: the one the settings named, else the screen's as display.cpp found
+    // it, so the log and DLSS 5's choice name the GPU that draws (gpu_set
+    // false: none known, the presenter finds the screen's).
     std::wstring monitor;
-    bool gpu_named = false;
+    bool gpu_set = false;
     LUID gpu{};
 
     // The picture's stages (glasir.ini [video] and [framegen]).

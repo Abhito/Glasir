@@ -136,14 +136,15 @@ bool Presenter::init(HWND hwnd, const FrameLayout &layout, std::wstring &error, 
         error = L"DXGI could not start (" + hresult_text(hr) + L")";
         return false;
     }
-    // [display] gpu: the GPU the settings named, if it has Direct3D 12.
+    // [display] gpu: the GPU the settings named, or the screen's as
+    // display.cpp found it, if it has Direct3D 12.
     if (gpu) {
         ComPtr<IDXGIAdapter1> a;
         if (SUCCEEDED(factory_->EnumAdapterByLuid(*gpu, IID_PPV_ARGS(&a))) &&
             SUCCEEDED(D3D12CreateDevice(a.Get(), D3D_FEATURE_LEVEL_11_0, __uuidof(ID3D12Device), nullptr)))
             adapter_ = a;
         else
-            log(L"native: the GPU glasir.ini's [display] gpu names has no Direct3D 12 now: the screen's GPU is used");
+            log(L"native: the GPU picked ([display] gpu) has no Direct3D 12 now: the first one that lists the screen is used");
     }
     // The GPU the window's monitor is connected to: presenting from another
     // one means a copy across GPUs and no independent flip (this PC has two).

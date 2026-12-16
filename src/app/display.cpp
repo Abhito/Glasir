@@ -39,16 +39,19 @@ EdidVrr parse_edid_vrr(const unsigned char *edid, size_t size) {
                 if (oui == 0x00001A && len >= 7) {  // AMD: version, then the refresh range in bytes 6 and 7
                     if (b[6] > 0 && b[7] > b[6]) v.freesync = true, v.freesync_min = b[6], v.freesync_max = b[7];
                 }
-                if (oui == 0xC45DD8 && len >= 11) {  // HDMI Forum VSDB
-                    const int lo = b[10] & 0x3F, hi = (b[10] & 0xC0) << 2 | b[11];
+                // HDMI Forum VSDB: after the OUI, version, max TMDS rate, SCDC
+                // flags, FRL rate, gaming flags (b[4] to b[8]); then VRRmin
+                // (6 bits, with VRRmax's top two bits) and VRRmax's low byte.
+                if (oui == 0xC45DD8 && len >= 10) {
+                    const int lo = b[9] & 0x3F, hi = (b[9] & 0xC0) << 2 | b[10];
                     if (lo > 0) v.hdmi = true, v.hdmi_min = lo, v.hdmi_max = hi;
                 }
             }
             // The HDMI Forum's sink capability block (extended tag 0x79): its
             // payload after two reserved bytes is laid out as the VSDB's after
             // the OUI, so the VRR range is at the same place.
-            if (tag == 7 && len >= 11 && b[1] == 0x79 && !v.hdmi) {
-                const int lo = b[10] & 0x3F, hi = (b[10] & 0xC0) << 2 | b[11];
+            if (tag == 7 && len >= 10 && b[1] == 0x79 && !v.hdmi) {
+                const int lo = b[9] & 0x3F, hi = (b[9] & 0xC0) << 2 | b[10];
                 if (lo > 0) v.hdmi = true, v.hdmi_min = lo, v.hdmi_max = hi;
             }
             p += 1 + len;
@@ -100,6 +103,7 @@ struct PathInfo {
 std::vector<std::pair<std::wstring, PathInfo>> display_paths() {
     std::vector<DISPLAYCONFIG_PATH_INFO> paths;
     std::vector<DISPLAYCONFIG_MODE_INFO> modes;
+    bool queried = false;  // the screens changed four times while asked: none
     for (int tries = 0; tries < 4; ++tries) {
         UINT32 np = 0, nm = 0;
         if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &np, &nm) != ERROR_SUCCESS) return {};
@@ -109,8 +113,10 @@ std::vector<std::pair<std::wstring, PathInfo>> display_paths() {
         if (r == ERROR_INSUFFICIENT_BUFFER) continue;
         if (r != ERROR_SUCCESS) return {};
         paths.resize(np);
+        queried = true;
         break;
     }
+    if (!queried) return {};
     std::vector<std::pair<std::wstring, PathInfo>> out;
     for (const auto &path : paths) {
         DISPLAYCONFIG_SOURCE_DEVICE_NAME source{};
@@ -174,7 +180,8 @@ std::vector<std::wstring> labels_for(const std::vector<std::wstring> &names) {
     for (size_t i = 0; i < names.size(); ++i) {
         int same = 1;
         for (size_t j = 0; j < i; ++j) same += lower(names[j]) == lower(names[i]);
-        out.push_back(same == 1 ? names[i] : std::format(L"{} #{}", names[i], same));
+        // "(2)", not "#2": glasir.ini takes " #" for the start of a comment.
+        out.push_back(same == 1 ? names[i] : std::format(L"{} ({})", names[i], same));
     }
     return out;
 }
@@ -182,7 +189,7 @@ std::vector<std::wstring> labels_for(const std::vector<std::wstring> &names) {
 int find_label(const std::vector<std::wstring> &labels, const std::wstring &setting) {
     const std::wstring want = lower(trimmed(setting));
     for (size_t i = 0; i < labels.size(); ++i)
-        if (lower(labels[i]) == want) return int(i);
+        if (lower(trimmed(labels[i])) == want) return int(i);  // glasir.ini's reader trims the value
     return -1;
 }
 
@@ -195,21 +202,41 @@ std::vector<Monitor> list_monitors() {
     ComPtr<IDXGIFactory1> factory;
     if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return out;
     const auto paths = display_paths();
+    // The screen's GPU as the native presenter finds it (presenter.cpp): the
+    // first GPU in high-performance order that lists the screen and can
+    // render. Where two list it (a laptop's two GPUs), the log and DLSS 5's
+    // choice then name the GPU that draws.
+    ComPtr<IDXGIFactory6> by_preference;
+    factory.As(&by_preference);
+    std::vector<bool> owner_renders;
     ComPtr<IDXGIAdapter1> adapter;
-    for (UINT i = 0; factory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i) {
+    for (UINT i = 0;; ++i) {
+        adapter.Reset();
+        const HRESULT found =
+            by_preference ? by_preference->EnumAdapterByGpuPreference(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+                                                                      IID_PPV_ARGS(&adapter))
+                          : factory->EnumAdapters1(i, &adapter);
+        if (found == DXGI_ERROR_NOT_FOUND) break;
         DXGI_ADAPTER_DESC1 ad{};
-        if (FAILED(adapter->GetDesc1(&ad))) continue;
+        if (FAILED(found) || FAILED(adapter->GetDesc1(&ad))) continue;
+        const bool can_render = !(ad.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) && renders(ad.AdapterLuid);
         ComPtr<IDXGIOutput> output;
         for (UINT o = 0; adapter->EnumOutputs(o, &output) != DXGI_ERROR_NOT_FOUND; ++o) {
             DXGI_OUTPUT_DESC od{};
             if (FAILED(output->GetDesc(&od)) || !od.AttachedToDesktop) continue;
-            bool seen = false;
-            for (const auto &m : out) seen = seen || m.gdi_name == od.DeviceName;
-            if (seen) continue;
+            size_t seen = out.size();
+            for (size_t k = 0; k < out.size(); ++k)
+                if (out[k].gdi_name == od.DeviceName) seen = k;
+            if (seen < out.size()) {
+                // Listed before by a GPU that cannot render: this one draws it.
+                if (!owner_renders[seen] && can_render) out[seen].adapter = ad.AdapterLuid, owner_renders[seen] = true;
+                continue;
+            }
             Monitor m;
             m.gdi_name = od.DeviceName;
             m.rect = od.DesktopCoordinates;
             m.adapter = ad.AdapterLuid;
+            owner_renders.push_back(can_render);
             MONITORINFO mi{sizeof(mi)};
             m.primary = GetMonitorInfoW(od.Monitor, &mi) && (mi.dwFlags & MONITORINFOF_PRIMARY);
             for (const auto &[gdi, p] : paths) {
@@ -297,7 +324,7 @@ DisplayPick pick_display(const std::vector<Monitor> &monitors, const std::vector
     }
     if (!p.gpu.found && p.monitor >= 0)
         for (const auto &g : gpus)
-            if (same_luid(g.luid, monitors[size_t(p.monitor)].adapter)) p.gpu = g;
+            if (same_luid(g.luid, monitors[size_t(p.monitor)].adapter)) p.gpu = g, p.gpu_screens = true;
     if (!p.gpu.found && !gpus.empty()) p.gpu = gpus.front();
     return p;
 }

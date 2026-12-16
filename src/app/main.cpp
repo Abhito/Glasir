@@ -993,21 +993,24 @@ int play_native(const Settings &s, Source &src, const MpvPlan &plan, PictureMode
                               : native::WindowMode::Windowed;
     c.hud = s.hud;
     // [display]: the screen and the GPU (display.h).
-    const DisplayPick pick = pick_display(s.monitor, s.gpu);
+    DisplayPick pick;
     {
+        // Listed once: the pick's index is into these lists.
         const auto monitors = list_monitors();
+        const auto gpus = list_gpus();
+        pick = pick_display(monitors, gpus, s.monitor, s.gpu);
         const auto labels = monitor_labels(monitors);
         for (size_t i = 0; i < monitors.size(); ++i)
             log(L"screen {}: {}{}", monitors[i].gdi_name, widen(monitor_summary(monitors[i], labels[i])),
                 monitors[i].primary ? L" (primary)" : L"");
-        for (const auto &g : list_gpus())
+        for (const auto &g : gpus)
             log(L"gpu: {} ({:08x}:{:08x})", g.name, unsigned(g.luid.HighPart), unsigned(g.luid.LowPart));
         if (pick.monitor >= 0 && size_t(pick.monitor) < monitors.size() && !pick.monitor_missing &&
             !is_primary_monitor(s.monitor))
             c.monitor = monitors[size_t(pick.monitor)].gdi_name;
         if (pick.monitor_missing) log(L"[display] monitor = {}: not connected now, the primary screen is used", s.monitor);
         if (pick.gpu_missing) log(L"[display] gpu = {}: not found, the screen's GPU is used", s.gpu);
-        c.gpu_named = pick.gpu_named;
+        c.gpu_set = pick.gpu_named || pick.gpu_screens;
         c.gpu = pick.gpu.luid;
     }
     c.audio_device = plan.audio_device;

@@ -69,26 +69,33 @@ int main() {
         expect(v.freesync && v.freesync_min == 48 && v.freesync_max == 165, "FreeSync block: 48-165 Hz");
         expect(vrr_text(v) == "VRR 48-165 Hz", "  as text");
     }
-    // The HDMI Forum's VSDB with VRRmin 48 and VRRmax 120.
+    // The HDMI Forum's VSDB with VRRmin 48 and VRRmax 120 (bytes 9 and 10,
+    // as edid-decode and Linux's drm_edid.c read them).
     {
-        const auto e = edid_with({{0x6b, 0xd8, 0x5d, 0xc4, 0x01, 0x78, 0x80, 0x03, 0x00, 0x00, 0x30, 0x78}});
+        const auto e = edid_with({{0x6a, 0xd8, 0x5d, 0xc4, 0x01, 0x78, 0x80, 0x03, 0x00, 0x30, 0x78}});
         const EdidVrr v = parse_edid_vrr(e.data(), e.size());
         expect(v.hdmi && v.hdmi_min == 48 && v.hdmi_max == 120 && !v.freesync, "HDMI Forum VSDB: 48-120 Hz");
     }
+    // ... with the DSC bytes after it: the range stays where it was.
+    {
+        const auto e = edid_with({{0x6d, 0xd8, 0x5d, 0xc4, 0x01, 0x78, 0x80, 0x03, 0x00, 0x30, 0x78, 0x8f, 0x21, 0x00}});
+        const EdidVrr v = parse_edid_vrr(e.data(), e.size());
+        expect(v.hdmi && v.hdmi_min == 48 && v.hdmi_max == 120, "HDMI Forum VSDB with DSC: 48-120 Hz");
+    }
     // VRRmax over 255 (its two high bits in the byte with VRRmin), in the HF-SCDB.
     {
-        const auto e = edid_with({{0xeb, 0x79, 0x00, 0x00, 0x01, 0x78, 0x80, 0x03, 0x00, 0x00, 0x54, 0x2c}});
+        const auto e = edid_with({{0xea, 0x79, 0x00, 0x00, 0x01, 0x78, 0x80, 0x03, 0x00, 0x54, 0x2c}});
         const EdidVrr v = parse_edid_vrr(e.data(), e.size());
         expect(v.hdmi && v.hdmi_min == 20 && v.hdmi_max == 300, "HF-SCDB: 20-300 Hz");
     }
     // VRRmax 0: up to the screen's top rate.
     {
-        const auto e = edid_with({{0x6b, 0xd8, 0x5d, 0xc4, 0x01, 0x78, 0x80, 0x03, 0x00, 0x00, 0x28, 0x00}});
+        const auto e = edid_with({{0x6a, 0xd8, 0x5d, 0xc4, 0x01, 0x78, 0x80, 0x03, 0x00, 0x28, 0x00}});
         expect(vrr_text(parse_edid_vrr(e.data(), e.size())) == "VRR from 40 Hz", "HDMI VRR without a top: from 40 Hz");
     }
     // A VSDB too short for the range (a virtual display's), an HDMI 1.4 VSDB, nothing.
     {
-        const auto e = edid_with({{0x67, 0xd8, 0x5d, 0xc4, 0x01, 0x78, 0x80, 0x03},
+        const auto e = edid_with({{0x69, 0xd8, 0x5d, 0xc4, 0x01, 0x78, 0x80, 0x03, 0x00, 0x30},
                                   {0x6d, 0x03, 0x0c, 0x00, 0x10, 0x00, 0x38, 0x78, 0x20, 0x00, 0x60, 0x01, 0x02, 0x03}});
         const EdidVrr v = parse_edid_vrr(e.data(), e.size());
         expect(!v.hdmi && !v.freesync && vrr_text(v).empty(), "short HF-VSDB, HDMI 1.4 VSDB: no VRR");
@@ -102,27 +109,28 @@ int main() {
         expect(!parse_edid_vrr(e.data(), e.size()).freesync, "a block past the collection's end: skipped");
     }
 
-    // Names: the second of the same name gets #2.
+    // Names: the second of the same name gets (2).
     const std::vector<Monitor> monitors = {monitor(L"XB253Q", L"\\\\.\\DISPLAY2", -1920, false, 2),
                                            monitor(L"AW3423DWF", L"\\\\.\\DISPLAY1", 0, true, 1),
                                            monitor(L"XB253Q", L"\\\\.\\DISPLAY3", 3440, false, 2)};
     const auto labels = monitor_labels(monitors);
-    expect(labels[0] == L"XB253Q" && labels[1] == L"AW3423DWF" && labels[2] == L"XB253Q #2", "screen labels with #2");
+    expect(labels[0] == L"XB253Q" && labels[1] == L"AW3423DWF" && labels[2] == L"XB253Q (2)", "screen labels with (2)");
     const std::vector<GpuInfo> gpus = {gpu(L"NVIDIA GeForce RTX 5070 Ti", 1), gpu(L"NVIDIA GeForce RTX 4070 SUPER", 2)};
 
     {
         const DisplayPick p = pick_display(monitors, gpus, L"primary", L"auto");
         expect(p.monitor == 1 && !p.monitor_missing, "primary: the primary screen");
         expect(p.gpu.name == L"NVIDIA GeForce RTX 5070 Ti" && !p.gpu_named, "auto: the screen's GPU");
+        expect(p.gpu_screens, "auto: given to the presenter as the screen's");
     }
     {
-        const DisplayPick p = pick_display(monitors, gpus, L" xb253q #2 ", L"");
+        const DisplayPick p = pick_display(monitors, gpus, L" xb253q (2) ", L"");
         expect(p.monitor == 2 && p.gpu.name == L"NVIDIA GeForce RTX 4070 SUPER", "a named screen, case and spaces aside");
     }
     {
         const DisplayPick p = pick_display(monitors, gpus, L"LG OLED", L"NVIDIA GeForce RTX 4070 SUPER");
         expect(p.monitor == 1 && p.monitor_missing, "a screen not connected: the primary, said");
-        expect(p.gpu_named && p.gpu.luid.LowPart == 2, "a named GPU over the screen's");
+        expect(p.gpu_named && !p.gpu_screens && p.gpu.luid.LowPart == 2, "a named GPU over the screen's");
     }
     {
         const DisplayPick p = pick_display(monitors, gpus, L"primary", L"Radeon RX 9070");
@@ -132,17 +140,40 @@ int main() {
         const DisplayPick p = pick_display({}, {}, L"primary", L"auto");
         expect(p.monitor == -1 && !p.gpu.found, "no screens or GPUs: nothing picked");
     }
+    {
+        // A screen on a GPU not in the list (one that cannot render): the first
+        // GPU is named, but the presenter is left to find the screen's.
+        const DisplayPick p = pick_display({monitor(L"Virtual", L"\\\\.\\DISPLAY9", 0, true, 7)}, gpus, L"primary", L"auto");
+        expect(p.gpu.luid.LowPart == 1 && !p.gpu_screens, "a screen's GPU not listed: not given to the presenter");
+    }
 
     // glasir.ini's [display].
     {
         Settings s;
         std::wstring error;
         expect(s.monitor == L"primary" && s.gpu == L"auto", "[display] defaults");
-        expect(apply_override(s, L"display.monitor=XB253Q #2", error) && s.monitor == L"XB253Q #2", "display.monitor");
+        expect(apply_override(s, L"display.monitor=XB253Q (2)", error) && s.monitor == L"XB253Q (2)", "display.monitor");
         expect(apply_override(s, L"display.gpu=NVIDIA GeForce RTX 4070 SUPER", error) &&
                    s.gpu == L"NVIDIA GeForce RTX 4070 SUPER",
                "display.gpu");
         expect(apply_override(s, L"display.monitor=", error) && s.monitor == L"primary", "display.monitor empty: primary");
+        // A label as the launcher saves it comes back whole from the file
+        // (glasir.ini cuts " #" and " ;" off as comments).
+        wchar_t dir[MAX_PATH] = {};
+        GetTempPathW(MAX_PATH, dir);
+        const std::wstring path = std::wstring(dir) + L"glasir_test_display.ini";
+        FILE *f = nullptr;
+        if (_wfopen_s(&f, path.c_str(), L"wb") == 0 && f) {
+            std::string label;
+            for (wchar_t c : labels[2]) label += static_cast<char>(c);  // ASCII
+            const std::string text = "[display]\r\nmonitor = " + label + "\r\ngpu = auto ; a note\r\n";
+            std::fwrite(text.data(), 1, text.size(), f);
+            std::fclose(f);
+        }
+        Settings loaded;
+        expect(load_settings(path, loaded, error) && loaded.monitor == labels[2] && loaded.gpu == L"auto",
+               "a (2) label read back from glasir.ini");
+        DeleteFileW(path.c_str());
         expect(std::string(default_settings_text()).find("[display]\n") != std::string::npos ||
                    std::string(default_settings_text()).find("[display]\r\n") != std::string::npos,
                "the default file has [display]");

@@ -52,7 +52,7 @@ std::vector<Monitor> list_monitors();
 // The hardware GPUs, as DXGI lists them (luid set, found = true).
 std::vector<GpuInfo> list_gpus();
 
-// glasir.ini's names for them: the name, with " #2", " #3" after the second
+// glasir.ini's names for them: the name, with " (2)", " (3)" after the second
 // and later of the same name (in the lists' order).
 std::vector<std::wstring> monitor_labels(const std::vector<Monitor> &monitors);
 std::vector<std::wstring> gpu_labels(const std::vector<GpuInfo> &gpus);
@@ -68,6 +68,7 @@ struct DisplayPick {
     // connected to (presenting from another copies every frame across).
     GpuInfo gpu;       // found = false: none known (the presenter picks as before)
     bool gpu_named = false;    // the setting chose it
+    bool gpu_screens = false;  // it is the screen's own (list_monitors' adapter)
     bool gpu_missing = false;  // a GPU was named that is not there now
 };
 DisplayPick pick_display(const std::vector<Monitor> &monitors, const std::vector<GpuInfo> &gpus,
