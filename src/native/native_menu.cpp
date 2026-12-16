@@ -459,6 +459,11 @@ void tab_frames(const MenuModel &m, MenuChanges &c) {
              "Brings up fine detail, then evens out thin lines and text; brightness only."});
         if (method >= 0) c.sharpen_method = method;
     }
+    const int aa = ui::choice(
+        "Anti-Aliasing", {"Off", "FXAA", "SMAA 1x"}, int(m.antialiasing), column(),
+        "Smooths jagged edges even at 1:1, without changing the picture size. May soften game text.",
+        {"Leave edges unchanged.", "Fast, single-pass smoothing.", "Trace edge patterns in three passes."});
+    if (aa >= 0) c.antialiasing = AntiAliasing(aa);
     ui::divider();
     static constexpr int kLines[] = {1440, 2160, 4320};
     if (m.scale_to > 0) g_state.supersample_lines = m.scale_to;
@@ -577,6 +582,9 @@ std::string picture_line(const MenuModel &m) {
     }
     if (!by.empty()) out += " (" + by + ")";
     if (dlss5 && !m.enhance_first) out += d5;
+    if (m.aa_failed) return out + ", Anti-Aliasing unavailable";
+    if (m.antialiasing == AntiAliasing::Fxaa) out += ", FXAA";
+    if (m.antialiasing == AntiAliasing::Smaa) out += ", SMAA 1x";
     return out;
 }
 

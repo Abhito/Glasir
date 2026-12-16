@@ -209,6 +209,13 @@ DLSS 5. Pick how under **Scaling**:
 
 - **Sharpen** (Off, Low, Medium, High): sharpens the picture on any GPU for
   next to no GPU time. High also brings up a game's grain.
+- **Anti-Aliasing** (native engine, off by default) smooths jagged edges
+  after scaling and DLSS 5, before frame generation. Under **Graphics** or
+  **Tab → Frame gen & scaling**, try **FXAA** (one pass) or **SMAA 1x**
+  (three passes). At 1:1, leave Supersample off and compare diagonal lines
+  and game text. The picture stays the same size. The filter can soften
+  game text, while Glasir's overlay is drawn afterwards.
+  In `glasir.ini`, use `[video]` key `antialiasing = off`, `fxaa` or `smaa`.
 - **Supersample** (off by default): scales to 1440p, 4K or 8K first, then
   to the screen, for smoother edges at more GPU time.
 - For the most real detail, capture **larger** than the screen (a 4K mode
