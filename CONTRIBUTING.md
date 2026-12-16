@@ -98,6 +98,11 @@ Each opens a small window for a few seconds. On an NVIDIA GPU, some of
 results of NVIDIA's features: say whether they passed, but leave their
 output out of the pull request (see above).
 
+GitHub also builds every pull request and runs the unit tests on it
+(`.github/workflows/build.yml`); a pull request whose build fails is not
+reviewed until it passes. A first-time contributor's run waits for the
+maintainer to start it.
+
 ## Licences
 
 - Everything is **MIT**, except the frame generation code in

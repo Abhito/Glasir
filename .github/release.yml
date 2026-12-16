@@ -1,0 +1,16 @@
+# The notes GitHub writes for a release (release.yml's --generate-notes): the
+# pull requests merged since the last release, grouped by label.
+changelog:
+  exclude:
+    labels:
+      - skip-release-notes
+  categories:
+    - title: New features
+      labels:
+        - enhancement
+    - title: Fixes
+      labels:
+        - bug
+    - title: Other changes
+      labels:
+        - "*"

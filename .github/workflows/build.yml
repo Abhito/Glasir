@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: MIT
+# Builds Glasir as build.cmd does (configure, build, unit tests, install, the
+# release zip) on every pull request and every push to main, and keeps the zip
+# for 14 days as the run's artifact. release.yml calls it for a tag.
+# GitHub's machines have no GPU or capture card: tools/native_smoke.py, DLSS 5,
+# frame generation and the card are still tested on the owner's PC.
+name: Build
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the tags, for the version's git description
+
+      # The machine's newest Visual Studio: 2026 (preset vs) where it has it,
+      # else 2022 (preset vs2022), as build.cmd and build.cmd vs2022.
+      - name: Pick the Visual Studio preset
+        id: vs
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $version = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationVersion
+          Write-Output "Visual Studio $version"
+          if ([int]($version.Split('.')[0]) -ge 18) {
+            "configure=vs`nbuild=release" >> $env:GITHUB_OUTPUT
+          } else {
+            "configure=vs2022`nbuild=release-vs2022" >> $env:GITHUB_OUTPUT
+          }
+
+      - name: Configure
+        run: cmake --preset ${{ steps.vs.outputs.configure }}
+      - name: Build
+        run: cmake --build --preset ${{ steps.vs.outputs.build }}
+      - name: Unit tests
+        run: ctest --preset ${{ steps.vs.outputs.build }}
+      - name: Install and make the zip
+        run: |
+          cmake --install build/${{ steps.vs.outputs.configure }} --config Release
+          cpack --config build/${{ steps.vs.outputs.configure }}/CPackConfig.cmake -C Release
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: glasir-zip
+          path: out/Glasir-*.zip
+          if-no-files-found: error
+          retention-days: 14
