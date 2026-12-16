@@ -69,6 +69,12 @@ struct Config {
     int hdr_peak_nits = 1000;
     WindowMode window = WindowMode::Borderless;
     bool hud = false;
+    // [display] (src/app/display.h): the screen the window opens on (its GDI
+    // name, \\.\DISPLAY2; empty: the primary), and the GPU everything runs
+    // on when the settings named one (else the screen's, as before).
+    std::wstring monitor;
+    bool gpu_named = false;
+    LUID gpu{};
 
     // The picture's stages (glasir.ini [video] and [framegen]).
     Scaling scaling = Scaling::Mpv;

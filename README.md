@@ -170,8 +170,11 @@ command line.
 DLSS 5 and frame generation, then press **Play** (or Enter). What is set once
 is on the window's other pages: **Graphics** (DLSS 5, frame generation,
 scaling and sharpening, NVIDIA Reflex), **Display & Sound** (the window mode,
-the sound) and **System** (the engine, downloading the programs again, a bug
-report).
+the screen the picture opens on, the sound) and **System** (the engine, the
+GPU, downloading the programs again, a bug report). The screen and the GPU
+are the native engine's (`[display] monitor` and `gpu`); with more than one
+screen, the list says each one's size, rate, HDR and the VRR range its own
+data gives.
 
 - Switch off "Open this window when Glasir starts" (on the System page) to
   play at once. Hold

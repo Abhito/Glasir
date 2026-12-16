@@ -72,8 +72,10 @@ public:
     ~Presenter() override { shutdown(); }
 
     // Creates the device, the queues, the swap chain for hwnd's client
-    // area, and the capture's textures for this layout.
-    bool init(HWND hwnd, const FrameLayout &layout, std::wstring &error);
+    // area, and the capture's textures for this layout. The device is on the
+    // GPU the window's monitor is connected to, or on gpu ([display] gpu)
+    // when given and it has Direct3D 12.
+    bool init(HWND hwnd, const FrameLayout &layout, std::wstring &error, const LUID *gpu = nullptr);
     void shutdown();
 
     // ------------------------------------------------ frame thread

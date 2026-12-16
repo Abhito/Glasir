@@ -22,6 +22,13 @@ glasir_component(test_audio)
 target_link_libraries(test_audio PRIVATE glasir_capture)
 add_test(NAME audio COMMAND test_audio)
 
+# The screens and GPUs (src/app/display.h): the EDID's VRR blocks, the names,
+# [display] monitor and gpu.
+add_executable(test_display test_display.cpp)
+glasir_component(test_display)
+target_link_libraries(test_display PRIVATE glasir_app_core)
+add_test(NAME display COMMAND test_display)
+
 # VfgQuality=auto's choice of model: arithmetic only (src/framegen/fg_vfg_auto.h).
 add_executable(test_vfg_auto test_vfg_auto.cpp)
 glasir_component(test_vfg_auto)

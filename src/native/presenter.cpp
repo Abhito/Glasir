@@ -111,7 +111,7 @@ static_assert(sizeof(PictureConstants) == 32);
 
 }  // namespace
 
-bool Presenter::init(HWND hwnd, const FrameLayout &layout, std::wstring &error) {
+bool Presenter::init(HWND hwnd, const FrameLayout &layout, std::wstring &error, const LUID *gpu) {
     hwnd_ = hwnd;
     layout_ = layout;
     if (layout.width < 2 || layout.height < 2 || (layout.width & 1) || (is_planar(layout.format) && (layout.height & 1))) {
@@ -136,11 +136,20 @@ bool Presenter::init(HWND hwnd, const FrameLayout &layout, std::wstring &error) 
         error = L"DXGI could not start (" + hresult_text(hr) + L")";
         return false;
     }
+    // [display] gpu: the GPU the settings named, if it has Direct3D 12.
+    if (gpu) {
+        ComPtr<IDXGIAdapter1> a;
+        if (SUCCEEDED(factory_->EnumAdapterByLuid(*gpu, IID_PPV_ARGS(&a))) &&
+            SUCCEEDED(D3D12CreateDevice(a.Get(), D3D_FEATURE_LEVEL_11_0, __uuidof(ID3D12Device), nullptr)))
+            adapter_ = a;
+        else
+            log(L"native: the GPU glasir.ini's [display] gpu names has no Direct3D 12 now: the screen's GPU is used");
+    }
     // The GPU the window's monitor is connected to: presenting from another
     // one means a copy across GPUs and no independent flip (this PC has two).
     const HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
     ComPtr<IDXGIAdapter1> first;
-    for (UINT i = 0;; ++i) {
+    for (UINT i = 0; !adapter_; ++i) {
         ComPtr<IDXGIAdapter1> a;
         if (factory_->EnumAdapterByGpuPreference(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&a)) ==
             DXGI_ERROR_NOT_FOUND)

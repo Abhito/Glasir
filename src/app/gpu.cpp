@@ -20,7 +20,7 @@ GpuInfo display_gpu() {
     for (UINT i = 0; factory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i) {
         DXGI_ADAPTER_DESC1 desc{};
         if (FAILED(adapter->GetDesc1(&desc)) || (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) continue;
-        GpuInfo info{desc.Description, desc.VendorId, true};
+        GpuInfo info{desc.Description, desc.VendorId, true, desc.AdapterLuid};
         if (!first.found) first = info;
         ComPtr<IDXGIOutput> output;
         for (UINT o = 0; adapter->EnumOutputs(o, &output) != DXGI_ERROR_NOT_FOUND; ++o) {

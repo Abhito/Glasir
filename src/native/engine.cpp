@@ -466,12 +466,36 @@ bool Engine::create_window(std::wstring &error) {
     return true;
 }
 
+// The screen whose GDI name ([display] monitor, resolved by Glasir.exe) is
+// gdi, else the primary.
+HMONITOR monitor_named(const std::wstring &gdi) {
+    struct Find {
+        const std::wstring *gdi;
+        HMONITOR found;
+    } find{&gdi, nullptr};
+    if (!gdi.empty())
+        EnumDisplayMonitors(
+            nullptr, nullptr,
+            [](HMONITOR m, HDC, LPRECT, LPARAM p) -> BOOL {
+                auto *f = reinterpret_cast<Find *>(p);
+                MONITORINFOEXW mi{};
+                mi.cbSize = sizeof(mi);
+                if (GetMonitorInfoW(m, &mi) && *f->gdi == mi.szDevice) {
+                    f->found = m;
+                    return FALSE;
+                }
+                return TRUE;
+            },
+            reinterpret_cast<LPARAM>(&find));
+    return find.found ? find.found : MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+}
+
 // The window in its mode: full screen and borderless over the whole monitor
 // it is on, black bars included; a window with a frame around the picture's
 // size (as large as fits nine tenths of the work area).
 void Engine::place_window() {
     HMONITOR monitor = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTOPRIMARY);
-    if (windows_made_ == 1 && !IsWindowVisible(hwnd_)) monitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    if (windows_made_ == 1 && !IsWindowVisible(hwnd_)) monitor = monitor_named(c_.monitor);
     MONITORINFO mi{sizeof(mi)};
     GetMonitorInfoW(monitor, &mi);
     if (fullscreen_ || borderless_) {
@@ -1711,10 +1735,17 @@ int Engine::run(std::wstring &error) {
     }
     if (!create_window(error)) return 1;
     std::wstring why;
-    if (!presenter_.init(hwnd_, c_.layout, why)) {
+    if (!presenter_.init(hwnd_, c_.layout, why, c_.gpu_named ? &c_.gpu : nullptr)) {
         error = L"The native engine could not start Direct3D 12: " + why + L". Set engine.backend = classic.";
         DestroyWindow(hwnd_);
         return 1;
+    }
+    {
+        MONITORINFOEXW mi{};
+        mi.cbSize = sizeof(mi);
+        GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTOPRIMARY), &mi);
+        log(L"native: on {} ({}), drawn by {}", mi.szDevice,
+            c_.monitor.empty() ? L"the primary screen" : L"[display] monitor", presenter_.adapter_name());
     }
     awake_.set(!IsIconic(hwnd_));
     windows_hdr_ = window_hdr_state(hwnd_);

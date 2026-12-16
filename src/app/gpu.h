@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Which GPU drives the display mpv opens on, for the NVIDIA-only features.
 #pragma once
+#include <windows.h>
+
 #include <string>
 
 namespace glasir {
@@ -9,6 +11,7 @@ struct GpuInfo {
     std::wstring name;  // e.g. "NVIDIA GeForce RTX 5070 Ti"
     unsigned vendor = 0;
     bool found = false;
+    LUID luid{};  // DXGI's adapter LUID (display.h's list_gpus; display_gpu() too)
 };
 
 constexpr unsigned kVendorNvidia = 0x10DE;

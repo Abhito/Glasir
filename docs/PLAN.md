@@ -25,7 +25,8 @@ credit. MPV-SW-Capture stays the owner's daily app until this one replaces it.
   2026-12-13: `[engine] backend = native`); mpv + ReShade add-ons as the
   classic engine (`backend = classic`, `--engine classic`), for ArtCNN /
   Anime4K and cards offered through DirectShow only.
-- One GPU. Second-GPU offload (frame gen / depth on another GPU) is a later add-on.
+- One GPU, the screen's or the one `[display] gpu` names (native engine,
+  2026-12-15; `[display] monitor` picks the screen). Second-GPU offload (frame gen / depth on another GPU) is a later add-on.
   *(Frame generation on a second GPU was measured 2026-11-17 and not built:
   docs/FRAMEGEN-LEARNINGS.md, section 8.1.)*
 - All GPU vendors: frame generation, VRR pacing, dedup and upscaling must work

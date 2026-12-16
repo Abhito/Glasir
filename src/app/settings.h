@@ -118,6 +118,11 @@ struct Settings {
     bool fullscreen = false;
     bool skip_black_bars = false;  // full screen: mpv's window takes the picture only (backdrop.h)
     bool hud = false;              // compact status strip in the top-left corner (F7)
+    // [display] (native engine; display.h): the screen the picture opens on,
+    // "primary" or a screen's name as display.h's monitor_labels has it, and
+    // the GPU that draws it, "auto" (the screen's) or a GPU's name.
+    std::wstring monitor = L"primary";
+    std::wstring gpu = L"auto";
     // [launcher]
     bool show_launcher = true;  // Glasir.exe opens its window first
     // [update]

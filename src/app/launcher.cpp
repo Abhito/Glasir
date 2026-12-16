@@ -27,6 +27,7 @@
 #include "devices.h"
 #include "display_hdr.h"
 #include "glasir_version.h"
+#include "display.h"
 #include "gpu.h"
 #include "log.h"
 #include "settings.h"
@@ -47,7 +48,10 @@ struct Found {
     std::vector<CaptureDevice> devices;
     std::vector<std::wstring> directshow_only;
     std::vector<AudioInput> audio;
-    GpuInfo gpu;
+    GpuInfo gpu;          // the GPU the chosen engine draws on (Survey::follow)
+    GpuInfo primary_gpu;  // the primary screen's: the classic engine's
+    std::vector<Monitor> monitors;
+    std::vector<GpuInfo> gpus;
 };
 
 // Looked up on a thread of its own: opening every card to read its modes
@@ -65,7 +69,9 @@ public:
                 if (!known) f.directshow_only.push_back(name);
             }
             f.audio = list_audio_inputs();
-            f.gpu = display_gpu();
+            f.gpu = f.primary_gpu = display_gpu();
+            f.monitors = list_monitors();
+            f.gpus = list_gpus();
             if (SUCCEEDED(com)) CoUninitialize();
             std::lock_guard lock(m_);
             found_ = std::move(f);
@@ -77,6 +83,13 @@ public:
     }
     bool done() const { return done_; }
     const Found &found() const { return found_; }  // once done
+    // Once done: found().gpu as the choices have it (the native engine's
+    // [display] screen and GPU, or the primary screen's for the classic one).
+    void follow(bool native, const std::wstring &monitor, const std::wstring &gpu) {
+        if (!done_) return;
+        const GpuInfo g = native ? pick_display(found_.monitors, found_.gpus, monitor, gpu).gpu : found_.primary_gpu;
+        found_.gpu = g.found ? g : found_.primary_gpu;
+    }
 
 private:
     std::thread thread_;
@@ -108,6 +121,8 @@ struct Choice {
     bool fullscreen = false;  // mpv's own full screen (borderless is then true)
     bool skip_bars = false;
     bool hud = false;
+    std::wstring monitor = L"primary";  // [display] monitor (native engine)
+    std::wstring gpu = L"auto";         // [display] gpu (native engine)
     bool show = true;
     Settings::Scaling scaling = Settings::Scaling::Mpv;
     int scaling_quality = 1;  // scaling = nvidia: its model, 0 low .. 3 ultra
@@ -626,6 +641,14 @@ struct Screen {
     LauncherAction action = LauncherAction::Quit;
     bool finished = false;
 };
+
+// The screen [display] monitor names, with the native engine and only when it
+// is connected; nullptr: the picture goes where it always did.
+const Monitor *picture_monitor(const Screen &s) {
+    if (!s.found || !s.c.native || is_primary_monitor(s.c.monitor)) return nullptr;
+    const DisplayPick p = pick_display(s.found->monitors, s.found->gpus, s.c.monitor, s.c.gpu);
+    return p.monitor_missing || p.monitor < 0 ? nullptr : &s.found->monitors[size_t(p.monitor)];
+}
 
 void finish(Screen &s, LauncherAction a) {
     s.action = a;
@@ -1207,6 +1230,30 @@ void page_display(Screen &s) {
     if (shown == 0) c.borderless = c.fullscreen = true;
     else if (shown == 1) c.borderless = true, c.fullscreen = false;
     else if (shown == 2) c.borderless = c.fullscreen = false;
+    // [display] monitor: the native engine's screen, where there is a choice.
+    if (c.native && f && f->monitors.size() > 1) {
+        const auto labels = monitor_labels(f->monitors);
+        const DisplayPick pick = pick_display(f->monitors, f->gpus, c.monitor, c.gpu);
+        std::string primary = "Primary screen";
+        for (size_t i = 0; i < f->monitors.size(); ++i)
+            if (f->monitors[i].primary) primary += " (" + utf8(labels[i]) + ")";
+        row("Screen");
+        const std::string current = is_primary_monitor(c.monitor) || pick.monitor_missing
+                                        ? primary
+                                        : monitor_summary(f->monitors[size_t(pick.monitor)], labels[size_t(pick.monitor)]);
+        if (ui::begin_combo("##monitor", current.c_str())) {
+            if (ImGui::Selectable(primary.c_str(), is_primary_monitor(c.monitor))) c.monitor = L"primary";
+            for (size_t i = 0; i < f->monitors.size(); ++i) {
+                ImGui::PushID(int(i));
+                const bool on = !is_primary_monitor(c.monitor) && int(i) == pick.monitor;
+                if (ImGui::Selectable(monitor_summary(f->monitors[i], labels[i]).c_str(), on)) c.monitor = labels[i];
+                ImGui::PopID();
+            }
+            ImGui::EndCombo();
+        }
+        ui::tooltip("The screen the picture opens on. VRR: the range the screen's own data gives.");
+        if (pick.monitor_missing) dim("Not connected now: the primary screen is used.");
+    }
     // The native engine draws the bars itself and keeps the whole screen (independent flip): not needed there.
     if (c.borderless && !c.fullscreen && !c.native)
         ui::toggle("Skip the black bars", &c.skip_bars,
@@ -1258,6 +1305,32 @@ void page_system(Screen &s) {
     dim(c.native ? "Glasir shows the picture itself and keeps G-SYNC on. Needs no other program."
                  : "mpv with ReShade's add-ons, as Glasir up to 0.4: ArtCNN, Anime4K and DirectShow-only cards.");
     if (!c.native && !s.classic_installed) dim("mpv and ReShade are downloaded when you press Play.");
+    // [display] gpu: the native engine's GPU, where there is a choice.
+    const Found *f = s.found;
+    if (c.native && f && f->gpus.size() > 1) {
+        const auto labels = gpu_labels(f->gpus);
+        const DisplayPick pick = pick_display(f->monitors, f->gpus, c.monitor, c.gpu);
+        const std::string automatic =
+            "The screen's GPU" + (pick.gpu.found && !pick.gpu_named ? " (" + gpu_short(pick.gpu.name) + ")" : std::string());
+        row("GPU");
+        std::string current = automatic;
+        if (pick.gpu_named)
+            for (size_t i = 0; i < f->gpus.size(); ++i)
+                if (memcmp(&f->gpus[i].luid, &pick.gpu.luid, sizeof(LUID)) == 0) current = utf8(labels[i]);
+        if (ui::begin_combo("##gpu", current.c_str())) {
+            if (ImGui::Selectable(automatic.c_str(), !pick.gpu_named)) c.gpu = L"auto";
+            for (size_t i = 0; i < f->gpus.size(); ++i) {
+                ImGui::PushID(int(i));
+                const bool on = pick.gpu_named && memcmp(&f->gpus[i].luid, &pick.gpu.luid, sizeof(LUID)) == 0;
+                if (ImGui::Selectable(utf8(labels[i]).c_str(), on)) c.gpu = labels[i];
+                ImGui::PopID();
+            }
+            ImGui::EndCombo();
+        }
+        ui::tooltip("The GPU that draws the picture, DLSS 5 and frame generation. Another GPU than the screen's "
+                    "copies every frame across to it.");
+        if (pick.gpu_missing) dim("Not found now: the screen's GPU is used.");
+    }
     ui::end_card();
 
     ui::section("STARTUP");
@@ -1502,6 +1575,8 @@ void save(const std::wstring &path, const Choice &c, const Choice &o, bool nr_gp
         v.push_back({L"window", L"mode", c.fullscreen ? L"fullscreen" : c.borderless ? L"borderless" : L"windowed"});
     if (c.skip_bars != o.skip_bars) v.push_back({L"window", L"skip_black_bars", c.skip_bars ? L"1" : L"0"});
     if (c.hud != o.hud) v.push_back({L"window", L"hud", c.hud ? L"1" : L"0"});
+    if (c.monitor != o.monitor) v.push_back({L"display", L"monitor", c.monitor});
+    if (c.gpu != o.gpu) v.push_back({L"display", L"gpu", c.gpu});
     if (c.show != o.show) v.push_back({L"launcher", L"show", c.show ? L"1" : L"0"});
     if (c.scaling != o.scaling) v.push_back({L"video", L"scaling", scaling_name(c.scaling)});
     if (c.scaling_quality != o.scaling_quality)
@@ -1560,6 +1635,8 @@ Choice from(const Settings &s) {
     c.fullscreen = s.fullscreen;
     c.skip_bars = s.skip_black_bars;
     c.hud = s.hud;
+    c.monitor = s.monitor;
+    c.gpu = s.gpu;
     c.show = s.show_launcher;
     c.scaling = s.scaling;
     c.scaling_quality = s.scaling_quality;
@@ -1630,6 +1707,7 @@ LauncherAction run_launcher(const std::wstring &settings_path, const std::wstrin
     screen.bug = &bug;
     float style_scale = 0;
     ULONGLONG hdr_checked = 0;
+    std::wstring hdr_gdi;  // the screen windows_hdr was read for ("": this window's)
 
     while (!screen.finished && !w.closed) {
         MSG msg;
@@ -1653,10 +1731,17 @@ LauncherAction run_launcher(const std::wstring &settings_path, const std::wstrin
             style_scale = w.dpi_scale;
         }
         if (survey.done() && !screen.found) screen.found = &survey.found();
+        survey.follow(screen.c.native, screen.c.monitor, screen.c.gpu);
         const ULONGLONG tick = GetTickCount64();
-        if (!hdr_checked || tick - hdr_checked >= 2000) {
+        // Windows HDR for the screen the picture goes to: [display]'s with the
+        // native engine, else the one this window is on.
+        const Monitor *shown_on = picture_monitor(screen);
+        const std::wstring shown_gdi = shown_on ? shown_on->gdi_name : std::wstring();
+        if (!hdr_checked || tick - hdr_checked >= 2000 || shown_gdi != hdr_gdi) {
             hdr_checked = tick;
-            screen.windows_hdr = window_hdr_state(w.hwnd);
+            hdr_gdi = shown_gdi;
+            screen.windows_hdr = shown_on ? display_hdr_state(MonitorFromRect(&shown_on->rect, MONITOR_DEFAULTTOPRIMARY))
+                                          : window_hdr_state(w.hwnd);
         }
 
         ImGui_ImplDX11_NewFrame();

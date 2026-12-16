@@ -290,6 +290,10 @@ bool apply(Settings &s, const std::wstring &section, const std::wstring &key, co
     } else if (name == L"window.hud") {
         if (!parse_bool(value, b)) return bad(L"1 or 0");
         s.hud = b;
+    } else if (name == L"display.monitor") {
+        s.monitor = value.empty() ? L"primary" : value;
+    } else if (name == L"display.gpu") {
+        s.gpu = value.empty() ? L"auto" : value;
     } else if (name == L"launcher.show") {
         if (!parse_bool(value, b)) return bad(L"1 or 0");
         s.show_launcher = b;
@@ -531,6 +535,17 @@ skip_black_bars = 0
 ; 1: show a small status strip (SDR/HDR, fps, G-SYNC) in the top-left corner.
 ; F7 toggles it while playing.
 hud = 0
+
+[display]
+; The native engine's screen and GPU (the classic engine opens on the
+; primary screen). monitor: primary, or a screen's name as the window's
+; Display & Sound page lists it (Windows' name for the screen, with #2 after
+; the second of the same name). A screen not connected now: the primary.
+monitor = primary
+; auto: the GPU the screen is connected to. Or a GPU's name as the window's
+; System page lists it: a GPU other than the screen's copies every frame
+; across to it (a laptop's screen on its integrated GPU, for one).
+gpu = auto
 
 [engine]
 ; What shows the picture. native: Glasir's own Direct3D 12 engine, with

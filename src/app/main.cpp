@@ -81,6 +81,7 @@
 #include "capture.h"
 #include "components.h"
 #include "devices.h"
+#include "display.h"
 #include "files.h"
 #include "glasir_version.h"
 #include "launcher.h"
@@ -666,7 +667,8 @@ bool dlss5_declined(const std::wstring &engine) {
 // (with what is there).
 SetupResult setup(const Args &args, const std::wstring &dir, const std::wstring &engine, const Settings &want) {
     const bool native = want.engine == Settings::Engine::Native;
-    const bool runs_dlss5 = dlss5_gpu(display_gpu());
+    // The native engine draws on [display]'s GPU, the classic one on the primary screen's.
+    const bool runs_dlss5 = dlss5_gpu(native ? pick_display(want.monitor, want.gpu).gpu : display_gpu());
     const bool dlss5_wanted =
         want.dlss5 == Settings::Dlss5::On || (want.dlss5 == Settings::Dlss5::Auto && runs_dlss5);
     const bool need = setup_needed(native,
@@ -990,6 +992,24 @@ int play_native(const Settings &s, Source &src, const MpvPlan &plan, PictureMode
                : s.borderless ? native::WindowMode::Borderless
                               : native::WindowMode::Windowed;
     c.hud = s.hud;
+    // [display]: the screen and the GPU (display.h).
+    const DisplayPick pick = pick_display(s.monitor, s.gpu);
+    {
+        const auto monitors = list_monitors();
+        const auto labels = monitor_labels(monitors);
+        for (size_t i = 0; i < monitors.size(); ++i)
+            log(L"screen {}: {}{}", monitors[i].gdi_name, widen(monitor_summary(monitors[i], labels[i])),
+                monitors[i].primary ? L" (primary)" : L"");
+        for (const auto &g : list_gpus())
+            log(L"gpu: {} ({:08x}:{:08x})", g.name, unsigned(g.luid.HighPart), unsigned(g.luid.LowPart));
+        if (pick.monitor >= 0 && size_t(pick.monitor) < monitors.size() && !pick.monitor_missing &&
+            !is_primary_monitor(s.monitor))
+            c.monitor = monitors[size_t(pick.monitor)].gdi_name;
+        if (pick.monitor_missing) log(L"[display] monitor = {}: not connected now, the primary screen is used", s.monitor);
+        if (pick.gpu_missing) log(L"[display] gpu = {}: not found, the screen's GPU is used", s.gpu);
+        c.gpu_named = pick.gpu_named;
+        c.gpu = pick.gpu.luid;
+    }
     c.audio_device = plan.audio_device;
     c.audio_missing = plan.audio_missing;
     c.audio_min_period = s.audio_min_period;
@@ -1012,7 +1032,7 @@ int play_native(const Settings &s, Source &src, const MpvPlan &plan, PictureMode
     // on tries any GPU. The stage says why when it cannot run (not
     // downloaded, another GPU, refused).
     {
-        const GpuInfo gpu = display_gpu();
+        const GpuInfo &gpu = pick.gpu;
         c.dlss5 = s.dlss5 == Settings::Dlss5::On || (s.dlss5 == Settings::Dlss5::Auto && dlss5_gpu(gpu));
         log(L"DLSS 5: {}{}; GPU: {}", c.dlss5 ? L"on" : L"off",
             c.dlss5 ? L"" : s.dlss5 == Settings::Dlss5::Off ? L" (glasir.ini; F6 or the menu switches it on)"
