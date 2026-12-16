@@ -220,6 +220,12 @@ Dead ends in this phase:
 - **Never tune to one capture.** The owner had one "dodge" capture deleted
   everywhere because work was being judged by it. Judge across the whole set:
   totals, plus how many captures got better and how many worse.
+- **Judge on games it was not tuned for, too.** The captures in
+  `framegen-captures` are all one game (Fire Emblem Fortune's Weave), the
+  one every rule here was tuned on. `framegen-captures-games` (2026-12-15:
+  38 F9 captures of GTA 6, a dark cave action game, a kart racer, an anime
+  game and Persona 5) is held out: report a change on both sets, and how
+  many captures got better and worse in each.
 - Live `between_*.png` from F9 match `fg_eval` exactly, so offline results
   are what the player sees.
 - Visual review by independent judges (Grok 4.7, several tasks, all pairs,

@@ -67,7 +67,12 @@
   change to the shaders or `fg_interp.h`, compare `fg_eval.exe` scores before
   and after (clips/captures stay outside the repo: in
   `C:\Users\Abhinav\Documents\dlss5\glasir-data\`, `eval-seq` and
-  `framegen-captures`, copies of the prototype's).
+  `framegen-captures`, copies of the prototype's, and
+  `framegen-captures-games`). `framegen-captures` is all one game, the one
+  the generator was tuned on; `framegen-captures-games` (38 captures, GTA 6
+  and four others, its README.md has the baseline) is games it was not
+  tuned for: judge every change on both, and say what it does on each (the
+  owner's wish, 2026-12-15).
   The prototype's captures are 3440 wide with the picture at x = 440-3000:
   `--picture 440 0 3000 1440` scores what the add-on draws there
   (`PictureOnly`). `fg_eval`'s defaults are the add-on's (edge rules, HUD
