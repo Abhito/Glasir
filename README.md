@@ -397,6 +397,15 @@ installs a zip from disk (to try one before publishing).
 
 ---
 
+## 🤝 Contributing
+
+Bug reports and fixes are welcome: see **[CONTRIBUTING.md](CONTRIBUTING.md)**.
+For a new feature, [open an issue](https://github.com/Abhito/Glasir/issues/new/choose)
+first and agree on the design before writing code. Report security problems
+privately ([SECURITY.md](SECURITY.md)).
+
+---
+
 ## 📄 Licence
 
 - Glasir is under the [MIT licence](LICENSE).

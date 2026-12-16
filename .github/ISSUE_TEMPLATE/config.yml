@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Troubleshooting
+    url: https://github.com/Abhito/Glasir/blob/main/docs/TROUBLESHOOTING.md
+    about: Frame generation not doubling, VRR, HDR, black bars, and other common problems.
+  - name: Security problem
+    url: https://github.com/Abhito/Glasir/security/advisories/new
+    about: Report it privately, not in a public issue.
