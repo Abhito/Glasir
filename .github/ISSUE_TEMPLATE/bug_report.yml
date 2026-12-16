@@ -1,0 +1,114 @@
+name: Bug report
+description: Something broken, a crash, a wrong picture, stutter, or no sound.
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please check [Troubleshooting](https://github.com/Abhito/Glasir/blob/main/docs/TROUBLESHOOTING.md) first (frame generation not doubling, VRR, HDR, black bars), and keep the report to one problem.
+
+        **Press `F9` while the problem is on screen.** Glasir saves a zip in `Bug reports\` with the logs, settings, GPU, drivers and pictures of the frames. Attach it below: it answers most of the questions here.
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched the open and closed issues and found no report of this.
+          required: true
+        - label: I am on the latest release, or I say below why not.
+          required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Glasir version
+      description: Shown in the launcher, next to the name.
+      placeholder: "0.5.3"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: engine
+    attributes:
+      label: Engine
+      description: The launcher's System page, "Engine".
+      options:
+        - Native (the default)
+        - Classic (mpv + ReShade)
+        - Not sure
+    validations:
+      required: true
+
+  - type: input
+    id: gpu
+    attributes:
+      label: GPU and driver
+      placeholder: "RTX 4070 SUPER, 591.44"
+    validations:
+      required: true
+
+  - type: input
+    id: source
+    attributes:
+      label: Capture card and what is plugged into it
+      placeholder: "Elgato 4K X, PS5 at 1440p 60 Hz HDR"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: picture
+    attributes:
+      label: Picture
+      options:
+        - SDR
+        - HDR
+        - Both
+        - Not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: settings
+    attributes:
+      label: What was on
+      description: DLSS 5, frame generation (method and rate), scaling, Supersample, Sharpen, window mode. Or try turning each off and say which one makes the problem go away.
+      placeholder: "DLSS 5 on, frame generation 2x (Glasir's own), scaling FSR 1, borderless"
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Start Glasir with ...
+        2. Switch the console to ...
+        3. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+      description: Screenshots or a short video help a lot for picture problems.
+    validations:
+      required: true
+
+  - type: textarea
+    id: report
+    attributes:
+      label: F9 bug report
+      description: Drag the zip from `Bug reports\` here. If Glasir crashed before you could press F9, use "Save a bug report" on the launcher's System page, or `Glasir.exe --bug-report`. Not required, but it makes the problem much easier to find.
+
+  - type: markdown
+    attributes:
+      value: |
+        Please don't post frame times, scores or comparisons of NVIDIA's features (frame generation, super resolution, DLSS 5): NVIDIA's licence doesn't allow sharing them. Saying that one is slow or looks wrong is fine.

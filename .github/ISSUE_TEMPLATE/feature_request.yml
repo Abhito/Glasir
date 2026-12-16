@@ -1,0 +1,53 @@
+name: Feature request
+description: Suggest something new, or a change to how Glasir works.
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Glasir aims to stay simple: the picture right out of the box, with few settings. New features go into the native engine and are off by default unless they help everyone.
+
+        If you would like to build it yourself, say so below and wait for a yes on the design before you start (see [CONTRIBUTING.md](https://github.com/Abhito/Glasir/blob/main/CONTRIBUTING.md)).
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched the open and closed issues and found no request for this.
+          required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What it would solve
+      description: What you play, on what, and what is missing or wrong now.
+      placeholder: "With a 1080p capture on a 1080p screen, diagonal edges look stair-stepped."
+    validations:
+      required: true
+
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you suggest
+      description: How it would work for you, and where the setting would be (launcher, menu, or none).
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What you tried instead
+      description: Settings Glasir already has, or other programs.
+
+  - type: dropdown
+    id: contribute
+    attributes:
+      label: Would you build it?
+      options:
+        - "Yes, I'd like to send a pull request"
+        - Maybe, with some guidance
+        - "No"
+    validations:
+      required: true
