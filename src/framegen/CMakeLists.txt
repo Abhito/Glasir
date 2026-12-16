@@ -49,7 +49,9 @@ install(TARGETS glasir_framegen RUNTIME DESTINATION engine)
 # steady-rate frame feeder for pipeline tests. Developer tools, not shipped.
 add_executable(fg_eval eval/fg_eval.cpp)
 glasir_component(fg_eval)
-target_link_libraries(fg_eval PRIVATE glasir_framegen_interp d3d11 dxgi windowscodecs ole32)
+target_link_libraries(fg_eval PRIVATE glasir_framegen_interp d3d11 d3d12 dxgi windowscodecs ole32 advapi32)
+# fg_ngx_fg.h (methods dlssg and anr) uses the native engine's NGX parameter map.
+target_include_directories(fg_eval PRIVATE ${PROJECT_SOURCE_DIR}/src/native)
 target_compile_definitions(fg_eval PRIVATE _CRT_SECURE_NO_WARNINGS)  # getenv for its test switches
 
 # NVIDIA's Video Super Resolution through fg_sr.h, offline (eval/sr_eval.cpp, driven by eval/sr_eval.py).

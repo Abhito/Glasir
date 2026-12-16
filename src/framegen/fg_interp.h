@@ -277,6 +277,10 @@ public:
     static constexpr UINT kLayerRecord = 64;
     ID3D11Buffer *layer_args2() const { return largs2_.buf.Get(); }
     ID3D11Texture2D *layer_vcost() const { return lvcost_.tex.Get(); }  // L_REFINE's costs, 33 x 33 (evaluator debug)
+    // The last motion draw's field from b back to a (R32G32_FLOAT, one value
+    // per 8 x 8 cell of level 0, in level-0 pixels: half the picture's), for
+    // generators that take a game's motion vectors (the evaluator's --our-mv).
+    ID3D11Texture2D *backward_field() const { return levels_ ? level_[0].bwd.tex.Get() : nullptr; }
     ID3D11Buffer *layer_counters() const { return lacc_.buf.Get(); }  // ACC_STRIDE uints per cell (component roots)
     UINT grid_w() const { return mid_w_; }
     UINT grid_h() const { return mid_h_; }

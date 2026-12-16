@@ -23,6 +23,17 @@
 // NVIDIA's licence forbids giving its results (scores, timings) to others
 // without NVIDIA's permission: keep them out of the repository and its issues.
 //
+// Methods "dlssg" and "anr" are DLSS Frame Generation and Apex's ANR FG
+// through fg_ngx_fg.h, on a Direct3D 12 device on the same GPU: each pair's
+// frames go up from memory and the frame in between comes back.
+// "dlssg" is the one the driver's NGX has (it says which on stderr);
+// --anr-dll PATH (or GLASIR_ANR_DLL) is ANR's nvngx_dlssg.dll. --global-mv (a
+// test) gives them each pair's one global motion in place of zeros; --our-mv
+// (a test) the interpolator's own motion, its field from b back to a made
+// per-pixel motion vectors (--our-mv-sign S scales them; 1 is right). NGX
+// writes its logs to %TEMP%\fg_eval_ngx.
+// 8-bit clips go to them as RGBA8 (SDR), 16-bit ones as 10-bit HDR10.
+//
 // --multiplier M (3 or 4): every Mth file is a real frame and the M - 1
 // between two of them are the true frames for the M - 1 made between that
 // pair, a third or a quarter of the way apart (clips made with
@@ -38,22 +49,30 @@
 
 #include <windows.h>
 #include <d3d11.h>
+#include <d3d12.h>
 #include <dxgi.h>
 #include <wincodec.h>
+#include <psapi.h>
 #include <wrl/client.h>
+#include <DirectXPackedVector.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "fg_interp.h"
+#include "fg_ngx_fg.h"
 #include "fg_vfg.h"
 
 #pragma comment(lib, "d3d11.lib")
+#pragma comment(lib, "d3d12.lib")
+#pragma comment(lib, "dxgi.lib")
+#pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "windowscodecs.lib")
 #pragma comment(lib, "ole32.lib")
 
@@ -163,6 +182,358 @@ double timed(Gpu &gpu, const std::function<void()> &work) {
     return dj.Disjoint || dj.Frequency == 0 ? -1.0 : double(t1 - t0) * 1000.0 / double(dj.Frequency);
 }
 
+// Methods "dlssg" and "anr": a Direct3D 12 device on the evaluator's GPU,
+// two picture textures (the generator keeps the earlier one), an output, and
+// the frames' way up and back through memory.
+class NgxEval {
+public:
+    bool start(ID3D11Device *d11, fg::NgxFgKind kind, const std::wstring &where, std::string &error) {
+        ComPtr<IDXGIDevice> dxgi;
+        ComPtr<IDXGIAdapter> adapter;
+        if (FAILED(d11->QueryInterface(IID_PPV_ARGS(&dxgi))) || FAILED(dxgi->GetAdapter(&adapter)) ||
+            FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&dev_))))
+            return error = "no Direct3D 12 device", false;
+        D3D12_COMMAND_QUEUE_DESC qd{D3D12_COMMAND_LIST_TYPE_DIRECT};
+        if (FAILED(dev_->CreateCommandQueue(&qd, IID_PPV_ARGS(&queue_))) ||
+            FAILED(dev_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&alloc_))) ||
+            FAILED(dev_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc_.Get(), nullptr, IID_PPV_ARGS(&list_))) ||
+            FAILED(dev_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&alloc2_))) ||
+            FAILED(dev_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc2_.Get(), nullptr, IID_PPV_ARGS(&list2_))) ||
+            FAILED(dev_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence_))))
+            return error = "no Direct3D 12 queue", false;
+        D3D12_QUERY_HEAP_DESC hd{D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 2};
+        stamp_back_ = buffer(D3D12_HEAP_TYPE_READBACK, 16, D3D12_RESOURCE_STATE_COPY_DEST);
+        if (FAILED(dev_->CreateQueryHeap(&hd, IID_PPV_ARGS(&stamps_))) || !stamp_back_)
+            return error = "no timestamp queries", false;
+        queue_->GetTimestampFrequency(&frequency_);
+        wchar_t temp[MAX_PATH] = {};
+        GetTempPathW(MAX_PATH, temp);
+        kind_ = kind, where_ = where, data_ = std::wstring(temp) + L"fg_eval_ngx";
+        return gen_.start(dev_.Get(), kind, where, data_, error) && run(error);
+    }
+    int max_count() const { return gen_.max_count(); }
+
+    // The frame in between number index of count, between the picture given
+    // before (reset: none) and img, into out; ms: the generator's GPU time.
+    // mv: one motion vector for the whole picture (pixels to the picture
+    // before); field: one for each pixel (x, y pairs); neither: zeros.
+    bool generate(const Image &img, bool reset, int count, int index, bool give, const float *mv,
+                  const std::vector<float> *field, Image &out, double &ms, std::string &error) {
+        const bool ten = img.bits > 8;
+        const DXGI_FORMAT format = ten ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
+        if (!gen_.ready() || gen_.width() != img.w || gen_.height() != img.h || gen_.format() != format) {
+            // ANR FG makes no feature of another format after its first: started anew for one.
+            if (gen_.ready() && gen_.format() != format && kind_ == fg::NgxFgKind::Provider) {
+                gen_.stop();
+                if (!gen_.start(dev_.Get(), kind_, where_, data_, error)) return false;
+            }
+            pictures_[0] = texture(img.w, img.h, format, false);
+            pictures_[1] = texture(img.w, img.h, format, false);
+            out_ = texture(img.w, img.h, format, true);
+            pitch_ = (img.w * 4 + 255) & ~255u;
+            const UINT64 bytes = UINT64(pitch_) * img.h;
+            up_ = buffer(D3D12_HEAP_TYPE_UPLOAD, bytes, D3D12_RESOURCE_STATE_GENERIC_READ);
+            mv_up_.Reset();
+            back_ = buffer(D3D12_HEAP_TYPE_READBACK, bytes, D3D12_RESOURCE_STATE_COPY_DEST);
+            if (!pictures_[0] || !pictures_[1] || !out_ || !up_ || !back_) return error = "no textures", false;
+            if (!gen_.create(list_.Get(), img.w, img.h, format, error) || !run(error)) return false;
+            if (!said_) {  // which frame generation DLL is loaded (NGX's cache's folders are by version)
+                said_ = true;
+                HMODULE mods[512];
+                DWORD size = 0;
+                EnumProcessModules(GetCurrentProcess(), mods, sizeof(mods), &size);
+                for (DWORD k = 0; k < size / sizeof(HMODULE) && k < 512; ++k) {
+                    wchar_t path[MAX_PATH] = {};
+                    GetModuleFileNameW(mods[k], path, MAX_PATH);
+                    std::wstring lower = path;
+                    for (auto &c : lower) c = towlower(c);
+                    if (lower.find(L"dlssg") != std::wstring::npos) fwprintf(stderr, L"[%s]\n", path);
+                }
+            }
+        }
+        // A new picture goes into the texture the generator is not keeping.
+        if (give) {
+            current_ ^= 1;
+            ten_shift_ = ten && shifted(img);
+            BYTE *base = nullptr;
+            if (FAILED(up_->Map(0, nullptr, reinterpret_cast<void **>(&base))))
+                return error = "the upload buffer did not map", false;
+            for (size_t i = 0, n = size_t(img.w) * img.h; i < n; ++i) {
+                UINT &p = reinterpret_cast<UINT *>(base + (i / img.w) * pitch_)[i % img.w];
+                const UINT16 *s = &img.rgba[i * 4];
+                if (ten)
+                    p = pack10(s[0]) | pack10(s[1]) << 10 | pack10(s[2]) << 20 | 3u << 30;
+                else
+                    p = UINT(s[0] >> 8) | UINT(s[1] >> 8) << 8 | UINT(s[2] >> 8) << 16 | 0xFFu << 24;
+            }
+            up_->Unmap(0, nullptr);
+            ID3D12Resource *pic = pictures_[current_].Get();
+            barrier(pic, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+            copy_up(pic, img.w, img.h, format);
+            barrier(pic, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            if (mv || field) {
+                if (!mv_up_) mv_up_ = buffer(D3D12_HEAP_TYPE_UPLOAD, UINT64(pitch_) * img.h, D3D12_RESOURCE_STATE_GENERIC_READ);
+                BYTE *m = nullptr;
+                if (!mv_up_ || FAILED(mv_up_->Map(0, nullptr, reinterpret_cast<void **>(&m))))
+                    return error = "no buffer for the motion vectors", false;
+                using DirectX::PackedVector::XMConvertFloatToHalf;
+                auto half2 = [](float x, float y) {
+                    return UINT(XMConvertFloatToHalf(x)) | UINT(XMConvertFloatToHalf(y)) << 16;
+                };
+                for (UINT y = 0; y < img.h; ++y) {
+                    UINT *row = reinterpret_cast<UINT *>(m + size_t(y) * pitch_);
+                    if (field)
+                        for (UINT x = 0; x < img.w; ++x) {
+                            const float *f = &(*field)[(size_t(y) * img.w + x) * 2];
+                            row[x] = half2(f[0], f[1]);
+                        }
+                    else
+                        std::fill_n(row, img.w, half2(mv[0], mv[1]));
+                }
+                mv_up_->Unmap(0, nullptr);
+                D3D12_TEXTURE_COPY_LOCATION s{mv_up_.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+                D3D12_TEXTURE_COPY_LOCATION d{gen_.motion(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+                s.PlacedFootprint.Footprint = {DXGI_FORMAT_R16G16_FLOAT, img.w, img.h, 1, pitch_};
+                barrier(gen_.motion(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+                list_->CopyTextureRegion(&d, 0, 0, 0, &s, nullptr);
+                barrier(gen_.motion(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            }
+        }
+        // The output is read in a list of its own, submitted after the
+        // evaluate's: ANR FG does its work on a Vulkan device of its own,
+        // between the two submissions (it hooks the queue). Its time is from
+        // before the evaluate to the start of the second list.
+        list_->EndQuery(stamps_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
+        if (!gen_.evaluate(list_.Get(), pictures_[current_].Get(), out_.Get(), count, index, reset, ten, error)) return false;
+        list2_->EndQuery(stamps_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
+        list2_->ResolveQueryData(stamps_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, stamp_back_.Get(), 0);
+        barrier(out_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE, list2_.Get());
+        copy_back(out_.Get(), img.w, img.h, format);
+        barrier(out_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, list2_.Get());
+        if (!run(error, list2_.Get())) return false;
+        UINT64 *t = nullptr;
+        if (FAILED(stamp_back_->Map(0, nullptr, reinterpret_cast<void **>(&t))))
+            return error = "the timestamps did not map", false;
+        ms = frequency_ ? double(t[1] - t[0]) * 1000.0 / double(frequency_) : -1.0;
+        stamp_back_->Unmap(0, nullptr);
+        out.w = img.w, out.h = img.h, out.bits = img.bits;
+        out.rgba.resize(size_t(img.w) * img.h * 4);
+        const BYTE *base = nullptr;
+        if (FAILED(back_->Map(0, nullptr, (void **)&base))) return error = "the readback buffer did not map", false;
+        for (size_t i = 0, n = size_t(img.w) * img.h; i < n; ++i) {
+            const UINT v = reinterpret_cast<const UINT *>(base + (i / img.w) * pitch_)[i % img.w];
+            UINT16 *d = &out.rgba[i * 4];
+            if (ten) {
+                for (int c = 0; c < 3; ++c) d[c] = unpack10((v >> (10 * c)) & 1023);
+            } else {
+                for (int c = 0; c < 3; ++c) d[c] = UINT16(((v >> (8 * c)) & 255) * 257);
+            }
+            d[3] = 65535;
+        }
+        back_->Unmap(0, nullptr);
+        return true;
+    }
+
+    ~NgxEval() {
+        // Wait for everything submitted, also after run() gave up after 30 s,
+        // before the feature goes (a null event makes the call wait).
+        if (queue_ && fence_ && SUCCEEDED(queue_->Signal(fence_.Get(), ++value_)))
+            fence_->SetEventOnCompletion(value_, nullptr);
+        gen_.stop();
+    }
+
+private:
+    // 16-bit values that are 10-bit ones shifted up (all multiples of 64) go
+    // back the same way, others scaled.
+    static bool shifted(const Image &img) {
+        for (size_t px = 0; px < img.rgba.size() / 4; px += 97)  // red, green, blue (alpha is 65535)
+            for (size_t c = 0; c < 3; ++c)
+                if (img.rgba[px * 4 + c] & 63) return false;
+        return true;
+    }
+    UINT pack10(UINT16 v) const { return ten_shift_ ? UINT(v >> 6) : UINT((v * 1023u + 32767u) / 65535u); }
+    UINT16 unpack10(UINT v) const { return ten_shift_ ? UINT16(v << 6) : UINT16((v * 65535u + 511u) / 1023u); }
+
+    ComPtr<ID3D12Resource> texture(UINT w, UINT h, DXGI_FORMAT f, bool uav) {
+        D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
+        D3D12_RESOURCE_DESC d{};
+        d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        d.Width = w, d.Height = h, d.DepthOrArraySize = 1, d.MipLevels = 1, d.Format = f, d.SampleDesc.Count = 1;
+        d.Flags = uav ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE;
+        ComPtr<ID3D12Resource> r;
+        dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d,
+                                      uav ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS
+                                          : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                                      nullptr, IID_PPV_ARGS(&r));
+        return r;
+    }
+    ComPtr<ID3D12Resource> buffer(D3D12_HEAP_TYPE type, UINT64 bytes, D3D12_RESOURCE_STATES state) {
+        D3D12_HEAP_PROPERTIES hp{type};
+        D3D12_RESOURCE_DESC d{};
+        d.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        d.Width = bytes, d.Height = 1, d.DepthOrArraySize = 1, d.MipLevels = 1, d.SampleDesc.Count = 1;
+        d.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        ComPtr<ID3D12Resource> r;
+        dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, state, nullptr, IID_PPV_ARGS(&r));
+        return r;
+    }
+    void barrier(ID3D12Resource *r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b,
+                 ID3D12GraphicsCommandList *list = nullptr) {
+        D3D12_RESOURCE_BARRIER br{};
+        br.Transition = {r, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, a, b};
+        (list ? list : list_.Get())->ResourceBarrier(1, &br);
+    }
+    // Rows pitch_ bytes apart (D3D12 wants a multiple of 256).
+    void copy_up(ID3D12Resource *dst, UINT w, UINT h, DXGI_FORMAT f) {
+        D3D12_TEXTURE_COPY_LOCATION s{up_.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+        D3D12_TEXTURE_COPY_LOCATION d{dst, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+        s.PlacedFootprint.Footprint = {f, w, h, 1, pitch_};
+        list_->CopyTextureRegion(&d, 0, 0, 0, &s, nullptr);
+    }
+    void copy_back(ID3D12Resource *src, UINT w, UINT h, DXGI_FORMAT f) {
+        D3D12_TEXTURE_COPY_LOCATION d{back_.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+        D3D12_TEXTURE_COPY_LOCATION s{src, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+        d.PlacedFootprint.Footprint = {f, w, h, 1, pitch_};
+        list2_->CopyTextureRegion(&d, 0, 0, 0, &s, nullptr);
+    }
+    // Runs list_ (then, in a submission of its own, second) and waits.
+    bool run(std::string &error, ID3D12GraphicsCommandList *second = nullptr) {
+        if (!list_ || !list2_ || !fence_) return true;  // start() failed before the queue was whole
+        if (FAILED(list_->Close())) return error = "the command list did not close", false;
+        ID3D12CommandList *lists[] = {list_.Get()};
+        queue_->ExecuteCommandLists(1, lists);
+        if (second) {
+            if (FAILED(second->Close())) return error = "the command list did not close", false;
+            ID3D12CommandList *more[] = {second};
+            queue_->ExecuteCommandLists(1, more);
+        }
+        queue_->Signal(fence_.Get(), ++value_);
+        if (fence_->GetCompletedValue() < value_) {
+            HANDLE e = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+            if (!e) {
+                fence_->SetEventOnCompletion(value_, nullptr);  // no event: waits without a limit
+            } else {
+                fence_->SetEventOnCompletion(value_, e);
+                const DWORD waited = WaitForSingleObject(e, 30000);
+                CloseHandle(e);
+                if (waited != WAIT_OBJECT_0) return error = "the GPU did not finish in 30 s", false;
+            }
+        }
+        if (dev_->GetDeviceRemovedReason() != S_OK) return error = "the GPU device was removed", false;
+        alloc_->Reset();
+        list_->Reset(alloc_.Get(), nullptr);
+        if (second) {
+            alloc2_->Reset();
+            second->Reset(alloc2_.Get(), nullptr);
+        }
+        return true;
+    }
+
+    ComPtr<ID3D12Device> dev_;
+    ComPtr<ID3D12CommandQueue> queue_;
+    ComPtr<ID3D12CommandAllocator> alloc_;
+    ComPtr<ID3D12CommandAllocator> alloc2_;
+    ComPtr<ID3D12GraphicsCommandList> list_, list2_;
+    ComPtr<ID3D12Fence> fence_;
+    ComPtr<ID3D12QueryHeap> stamps_;
+    ComPtr<ID3D12Resource> stamp_back_, pictures_[2], out_, up_, back_, mv_up_;
+    UINT64 value_ = 0, frequency_ = 0;
+    UINT pitch_ = 0;
+    int current_ = 0;
+    bool ten_shift_ = false, said_ = false;
+    fg::NgxFgKind kind_ = fg::NgxFgKind::Nvidia;
+    std::wstring where_, data_;
+    fg::NgxFrameGen gen_;
+};
+
+// --global-mv (a test): the one shift that best takes a to b, found on
+// luma (a quarter-size search, then the full size around it). Returns the
+// motion vector a game would give for b: pixels from b back to a.
+void global_motion(const Image &a, const Image &b, float mv[2]) {
+    auto luma = [](const Image &img, int scale, std::vector<float> &out, int &w, int &h) {
+        w = int(img.w) / scale, h = int(img.h) / scale;
+        out.assign(size_t(w) * h, 0.0f);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                float sum = 0;
+                for (int j = 0; j < scale; ++j)
+                    for (int i = 0; i < scale; ++i) {
+                        const UINT16 *p = &img.rgba[(size_t(y * scale + j) * img.w + size_t(x * scale + i)) * 4];
+                        sum += 0.25f * p[0] + 0.5f * p[1] + 0.25f * p[2];
+                    }
+                out[size_t(y) * w + x] = sum / float(scale * scale * 65535);
+            }
+    };
+    auto cost = [](const std::vector<float> &la, const std::vector<float> &lb, int w, int h, int dx, int dy, int step) {
+        double sum = 0;
+        size_t n = 0;
+        for (int y = std::max(0, dy); y < std::min(h, h + dy); y += step)
+            for (int x = std::max(0, dx); x < std::min(w, w + dx); x += step) {
+                sum += std::abs(lb[size_t(y) * w + x] - la[size_t(y - dy) * w + (x - dx)]);
+                ++n;
+            }
+        return n ? sum / double(n) : 1e9;
+    };
+    std::vector<float> la, lb;
+    int w, h, bx = 0, by = 0;
+    luma(a, 4, la, w, h);
+    luma(b, 4, lb, w, h);
+    double best = 1e9;
+    for (int dy = -24; dy <= 24; ++dy)
+        for (int dx = -24; dx <= 24; ++dx) {
+            const double c = cost(la, lb, w, h, dx, dy, 2);
+            if (c < best) best = c, bx = dx, by = dy;
+        }
+    luma(a, 1, la, w, h);
+    luma(b, 1, lb, w, h);
+    int fx = bx * 4, fy = by * 4;
+    best = 1e9;
+    for (int dy = by * 4 - 4; dy <= by * 4 + 4; ++dy)
+        for (int dx = bx * 4 - 4; dx <= bx * 4 + 4; ++dx) {
+            const double c = cost(la, lb, w, h, dx, dy, 3);
+            if (c < best) best = c, fx = dx, fy = dy;
+        }
+    mv[0] = -float(fx);
+    mv[1] = -float(fy);
+}
+
+// --our-mv (a test): the interpolator's last field from b back to a, made a
+// game's motion vectors: one per pixel of the frame (bilinear between the
+// cells' centres), in pixels, zero outside the picture.
+void our_field(Gpu &gpu, const fg::Interpolator &interp, UINT w, UINT h, std::vector<float> &field) {
+    field.assign(size_t(w) * h * 2, 0.0f);
+    ID3D11Texture2D *src = interp.backward_field();
+    if (!src) return;
+    D3D11_TEXTURE2D_DESC d{};
+    src->GetDesc(&d);
+    d.BindFlags = 0, d.MiscFlags = 0, d.Usage = D3D11_USAGE_STAGING, d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> st;
+    if (FAILED(gpu.device->CreateTexture2D(&d, nullptr, &st))) return;
+    gpu.ctx->CopyResource(st.Get(), src);
+    D3D11_MAPPED_SUBRESOURCE map{};
+    if (FAILED(gpu.ctx->Map(st.Get(), 0, D3D11_MAP_READ, 0, &map))) return;
+    const int gw = int(d.Width), gh = int(d.Height);
+    auto cell = [&](int cx, int cy) {
+        cx = std::clamp(cx, 0, gw - 1), cy = std::clamp(cy, 0, gh - 1);
+        return reinterpret_cast<const float *>(static_cast<const BYTE *>(map.pData) + size_t(cy) * map.RowPitch) + cx * 2;
+    };
+    const fg::Picture &pic = interp.picture();
+    const bool whole = pic.x1 == 0 || pic.y1 == 0;
+    const UINT x0 = whole ? 0 : pic.x0, y0 = whole ? 0 : pic.y0, x1 = whole ? w : pic.x1, y1 = whole ? h : pic.y1;
+    for (UINT y = y0; y < y1; ++y)
+        for (UINT x = x0; x < x1; ++x) {
+            // A cell is 16 frame pixels; its value is at its centre.
+            const float fx = (float(x - x0) + 0.5f) / 16.0f - 0.5f, fy = (float(y - y0) + 0.5f) / 16.0f - 0.5f;
+            const int cx = int(std::floor(fx)), cy = int(std::floor(fy));
+            const float ax = fx - float(cx), ay = fy - float(cy);
+            const float *c00 = cell(cx, cy), *c10 = cell(cx + 1, cy), *c01 = cell(cx, cy + 1), *c11 = cell(cx + 1, cy + 1);
+            float *o = &field[(size_t(y) * w + x) * 2];
+            for (int k = 0; k < 2; ++k)
+                o[k] = 2.0f * ((c00[k] * (1 - ax) + c10[k] * ax) * (1 - ay) + (c01[k] * (1 - ax) + c11[k] * ax) * ay);
+        }
+    gpu.ctx->Unmap(st.Get(), 0);
+}
+
 struct Result {
     double psnr_sum = 0;
     int psnr_n = 0;
@@ -189,6 +560,16 @@ int wmain(int argc, wchar_t **argv) {
     bool vfg_auto_cut = true;
     int multiplier = 2;  // --multiplier: real frames this many files apart
     std::wstring adapter_name;  // --adapter: a GPU by (part of) its name
+    // Methods "dlssg" and "anr" (fg_ngx_fg.h).
+    std::wstring anr_dll;
+    bool ngx_global_mv = false;  // a test: give them the pair's one global motion
+    bool our_mv = false;         // a test: give them the interpolator's motion
+    float our_mv_sign = 1.0f;    // ... times this
+    {
+        wchar_t text[MAX_PATH];
+        const DWORD len = GetEnvironmentVariableW(L"GLASIR_ANR_DLL", text, MAX_PATH);
+        if (len > 0 && len < MAX_PATH) anr_dll = text;
+    }
     {
         wchar_t text[MAX_PATH];
         const DWORD len = GetEnvironmentVariableW(L"GLASIR_VFG_RUNTIME", text, MAX_PATH);
@@ -208,6 +589,10 @@ int wmain(int argc, wchar_t **argv) {
         else if (a == L"--adjacent") adjacent = true;
         else if (a == L"--vfg-runtime" && i + 1 < argc) vfg_runtime = argv[++i];
         else if (a == L"--vfg-no-auto-cut") vfg_auto_cut = false;
+        else if (a == L"--anr-dll" && i + 1 < argc) anr_dll = argv[++i];
+        else if (a == L"--global-mv") ngx_global_mv = true;
+        else if (a == L"--our-mv") our_mv = true;
+        else if (a == L"--our-mv-sign" && i + 1 < argc) our_mv_sign = float(_wtof(argv[++i]));
         else if (a == L"--multiplier" && i + 1 < argc) multiplier = std::clamp(_wtoi(argv[++i]), 2, 8);
         else if (a == L"--vfg-mode" && i + 1 < argc) {
             const std::wstring m = argv[++i];
@@ -297,6 +682,8 @@ int wmain(int argc, wchar_t **argv) {
     fg::Interpolator interp;
     fg::Vfg vfg;
     bool vfg_ten_bit = false;
+    std::unique_ptr<NgxEval> ngx_dlssg, ngx_anr;
+    std::vector<float> field;  // --our-mv: the motion vectors of the pair being made
     interp.layer_profile = interp_profile_layers;
     for (auto &[name, value] : tuning) {
         if (name == L"radius_fine") interp.search_radius_fine = int(value);
@@ -443,6 +830,53 @@ int wmain(int argc, wchar_t **argv) {
                 out.h = h;
                 if (method == L"repeat") {
                     out.rgba = frames[i].rgba;
+                } else if (method == L"dlssg" || method == L"anr") {
+                    const bool nv = method == L"dlssg";
+                    std::unique_ptr<NgxEval> &gen = nv ? ngx_dlssg : ngx_anr;
+                    std::string ngx_error;
+                    if (!gen) {
+                        if (!nv && anr_dll.empty()) {
+                            fprintf(stderr, "\nanr: give its nvngx_dlssg.dll with --anr-dll (or GLASIR_ANR_DLL)\n");
+                            return 1;
+                        }
+                        gen = std::make_unique<NgxEval>();
+                        if (!gen->start(gpu.device.Get(), nv ? fg::NgxFgKind::Nvidia : fg::NgxFgKind::Provider,
+                                        nv ? std::wstring() : anr_dll, ngx_error)) {
+                            fprintf(stderr, "\n%S: %s\n", method.c_str(), ngx_error.c_str());
+                            return 1;
+                        }
+                    }
+                    if (between > gen->max_count()) {
+                        fprintf(stderr, "\n%S: makes at most %d frames in between\n", method.c_str(), gen->max_count());
+                        return 1;
+                    }
+                    double ms = 0;
+                    bool ok = true;
+                    float mv[2] = {}, still[2] = {};
+                    if (ngx_global_mv && nth == 1) global_motion(frames[i], frames[next], mv);
+                    if (our_mv && nth == 1) {
+                        // The interpolator's motion draw between the two, for its field.
+                        fg::DrawOptions o;
+                        o.method = fg::Method::motion;
+                        o.follows = i > 0;
+                        interp.draw(gpu.ctx.Get(), srv[i].Get(), srv[next].Get(), rtv.Get(), o);
+                        interp.keep_history(gpu.ctx.Get());
+                        our_field(gpu, interp, w, h, field);
+                        for (float &v : field) v *= our_mv_sign;
+                    }
+                    const bool given = ngx_global_mv || our_mv;
+                    // A clip's first picture starts a run: given once for each frame in between.
+                    if (i == 0 && nth == 1)
+                        for (int k = 1; k <= between && ok; ++k)
+                            ok = gen->generate(frames[0], true, between, k, k == 1, given ? still : nullptr, nullptr, out,
+                                               ms, ngx_error);
+                    ok = ok && gen->generate(frames[next], false, between, nth, nth == 1, ngx_global_mv ? mv : nullptr,
+                                             our_mv ? &field : nullptr, out, ms, ngx_error);
+                    if (!ok) {
+                        fprintf(stderr, "\n%S: %s\n", method.c_str(), ngx_error.c_str());
+                        return 1;
+                    }
+                    r.ms.push_back(ms);
                 } else {
                     fg::DrawOptions o;
                     o.method = method == L"motion" ? fg::Method::motion : fg::Method::blend;
