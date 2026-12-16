@@ -1,15 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "scaler_d3d12.h"
 
-#include <cstring>
 #include <format>
-
-#include "../../third_party/smaa/AreaTex.h"
-#include "../../third_party/smaa/SearchTex.h"
-#include "native_blend_ps.h"
-#include "native_edges_ps.h"
-#include "native_fxaa_ps.h"
-#include "native_weights_ps.h"
 
 // fxc output (CMakeLists.txt): scale.hlsl.
 #include "native_adaptive_edge_ps.h"
@@ -17,6 +9,7 @@
 #include "native_easu_ps.h"
 #include "native_fine_repair_ps.h"
 #include "native_finesharp_ps.h"
+#include "native_fxaa_ps.h"
 #include "native_lanczos_ps.h"
 #include "native_luma_ps.h"
 #include "native_nis_ps.h"
@@ -31,16 +24,14 @@ constexpr DXGI_FORMAT kMidFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;  // across, b
 // The sharpeners' first pass: the picture as it came (exact for 10 bits, as a
 // 16-bit float's rounding is not) and what the second pass needs in alpha.
 constexpr DXGI_FORMAT kSharpMidFormat = DXGI_FORMAT_R16G16B16A16_UNORM;
-static_assert(sizeof(areaTexBytes) == AREATEX_SIZE && sizeof(searchTexBytes) == SEARCHTEX_SIZE);
-constexpr UINT kInputs = 3;  // picture, plus up to two SMAA inputs
-constexpr UINT kViews = 48 * kInputs;  // ring, up to eight passes per frame
+constexpr UINT kViews = 48;  // a ring: more than the passes of the frames in flight (at most 6 a frame)
 constexpr UINT kConstants = 12;  // scale.hlsl's Constants
 
 }  // namespace
 
 bool D3D12Scaler::init(ID3D12Device *device, std::string &why) {
     device_ = device;
-    D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kInputs, 0, 0, 0};
+    D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0};
     D3D12_ROOT_PARAMETER params[2]{};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[0].Constants.Num32BitValues = kConstants;
@@ -54,10 +45,7 @@ bool D3D12Scaler::init(ID3D12Device *device, std::string &why) {
     sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     sampler.MaxLOD = D3D12_FLOAT32_MAX;
     sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-    D3D12_STATIC_SAMPLER_DESC samplers[] = {sampler, sampler};
-    samplers[1].Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
-    samplers[1].ShaderRegister = 1;
-    const D3D12_ROOT_SIGNATURE_DESC rd{2, params, 2, samplers, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+    const D3D12_ROOT_SIGNATURE_DESC rd{2, params, 1, &sampler, D3D12_ROOT_SIGNATURE_FLAG_NONE};
     if (!d3d12::root_signature(device, rd, rs_, why)) return false;
     auto pso = [&](const void *ps, size_t size, DXGI_FORMAT f, ComPtr<ID3D12PipelineState> &out) {
         return d3d12::fullscreen_pso(device, rs_.Get(), g_native_scale_vs, sizeof(g_native_scale_vs), ps, size, f, out,
@@ -76,7 +64,7 @@ bool D3D12Scaler::init(ID3D12Device *device, std::string &why) {
         return false;
     D3D12_DESCRIPTOR_HEAP_DESC sd{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kViews,
                                   D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
-    D3D12_DESCRIPTOR_HEAP_DESC rtd{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 8, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+    D3D12_DESCRIPTOR_HEAP_DESC rtd{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 6, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
     if (FAILED(device->CreateDescriptorHeap(&sd, IID_PPV_ARGS(&srv_heap_))) ||
         FAILED(device->CreateDescriptorHeap(&rtd, IID_PPV_ARGS(&rtv_heap_)))) {
         why = "descriptor heaps";
@@ -89,14 +77,12 @@ bool D3D12Scaler::init(ID3D12Device *device, std::string &why) {
     lanczos_.rtv = 2;
     sharp_.rtv = 3;
     sharp_mid_.rtv = 4;
-    edges_.rtv = 5;
-    weights_.rtv = 6;
-    aa_.rtv = 7;
+    fxaa_.rtv = 5;
     return true;
 }
 
 void D3D12Scaler::release() {
-    for (Target *t : {&mid_, &easu_, &lanczos_, &sharp_, &sharp_mid_, &edges_, &weights_, &aa_}) {
+    for (Target *t : {&mid_, &easu_, &lanczos_, &sharp_, &sharp_mid_, &fxaa_}) {
         t->tex.Reset();
         t->w = t->h = 0;
     }
@@ -117,11 +103,6 @@ void D3D12Scaler::shutdown() {
     finesharp_pso_.Reset();
     fine_repair_pso_.Reset();
     fxaa_pso_.Reset();
-    edges_pso_.Reset();
-    weights_pso_.Reset();
-    blend_pso_.Reset();
-    area_.Reset();
-    search_.Reset();
     rs_.Reset();
     srv_heap_.Reset();
     rtv_heap_.Reset();
@@ -148,12 +129,12 @@ bool D3D12Scaler::ensure(Target &t, UINT w, UINT h, DXGI_FORMAT format, Gpu &gpu
 }
 
 FrameDesc D3D12Scaler::pass(Gpu &gpu, ID3D12PipelineState *pso, const FrameDesc &in, Target &out,
-                            const float constants[12], ID3D12Resource *second, ID3D12Resource *third) {
+                            const float constants[12]) {
     ID3D12GraphicsCommandList *l = gpu.list();
     ID3D12DescriptorHeap *heaps[] = {srv_heap_.Get()};
     l->SetDescriptorHeaps(1, heaps);
     const UINT view = srv_next_;
-    srv_next_ = (srv_next_ + kInputs) % kViews;
+    srv_next_ = (srv_next_ + 1) % kViews;
     D3D12_CPU_DESCRIPTOR_HANDLE cpu = srv_heap_->GetCPUDescriptorHandleForHeapStart();
     D3D12_GPU_DESCRIPTOR_HANDLE gpu_view = srv_heap_->GetGPUDescriptorHandleForHeapStart();
     cpu.ptr += SIZE_T(view) * srv_size_;
@@ -164,11 +145,6 @@ FrameDesc D3D12Scaler::pass(Gpu &gpu, ID3D12PipelineState *pso, const FrameDesc 
     v.Texture2D.MipLevels = 1;
     v.Format = in.format;
     device_->CreateShaderResourceView(in.resource, &v, cpu);
-    for (auto *resource : {second, third}) {
-        cpu.ptr += srv_size_;
-        v.Format = resource ? resource->GetDesc().Format : in.format;
-        device_->CreateShaderResourceView(resource, &v, cpu);
-    }
 
     d3d12::barrier(l, out.tex.Get(), kReadState, D3D12_RESOURCE_STATE_RENDER_TARGET);
     D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
@@ -194,89 +170,24 @@ FrameDesc D3D12Scaler::pass(Gpu &gpu, ID3D12PipelineState *pso, const FrameDesc 
     return d;
 }
 
-// Upload the two immutable SMAA tables on first use. Retire the staging
-// buffers on the same fence as resized render targets.
-bool D3D12Scaler::lookup(Gpu &gpu, ComPtr<ID3D12Resource> &tex, UINT w, UINT h, DXGI_FORMAT format,
-                         const unsigned char *data, UINT pitch) {
-    if (tex) return true;
-    const auto desc = d3d12::texture_desc(w, h, format);
-    const auto local = d3d12::heap(D3D12_HEAP_TYPE_DEFAULT);
-    ComPtr<ID3D12Resource> table, upload;
-    if (FAILED(device_->CreateCommittedResource(&local, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST,
-                                                nullptr, IID_PPV_ARGS(&table)))) return false;
-    D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout{};
-    UINT64 bytes = 0;
-    device_->GetCopyableFootprints(&desc, 0, 1, 0, &layout, nullptr, nullptr, &bytes);
-    const auto host = d3d12::heap(D3D12_HEAP_TYPE_UPLOAD);
-    D3D12_RESOURCE_DESC buffer{};
-    buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-    buffer.Width = bytes;
-    buffer.Height = 1;
-    buffer.DepthOrArraySize = 1;
-    buffer.MipLevels = 1;
-    buffer.SampleDesc.Count = 1;
-    buffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-    if (FAILED(device_->CreateCommittedResource(&host, D3D12_HEAP_FLAG_NONE, &buffer, D3D12_RESOURCE_STATE_GENERIC_READ,
-                                                nullptr, IID_PPV_ARGS(&upload)))) return false;
-    void *mapped = nullptr;
-    const D3D12_RANGE no_read{0, 0};
-    if (FAILED(upload->Map(0, &no_read, &mapped))) return false;
-    for (UINT y = 0; y < h; ++y)
-        std::memcpy(static_cast<unsigned char *>(mapped) + y * layout.Footprint.RowPitch, data + y * pitch, pitch);
-    upload->Unmap(0, nullptr);
-    D3D12_TEXTURE_COPY_LOCATION src{}, dst{};
-    src.pResource = upload.Get();
-    src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-    src.PlacedFootprint = layout;
-    dst.pResource = table.Get();
-    dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-    gpu.list()->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
-    d3d12::barrier(gpu.list(), table.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kReadState);
-    retired_.emplace_back(std::move(upload), gpu.next_fence_value());
-    tex = std::move(table);
-    return true;
+void D3D12Scaler::release_fxaa(Gpu &gpu) {
+    if (fxaa_.tex) retired_.emplace_back(std::move(fxaa_.tex), gpu.next_fence_value());
 }
 
-void D3D12Scaler::retire_unused_aa(Gpu &gpu, AntiAliasing mode) {
-    // A 4K output and the two SMAA targets occupy about 79 MiB.
-    if (mode == AntiAliasing::Smaa) return;
-    for (Target *t : {&edges_, &weights_, &aa_}) {
-        if (t == &aa_ && mode == AntiAliasing::Fxaa) continue;
-        if (t->tex) retired_.emplace_back(std::move(t->tex), gpu.next_fence_value());
-    }
-}
-
-FrameDesc D3D12Scaler::antialias(const StageFrame &f, AntiAliasing mode) {
-    const FrameDesc &in = f.input;
-    if (!in || mode == AntiAliasing::Off) return in;
-    Gpu &gpu = *f.gpu;
-    const UINT w = in.width, h = in.height;
-    const float k[kConstants] = {1.0f / float(w), 1.0f / float(h), float(w), float(h)};
-    if (!ensure(aa_, w, h, kOutFormat, gpu)) return in;
-    // Lazy pipelines keep optional AA failures isolated from regular scaling.
-    auto ready = [&](ComPtr<ID3D12PipelineState> &pso, const auto &shader, DXGI_FORMAT format) {
+FrameDesc D3D12Scaler::fxaa(const StageFrame &f) {
+    const auto &in = f.input;
+    if (!in) return in;
+    // Keep the optional pipeline independent of scaler initialization.
+    if (!fxaa_pso_) {
         std::string why;
-        return pso || d3d12::fullscreen_pso(device_.Get(), rs_.Get(), g_native_scale_vs, sizeof(g_native_scale_vs),
-                                            shader, sizeof(shader), format, pso, why);
-    };
-    if (mode == AntiAliasing::Fxaa) {
-        if (!ready(fxaa_pso_, g_native_fxaa_ps, kOutFormat)) return in;
-        return pass(gpu, fxaa_pso_.Get(), in, aa_, k);
+        if (!d3d12::fullscreen_pso(device_.Get(), rs_.Get(), g_native_scale_vs, sizeof(g_native_scale_vs),
+                                   g_native_fxaa_ps, sizeof(g_native_fxaa_ps), kOutFormat, fxaa_pso_, why))
+            return in;
     }
-    constexpr auto edge_format = DXGI_FORMAT_R8G8_UNORM;
-    constexpr auto weight_format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    if (!ready(edges_pso_, g_native_edges_ps, edge_format) ||
-        !ready(weights_pso_, g_native_weights_ps, weight_format) ||
-        !ready(blend_pso_, g_native_blend_ps, kOutFormat) ||
-        !ensure(edges_, w, h, edge_format, gpu) || !ensure(weights_, w, h, weight_format, gpu) ||
-        !lookup(gpu, area_, AREATEX_WIDTH, AREATEX_HEIGHT, DXGI_FORMAT_R8G8_UNORM, areaTexBytes, AREATEX_PITCH) ||
-        !lookup(gpu, search_, SEARCHTEX_WIDTH, SEARCHTEX_HEIGHT, DXGI_FORMAT_R8_UNORM, searchTexBytes, SEARCHTEX_PITCH))
-        return in;
-    const auto edges = pass(gpu, edges_pso_.Get(), in, edges_, k);
-    const auto weights = pass(gpu, weights_pso_.Get(), edges, weights_, k, area_.Get(), search_.Get());
-    return pass(gpu, blend_pso_.Get(), in, aa_, k, weights.resource);
+    if (!ensure(fxaa_, in.width, in.height, kOutFormat, *f.gpu)) return in;
+    const float k[kConstants] = {1.0f / float(in.width), 1.0f / float(in.height)};
+    return pass(*f.gpu, fxaa_pso_.Get(), in, fxaa_, k);
 }
-
 
 FrameDesc D3D12Scaler::lanczos(Gpu &gpu, const FrameDesc &in, UINT w, UINT h) {
     if (!ensure(mid_, w, in.height, kMidFormat, gpu) || !ensure(lanczos_, w, h, kOutFormat, gpu)) return in;

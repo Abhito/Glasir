@@ -6,6 +6,40 @@ third-party components below. Each keeps its own licence.
 
 ## Included in Glasir
 
+### NVIDIA FXAA 3.11
+
+The native engine uses Timothy Lottes' FXAA Quality shader from NVIDIA
+Graphics Samples SDK v3.00 (BSD-3-Clause). [Source snapshot](https://github.com/lyntel/GraphicsSamples/blob/3d30817ebeeade64fe6a4fc3aa1fe4265c29b6fd/samples/es3-kepler/FXAA/FXAA3_11.h).
+The header in `third_party/fxaa` adds an SPDX tag and normalizes whitespace.
+
+```
+Copyright (c) 2014-2015, NVIDIA CORPORATION. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+ * Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+ * Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+ * Neither the name of NVIDIA CORPORATION nor the names of its
+   contributors may be used to endorse or promote products derived
+   from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ``AS IS'' AND ANY
+EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
+CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
+OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
 ### ReShade add-on API headers
 
 Used to build Glasir's ReShade add-ons. Source: https://github.com/crosire/reshade
@@ -274,11 +308,3 @@ first and downloads nothing unless you accept them:
 | Component | Source | Licence |
 |---|---|---|
 | NVIDIA Video Frame Generation and NVIDIA Video Super Resolution (the Video Effects SDK's runtime, `engine\nvidia-vfg`) | https://pypi.nvidia.com/nvidia-vfx/ | NVIDIA Software License Agreement, Product-Specific Terms for NVIDIA AI Products, NVIDIA Open Model License (copies in `engine\nvidia-vfg\licenses`) |
-
-## SMAA 1x
-
-[iryoku/smaa](https://github.com/iryoku/smaa/tree/71c806a838bdd7d517df19192a20f0c61b3ca29d),
-[MIT license and authors](third_party/smaa/LICENSE.txt). The native renderer
-uses the reference shader and the area and search tables in source form.
-The shader binds static samplers explicitly and writes zero for missing
-edges so the edge target never needs a separate clear.

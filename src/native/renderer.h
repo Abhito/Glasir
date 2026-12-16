@@ -269,7 +269,7 @@ private:
     IEnhancer *enhancer() { return test_ok_ ? static_cast<IEnhancer *>(&test_) : dlss5_.active() ? static_cast<IEnhancer *>(&dlss5_) : &passthrough_; }
     void forget_all();
     void take_times();
-    GpuTimer<4> stage_timer_;  // start, two ordered stages, optional anti-aliasing
+    GpuTimer<3> stage_timer_;  // before the stages, after the first, after the second
     bool stage_timer_ok_ = false;
     std::vector<double> upscale_ms_, enhance_ms_, stages_ms_, dlss5_total_ms_, dlss5_motion_ms_, dlss5_eval_ms_,
         dlss5_resolve_ms_;
