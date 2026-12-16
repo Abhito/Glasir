@@ -13,6 +13,7 @@
 // What the native engine does not have (ArtCNN, Anime4K), and NVIDIA's parts
 // where they cannot run, are in the menu, falling back, with a note saying so.
 #pragma once
+#include "../common/antialiasing.h"
 #include <windows.h>
 
 #include <optional>
@@ -62,6 +63,8 @@ struct MenuModel {
     bool vsr_ok = false, sr_ok = false;  // RTX VSR, NVIDIA SR can run (once asked for)
     std::string vsr_why, sr_why;   // why not (words)
     int sharpen = 0;               // 0 off .. 3 high
+    AntiAliasing antialiasing = AntiAliasing::Off;
+    bool aa_failed = false;
     int sharpen_method = 0;        // 0 RCAS, 1 NIS, 2 Adaptive, 3 Luma Bilateral, 4 FineSharp
     int scale_to = 0;              // Supersample's height, 0 off
     bool enhance_first = false;
@@ -103,6 +106,7 @@ struct MenuChanges {
     std::optional<int> scaling;  // native::Scaling
     std::optional<int> scaling_quality, nvidia_quality, low_latency;
     std::optional<bool> rtx_hdr, framegen_nvidia;
+    std::optional<AntiAliasing> antialiasing;
     std::optional<int> sharpen, sharpen_method;
     std::optional<int> scale_to;  // 0 off, else a height
     std::optional<bool> enhance_first, framegen, dlss5;

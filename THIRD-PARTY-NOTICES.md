@@ -274,3 +274,11 @@ first and downloads nothing unless you accept them:
 | Component | Source | Licence |
 |---|---|---|
 | NVIDIA Video Frame Generation and NVIDIA Video Super Resolution (the Video Effects SDK's runtime, `engine\nvidia-vfg`) | https://pypi.nvidia.com/nvidia-vfx/ | NVIDIA Software License Agreement, Product-Specific Terms for NVIDIA AI Products, NVIDIA Open Model License (copies in `engine\nvidia-vfg\licenses`) |
+
+## SMAA 1x
+
+[iryoku/smaa](https://github.com/iryoku/smaa/tree/71c806a838bdd7d517df19192a20f0c61b3ca29d),
+[MIT license and authors](third_party/smaa/LICENSE.txt). The native renderer
+uses the reference shader and the area and search tables in source form.
+The shader binds static samplers explicitly and writes zero for missing
+edges so the edge target never needs a separate clear.

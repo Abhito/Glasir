@@ -128,6 +128,7 @@ struct Choice {
     int scaling_quality = 1;  // scaling = nvidia: its model, 0 low .. 3 ultra
     int scale_to = 0;         // the height the scaler makes the picture; 0: its place on the screen
     int sharpen = 0;          // the sharpening pass on the picture as shown: 0 off, 1 low, 2 medium, 3 high
+    AntiAliasing antialiasing = AntiAliasing::Off;
     int sharpen_method = 0;   // which sharpener (native engine): 0 RCAS, 1 NIS, 2 Adaptive, 3 Luma Bilateral, 4 FineSharp
     int supersample_lines = 0;  // the size Supersample last had in this window (not saved): for switching it on again
     int low_latency = 0;      // NVIDIA Reflex's low latency mode: 0 off, 1 on, 2 on with boost
@@ -535,6 +536,13 @@ bool scaling_rows(Choice &c, const Found *f, bool sr_installed) {
             dim("Not used now: the classic engine sharpens with RCAS (FSR 1's) only. The other sharpeners are the "
                 "native engine's (System).");
         }
+    }
+    if (c.native) {
+        const int aa = ui::choice(
+            "Anti-Aliasing", {"Off", "FXAA", "SMAA 1x"}, int(c.antialiasing), column(),
+            "Smooths jagged edges even at 1:1, without changing the picture size. May soften game text.",
+            {"Leave edges unchanged.", "Fast, single-pass smoothing.", "Trace edge patterns in three passes."});
+        if (aa >= 0) c.antialiasing = AntiAliasing(aa);
     }
     ui::divider();
     // Supersample (glasir.ini video.scale_to): the scaling makes a size of its
@@ -1585,6 +1593,8 @@ void save(const std::wstring &path, const Choice &c, const Choice &o, bool nr_gp
         v.push_back({L"video", L"scaling_quality", scaling_quality_name(c.scaling_quality)});
     if (c.scale_to != o.scale_to) v.push_back({L"video", L"scale_to", scale_to_name(c.scale_to)});
     if (c.sharpen != o.sharpen) v.push_back({L"video", L"sharpen", sharpen_name(c.sharpen)});
+    if (c.antialiasing != o.antialiasing)
+        v.push_back({L"video", L"antialiasing", std::wstring(aa_name<wchar_t>(c.antialiasing))});
     if (c.sharpen_method != o.sharpen_method)
         v.push_back({L"video", L"sharpen_method", sharpen_method_name(Settings::SharpenMethod(c.sharpen_method))});
     if (c.low_latency != o.low_latency) v.push_back({L"video", L"low_latency", low_latency_name(c.low_latency)});
@@ -1644,6 +1654,7 @@ Choice from(const Settings &s) {
     c.scaling_quality = s.scaling_quality;
     c.scale_to = s.scale_to;
     c.sharpen = s.sharpen;
+    c.antialiasing = s.antialiasing;
     c.sharpen_method = int(s.sharpen_method);
     c.low_latency = s.low_latency;
     return c;
