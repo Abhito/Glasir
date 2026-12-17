@@ -39,6 +39,7 @@ scaling   Lanczos, FSR 1, Sharpen (RCAS) and Supersample (scale_to), switched
           while playing, on a still 640x360 pattern in a 1280x720 window, SDR
           and P010 HDR10: valid pictures, Lanczos as PIL's, each as sharp as
           it should be against bilinear
+aa        FXAA at 1:1 and scaled, SDR and HDR, then back to Off
 sharpen   the five sharpeners (video.sharpen_method: rcas, nis, adaptive,
           luma, finesharp; script-message glasir-sharpen-method) at Low,
           Medium and High on a still textured picture that Lanczos scales
@@ -216,7 +217,7 @@ class Ipc:
 
 
 BASELINE = ['video.scaling=mpv', 'video.scaling_quality=medium', 'video.sharpen=off', 'video.sharpen_method=rcas',
-            'video.scale_to=screen',
+            'video.scale_to=screen', 'video.antialiasing=off',
             'video.rtx_hdr=0', 'video.low_latency=off', 'framegen.method=glasir', 'framegen.nvidia_quality=auto',
             'video.enhance_before_upscale=0', 'dlss5.intensity=100', 'dlss5.preset=default',
             'dlss5.hdr_white_nits=auto', 'dlss5.style=default', 'dlss5.local_tone=1', 'dlss5.structure=1',
@@ -697,6 +698,39 @@ def check_scaling(_):
 
 
 SHARPENERS = ('rcas', 'nis', 'adaptive', 'luma', 'finesharp')
+
+
+def check_aa(_):
+    ok = True
+    for kind in ('sdr', 'hdr'):
+        for size in ('1280x720', '640x360'):
+            r = Run('nv12' if kind == 'sdr' else 'p010', size=size,
+                    sets=['video.mode=' + kind, 'framegen.enabled=0'],
+                    source=f'testsrc2=size={size}:rate=30,loop=loop=-1:size=1:start=0',
+                    vf='scale=out_color_matrix=bt709:out_range=tv' if kind == 'sdr' else HDR10_MASTER,
+                    env={'GLASIR_D3D12_DEBUG': '1'})
+            time.sleep(1.5)
+            r.ipc('set_property', 'geometry', '1280x720')
+            time.sleep(1.5)
+            base = take_screenshot(r)
+            good = base is not None and base.shape[:2] == (720, 1280) and r.ipc.user('antialiasing') == 'off'
+            for mode in ('fxaa', 'off'):
+                r.ipc('script-message', 'glasir-antialiasing', mode)
+                changed = wait_for(r, 'antialiasing', mode)
+                time.sleep(0.6)
+                shot = take_screenshot(r)
+                if not changed or shot is None or base is None or shot.shape != base.shape:
+                    good = False
+                    continue
+                delta = float(np.abs(shot - base).mean())
+                print(f'  {kind} {size} {mode}: mean absolute change {delta:.4f}')
+                good = good and (delta < 0.05 if mode == 'off' else 0.001 < delta < 15)
+            errors = r.ipc.user('d3d12-errors')
+            code = r.finish()
+            good = good and errors == 0 and clean_exit(code)
+            print(f'  {kind} {size}: D3D12 errors {errors}, exit {code}: {"ok" if good else "FAIL"}')
+            ok = ok and good
+    return ok
 
 
 def check_sharpen(_):
@@ -2182,7 +2216,7 @@ def check_bug_report(_):
 
 CHECKS = {'play': check_play, 'hdr': check_hdr, 'switch': check_switch, 'colours': check_colours,
           'overlay': check_overlay, 'seam': check_seam, 'order': check_order, 'scaling': check_scaling,
-          'sharpen': check_sharpen,
+          'sharpen': check_sharpen, 'aa': check_aa,
           'framegen': check_framegen, 'fg_overlay': check_fg_overlay, 'heap': check_heap, 'dlss5': check_dlss5,
           'dlss5_tune': check_dlss5_tune, 'dlss5_scale': check_dlss5_scale, 'dlss5_look': check_dlss5_look,
           'dlss5_dark': check_dlss5_dark, 'dlss5_stable': check_dlss5_stable, 'menu_look': check_menu_look, 'reflex': check_reflex,

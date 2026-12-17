@@ -151,6 +151,8 @@ bool apply(Settings &s, const std::wstring &section, const std::wstring &key, co
         else if (l == L"medium") s.sharpen = 2;
         else if (l == L"high") s.sharpen = 3;
         else return bad(L"off, low, medium or high");
+    } else if (name == L"video.antialiasing") {
+        if (!parse_aa<wchar_t>(lower(value), s.antialiasing)) return bad(L"off or fxaa");
     } else if (name == L"video.sharpen_method") {
         const std::wstring l = lower(value);
         if (l == L"rcas") s.sharpen_method = Settings::SharpenMethod::Rcas;
@@ -443,6 +445,8 @@ scale_to = screen
 ; scaling = nvidia it sharpens the capture, before NVIDIA's model scales it. The menu (Tab) switches it
 ; while playing.
 sharpen = off
+; Native engine only. Smooth edges before scaling, even at 1:1. off or fxaa.
+antialiasing = off
 ; NVIDIA GPUs: NVIDIA Reflex's low latency mode for the picture. off, on, or
 ; boost (on, and the GPU is kept at full clock speed: more power, more heat).
 ; With frame generation on a GPU that has time to spare, frames reach the
@@ -616,7 +620,11 @@ bool read_settings(const std::wstring &path, Settings &s, std::wstring &error, b
                 value.resize(i);
                 break;
             }
-        if (!apply(s, section, lower(trim(line.substr(0, eq))), trim(value), error, quiet)) return false;
+        const auto key = lower(trim(line.substr(0, eq)));
+        value = trim(value);
+        // Older experimental builds could save an unsupported mode. Open those files with AA off.
+        if (section == L"video" && key == L"antialiasing" && lower(value) == L"smaa") value = L"off";
+        if (!apply(s, section, key, value, error, quiet)) return false;
     }
     return true;
 }

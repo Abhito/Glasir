@@ -53,6 +53,7 @@
 // the add-on's KeptDevices: NGX, shared with DLSS 5, released such a device
 // once too often at exit in 0.4.0.
 #pragma once
+#include "../common/antialiasing.h"
 #include <windows.h>
 
 #include <atomic>
@@ -105,6 +106,7 @@ struct RenderSettings {
     int peak_nits = 1000;
     UINT64 output_check = 0;  // changed: ask the display about HDR again (Windows HDR may have been switched)
     float paper_white = 203.0f;
+    AntiAliasing antialiasing = AntiAliasing::Off;
     ScalerConfig scaler;
     // NVIDIA's scaling (video.scaling = vsr | nvidia) and RTX Video HDR (SDR
     // frames shown as HDR10: Picture = HDR, video.rtx_hdr, the signal SDR).
@@ -135,6 +137,7 @@ struct RenderStatus {
     int gsync = -1;              // 1 on, 0 off, -1 not known
     bool tearing_now = false;    // presents with sync interval 0
     double refresh_hz = 0;
+    bool aa_failed = false;
     std::string upscaler, scaling_way;  // "lanczos" / "fsr1"; what the scaling did to the last picture
     // NVIDIA's scaling: whether each can run here, why not (words).
     bool vsr_ok = false, sr_ok = false;
@@ -277,6 +280,7 @@ private:
     UINT64 dlss5_logged_ = 0;
     std::vector<float> dlss5_history_;  // RenderStatus::dlss5_history
     bool follows_ = false;    // the newest new frame follows the one before (meter_)
+    bool aa_failed_ = false;
     FrameDesc picture_;       // the stages' result for the newest frame (kept)
     bool rerun_ = false;      // a setting changed: the stages again on the same frame
     bool redraw_ = true;      // resize, output, first frame: present the kept picture again at once

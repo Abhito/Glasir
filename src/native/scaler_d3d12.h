@@ -122,6 +122,9 @@ public:
     bool active() const override { return true; }
     bool init(ID3D12Device *device, std::string &why) override;
     FrameDesc record(const StageFrame &f) override;
+    // Called before either scaler, including when no resize is needed.
+    FrameDesc fxaa(const StageFrame &f);
+    void release_fxaa(Gpu &gpu);
     void release() override;
     // The end: the pipelines, heaps and the device go too (init() makes them again).
     void shutdown() override;
@@ -154,6 +157,8 @@ private:
     ComPtr<ID3D12DescriptorHeap> srv_heap_, rtv_heap_;
     UINT srv_size_ = 0, rtv_size_ = 0, srv_next_ = 0;
     Target mid_, easu_, lanczos_, sharp_, sharp_mid_;
+    Target fxaa_;
+    ComPtr<ID3D12PipelineState> fxaa_pso_;
     std::vector<std::pair<ComPtr<ID3D12Resource>, UINT64>> retired_;  // freed once the GPU is past them
     std::string way_;
 };

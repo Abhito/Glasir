@@ -9,6 +9,7 @@
 #include "native_easu_ps.h"
 #include "native_fine_repair_ps.h"
 #include "native_finesharp_ps.h"
+#include "native_fxaa_ps.h"
 #include "native_lanczos_ps.h"
 #include "native_luma_ps.h"
 #include "native_nis_ps.h"
@@ -23,7 +24,7 @@ constexpr DXGI_FORMAT kMidFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;  // across, b
 // The sharpeners' first pass: the picture as it came (exact for 10 bits, as a
 // 16-bit float's rounding is not) and what the second pass needs in alpha.
 constexpr DXGI_FORMAT kSharpMidFormat = DXGI_FORMAT_R16G16B16A16_UNORM;
-constexpr UINT kViews = 48;  // a ring: more than the passes of the frames in flight (at most 5 a frame)
+constexpr UINT kViews = 48;  // a ring: more than the passes of the frames in flight (at most 6 a frame)
 constexpr UINT kConstants = 12;  // scale.hlsl's Constants
 
 }  // namespace
@@ -63,7 +64,7 @@ bool D3D12Scaler::init(ID3D12Device *device, std::string &why) {
         return false;
     D3D12_DESCRIPTOR_HEAP_DESC sd{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kViews,
                                   D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
-    D3D12_DESCRIPTOR_HEAP_DESC rtd{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 5, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+    D3D12_DESCRIPTOR_HEAP_DESC rtd{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 6, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
     if (FAILED(device->CreateDescriptorHeap(&sd, IID_PPV_ARGS(&srv_heap_))) ||
         FAILED(device->CreateDescriptorHeap(&rtd, IID_PPV_ARGS(&rtv_heap_)))) {
         why = "descriptor heaps";
@@ -76,11 +77,12 @@ bool D3D12Scaler::init(ID3D12Device *device, std::string &why) {
     lanczos_.rtv = 2;
     sharp_.rtv = 3;
     sharp_mid_.rtv = 4;
+    fxaa_.rtv = 5;
     return true;
 }
 
 void D3D12Scaler::release() {
-    for (Target *t : {&mid_, &easu_, &lanczos_, &sharp_, &sharp_mid_}) {
+    for (Target *t : {&mid_, &easu_, &lanczos_, &sharp_, &sharp_mid_, &fxaa_}) {
         t->tex.Reset();
         t->w = t->h = 0;
     }
@@ -100,6 +102,7 @@ void D3D12Scaler::shutdown() {
     luma_pso_.Reset();
     finesharp_pso_.Reset();
     fine_repair_pso_.Reset();
+    fxaa_pso_.Reset();
     rs_.Reset();
     srv_heap_.Reset();
     rtv_heap_.Reset();
@@ -165,6 +168,25 @@ FrameDesc D3D12Scaler::pass(Gpu &gpu, ID3D12PipelineState *pso, const FrameDesc 
     d.format = out.format;
     d.encoding = in.encoding;
     return d;
+}
+
+void D3D12Scaler::release_fxaa(Gpu &gpu) {
+    if (fxaa_.tex) retired_.emplace_back(std::move(fxaa_.tex), gpu.next_fence_value());
+}
+
+FrameDesc D3D12Scaler::fxaa(const StageFrame &f) {
+    const auto &in = f.input;
+    if (!in) return in;
+    // Keep the optional pipeline independent of scaler initialization.
+    if (!fxaa_pso_) {
+        std::string why;
+        if (!d3d12::fullscreen_pso(device_.Get(), rs_.Get(), g_native_scale_vs, sizeof(g_native_scale_vs),
+                                   g_native_fxaa_ps, sizeof(g_native_fxaa_ps), kOutFormat, fxaa_pso_, why))
+            return in;
+    }
+    if (!ensure(fxaa_, in.width, in.height, kOutFormat, *f.gpu)) return in;
+    const float k[kConstants] = {1.0f / float(in.width), 1.0f / float(in.height)};
+    return pass(*f.gpu, fxaa_pso_.Get(), in, fxaa_, k);
 }
 
 FrameDesc D3D12Scaler::lanczos(Gpu &gpu, const FrameDesc &in, UINT w, UINT h) {

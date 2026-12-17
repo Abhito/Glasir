@@ -305,7 +305,9 @@ void Renderer::apply_settings(double now) {
             forget_all();
         }
     }
-    if (first || !(s_.scaler == old.scaler) || s_.enhance_first != old.enhance_first) {
+    if (first || !(s_.scaler == old.scaler) || s_.enhance_first != old.enhance_first ||
+        s_.antialiasing != old.antialiasing) {
+        if (s_.antialiasing == AntiAliasing::Off) scaler_.release_fxaa(presenter_);
         scaler_.configure(s_.scaler);
         rerun_ = true;
         forget_all();
@@ -429,6 +431,7 @@ void Renderer::publish(double now) {
     st.gsync = gsync_;
     st.tearing_now = presenter_.presents_tearing();
     st.refresh_hz = refresh_hz_;
+    st.aa_failed = aa_failed_;
     st.upscaler = scaler_ok_ ? scaler_.name() : "bilinear";
     st.scaling_way = island_way_;
     if (!scaler_.way().empty()) st.scaling_way += (st.scaling_way.empty() ? "" : ", ") + scaler_.way();
@@ -635,6 +638,15 @@ bool Renderer::process(Presenter::Upload &upload) {
     island_way_.clear();
     for (const StageKind kind : stage_order(s_.enhance_first)) {
         if (kind == StageKind::Upscale) {
+            // FXAA runs at input resolution, before either scaler and also at 1:1.
+            bool failed = false;
+            if (s_.antialiasing == AntiAliasing::Fxaa) {
+                const auto original = f.input.resource;
+                if (scaler_ok_) f.input = scaler_.fxaa(f);
+                failed = f.input.resource == original;
+                if (failed && !aa_failed_) log(L"native: FXAA unavailable, showing unfiltered frames");
+            }
+            aa_failed_ = failed;
             // NVIDIA's scaling first; then the D3D12 scaler: from what it made down to the rectangle
             // (Lanczos) and Sharpen, or, where it did not scale, as FSR 1 (the fallback).
             bool scaled = false;
