@@ -18,6 +18,6 @@ float4 PSFxaa(float4 pos : SV_Position) : SV_Target {
     // PC Quality uses only the first texture. Console parameters are unused.
     const float4 zero = float4(0, 0, 0, 0);
     float4 filtered = FxaaPixelShader(pos.xy * inverseSize, zero, inputTex, inputTex, inputTex,
-                                     inverseSize, zero, zero, zero, 0.75, 0.166, 0.0312, 0, 0, 0, zero);
+                                     inverseSize, zero, zero, zero, 0.50, 0.166, 0.0312, 0, 0, 0, zero);
     return float4(filtered.rgb, 1);
 }
