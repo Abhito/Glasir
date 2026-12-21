@@ -1,8 +1,8 @@
 # Third-party source in this repo
 
-Only files whose licences allow it are kept here, each with its
-licence. Files are unmodified unless noted in the table. Glasir downloads
-binaries on the user's PC (see `docs/PLAN.md` and `THIRD-PARTY-NOTICES.md`).
+Only files whose licences allow it are kept here, unmodified, each with its
+licence. Binaries never go in the repo; Glasir downloads them on the user's PC (see
+`docs/PLAN.md` and `THIRD-PARTY-NOTICES.md`).
 
 | Folder | What | Version / source | Licence |
 |---|---|---|---|
@@ -11,12 +11,12 @@ binaries on the user's PC (see `docs/PLAN.md` and `THIRD-PARTY-NOTICES.md`).
 | `imgui/` | Dear ImGui: core, DX11, DX12 and Win32 backends (the in-game menu, the launcher; DX12: the native engine's menu) | ocornut/imgui tag `v1.92.5` (commit `6d910d5487d1`), the root sources and `backends/imgui_impl_{dx11,dx12,win32}` | MIT, `imgui/LICENSE.txt` |
 | `artcnn/` | ArtCNN `C4F16` mpv shader (`video.scaling = cnn`), installed to `engine\portable_config\shaders` | Artoriuz/ArtCNN tag `v1.6.2` (commit `f606e1f0ba7e`), `GLSL/ArtCNN_C4F16.glsl`, `LICENSE` | MIT, `artcnn/LICENSE` |
 | `anime4k/` | Anime4K v4 mpv shaders, mode A (`video.scaling = anime4k`), installed to `engine\portable_config\shaders` | bloc97/Anime4K tag `v4.0.1` (commit `4029bf701eca`), `glsl/Restore/` and `glsl/Upscale/`, `LICENSE` | MIT, `anime4k/LICENSE` (the two AutoDownscalePre files: the Unlicense, text at their top) |
-| `fxaa/` | FXAA 3.11 Quality shader for the native renderer | NVIDIA Graphics Samples SDK v3.00, [FXAA3_11.h](https://github.com/lyntel/GraphicsSamples/blob/3d30817ebeeade64fe6a4fc3aa1fe4265c29b6fd/samples/es3-kepler/FXAA/FXAA3_11.h), with an SPDX tag and normalized whitespace | BSD-3-Clause, notice in the header |
+| `fxaa/` | FXAA 3.11 Quality shader for the native renderer | NVIDIA Graphics Samples SDK v3.00, NVIDIA GameWorks `NVIDIAGameWorks/GraphicsSamples` ([FXAA3_11.h mirror](https://github.com/lyntel/GraphicsSamples/blob/3d30817ebeeade64fe6a4fc3aa1fe4265c29b6fd/samples/es3-kepler/FXAA/FXAA3_11.h)) | BSD-3-Clause, notice in the header |
 
 ## SHA-256
 
 ```
-1fc5ddd40c27a9f09e35b4098600e840a7c215e6c9c7d91ee9539de40268c917  fxaa/FXAA3_11.h
+ad82e2c292fa9ad91b8ad89dd5407f626766bcf3647b93556940353524b198c6  fxaa/FXAA3_11.h
 cf3cd150920ea310b4b1e2e4f11ab8d7221a9fc18755f4891a026563311b524c  reshade/include/reshade.hpp
 8d83ec8a620c48da7a20d975bd27b3345b24d3f0d5b78ae4c4fe633d61b804eb  reshade/include/reshade_api.hpp
 a716c44b6fbb064dbbb0826687728f21aa71ed45e13564e4dc1cdf36da5bdfa0  reshade/include/reshade_api_device.hpp

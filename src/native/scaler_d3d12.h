@@ -159,6 +159,7 @@ private:
     Target mid_, easu_, lanczos_, sharp_, sharp_mid_;
     Target fxaa_;
     ComPtr<ID3D12PipelineState> fxaa_pso_;
+    bool fxaa_attempted_ = false;
     std::vector<std::pair<ComPtr<ID3D12Resource>, UINT64>> retired_;  // freed once the GPU is past them
     std::string way_;
 };
