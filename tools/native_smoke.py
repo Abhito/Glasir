@@ -39,7 +39,7 @@ scaling   Lanczos, FSR 1, Sharpen (RCAS) and Supersample (scale_to), switched
           while playing, on a still 640x360 pattern in a 1280x720 window, SDR
           and P010 HDR10: valid pictures, Lanczos as PIL's, each as sharp as
           it should be against bilinear
-aa        FXAA at 1:1 and scaled, SDR and HDR, then back to Off
+aa        FXAA and SMAA at 1:1 and scaled, SDR and HDR, then back to Off
 sharpen   the five sharpeners (video.sharpen_method: rcas, nis, adaptive,
           luma, finesharp; script-message glasir-sharpen-method) at Low,
           Medium and High on a still textured picture that Lanczos scales
@@ -718,7 +718,8 @@ def check_aa(_):
             time.sleep(1.5)
             base = take_screenshot(r)
             good = base is not None and base.shape[:2] == (720, 1280) and r.ipc.user('antialiasing') == 'off'
-            for mode in ('fxaa', 'off'):
+            fxaa = None
+            for mode in ('fxaa', 'smaa', 'off'):
                 r.ipc('script-message', 'glasir-antialiasing', mode)
                 changed = wait_for(r, 'antialiasing', mode)
                 time.sleep(0.6)
@@ -735,8 +736,12 @@ def check_aa(_):
                     before = sharpness(base[margin:-margin])
                     after = sharpness(shot[margin:-margin])
                     flat = max(delta[:margin].max(), delta[-margin:].max())
-                    print(f'  {kind} {size} FXAA: diagonal {before:.4f} -> {after:.4f}, flat max {flat:.1f}')
+                    print(f'  {kind} {size} {mode.upper()}: diagonal {before:.4f} -> {after:.4f}, flat max {flat:.1f}')
                     good = good and 0 < after < before and flat == 0
+                    if mode == 'fxaa':
+                        fxaa = shot
+                    else:
+                        good = good and fxaa is not None and not np.array_equal(shot, fxaa)
             errors = r.ipc.user('d3d12-errors')
             code = r.finish()
             good = good and errors == 0 and clean_exit(code)

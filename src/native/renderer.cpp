@@ -307,13 +307,13 @@ void Renderer::apply_settings(double now) {
     }
     if (first || !(s_.scaler == old.scaler) || s_.enhance_first != old.enhance_first ||
         s_.antialiasing != old.antialiasing) {
-        if (s_.antialiasing == AntiAliasing::Off) scaler_.release_fxaa(presenter_);
+        scaler_.retire_unused_aa(presenter_, s_.antialiasing);
         scaler_.configure(s_.scaler);
         rerun_ = true;
         forget_all();
         if (!first)
-            log(L"native: FXAA {}, scaling {}, Supersample {}, Sharpen {} ({}); order {}",
-                s_.antialiasing == AntiAliasing::Fxaa ? L"on" : L"off", widen(scaler_.name()),
+            log(L"native: AA {}, scaling {}, Supersample {}, Sharpen {} ({}); order {}",
+                aa_name<wchar_t>(s_.antialiasing), widen(scaler_.name()),
                 s_.scaler.target_lines > 0 ? std::to_wstring(s_.scaler.target_lines) : std::wstring(L"off"),
                 s_.scaler.sharpen, widen(sharpen_method_word(int(s_.scaler.sharpen_method))),
                 widen(stage_order_name(s_.enhance_first)));
@@ -639,13 +639,14 @@ bool Renderer::process(Presenter::Upload &upload) {
     island_way_.clear();
     for (const StageKind kind : stage_order(s_.enhance_first)) {
         if (kind == StageKind::Upscale) {
-            // FXAA runs at input resolution, before either scaler and also at 1:1.
+            // AA runs at input resolution, before either scaler and also at 1:1.
             bool failed = false;
-            if (s_.antialiasing == AntiAliasing::Fxaa) {
+            if (s_.antialiasing != AntiAliasing::Off) {
                 const auto original = f.input.resource;
-                if (scaler_ok_) f.input = scaler_.fxaa(f);
+                if (scaler_ok_) f.input = scaler_.antialias(f, s_.antialiasing);
                 failed = f.input.resource == original;
-                if (failed && !aa_failed_) log(L"native: FXAA unavailable, showing unfiltered frames");
+                if (failed && !aa_failed_)
+                    log(L"native: {} unavailable, showing unfiltered frames", aa_name<wchar_t>(s_.antialiasing));
             }
             aa_failed_ = failed;
             // NVIDIA's scaling first; then the D3D12 scaler: from what it made down to the rectangle

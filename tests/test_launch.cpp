@@ -555,6 +555,9 @@ int main() {
                    save_settings(path, {{L"video", L"antialiasing", L"fxaa"}}) &&
                    load_settings(path, again, error) && again.antialiasing == AntiAliasing::Fxaa && again.volume == 35,
                "settings: FXAA survives reload without changing audio");
+        expect(save_settings(path, {{L"video", L"antialiasing", L"smaa"}}) &&
+                   load_settings(path, again, error) && again.antialiasing == AntiAliasing::Smaa && again.volume == 35,
+               "settings: SMAA survives reload without changing audio");
         expect(again.sharpen_method == Settings::SharpenMethod::Rcas &&
                    save_settings(path, {{L"video", L"sharpen_method", L"adaptive"}}),
                "settings: video.sharpen_method saved");
@@ -714,9 +717,11 @@ int main() {
         expect(s.antialiasing == AntiAliasing::Off && apply_override(s, L"video.antialiasing=FXAA", error) &&
                    s.antialiasing == AntiAliasing::Fxaa &&
                    !apply_override(s, L"video.antialiasing=unknown", error) && s.antialiasing == AntiAliasing::Fxaa &&
-                   aa_name<wchar_t>(s.antialiasing) == L"fxaa" && apply_override(s, L"video.antialiasing=off", error) &&
+                   aa_name<wchar_t>(s.antialiasing) == L"fxaa" &&
+                   apply_override(s, L"video.antialiasing=SMAA", error) && s.antialiasing == AntiAliasing::Smaa &&
+                   aa_name<char>(s.antialiasing) == "smaa" && apply_override(s, L"video.antialiasing=off", error) &&
                    s.antialiasing == AntiAliasing::Off,
-               "video.antialiasing: default off, FXAA, invalid leaves selection unchanged, off");
+               "video.antialiasing: default off, FXAA, invalid leaves selection unchanged, SMAA, off");
         expect(s.sharpen == 0 && std::wstring(sharpen_name(s.sharpen)) == L"off" &&
                    apply_override(s, L"video.sharpen=Medium", error) && s.sharpen == 2 &&
                    std::wstring(sharpen_name(s.sharpen)) == L"medium" && apply_override(s, L"video.sharpen=high", error) &&

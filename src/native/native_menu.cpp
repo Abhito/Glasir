@@ -460,9 +460,10 @@ void tab_frames(const MenuModel &m, MenuChanges &c) {
         if (method >= 0) c.sharpen_method = method;
     }
     const int aa = ui::choice(
-        "Anti-Aliasing", {"Off", "FXAA"}, int(m.antialiasing), column(),
+        "Anti-Aliasing", {"Off", "FXAA", "SMAA 1x"}, int(m.antialiasing), column(),
         "Smooths jagged edges before scaling, even at 1:1. May soften game text.",
-        {"Leave edges unchanged.", "FXAA 3.11 Quality at capture resolution. Smooths fewer edges in HDR (PQ) than in SDR."});
+        {"Leave edges unchanged.", "FXAA 3.11 Quality at capture resolution. Smooths fewer edges in HDR (PQ) than in SDR.",
+         "SMAA 1x High at capture resolution. May miss medium-contrast edges in HDR (PQ)."});
     if (aa >= 0) c.antialiasing = AntiAliasing(aa);
     ui::divider();
     static constexpr int kLines[] = {1440, 2160, 4320};
@@ -577,6 +578,7 @@ std::string picture_line(const MenuModel &m) {
     if (m.dlss5_set.passes > 1) d5 += " \xC3\x97" + std::to_string(m.dlss5_set.passes);
     if (dlss5 && m.enhance_first) out += d5;
     if (m.antialiasing == AntiAliasing::Fxaa) out += m.aa_failed ? ", FXAA unavailable" : ", FXAA";
+    if (m.antialiasing == AntiAliasing::Smaa) out += m.aa_failed ? ", SMAA unavailable" : ", SMAA 1x";
     if (m.place_w > 0 && (std::abs(m.place_w - m.video_w) > 2 || std::abs(m.place_h - m.video_h) > 2)) {
         std::snprintf(text, sizeof(text), " \xE2\x86\x92 %dx%d", m.place_w, m.place_h);
         out += text;

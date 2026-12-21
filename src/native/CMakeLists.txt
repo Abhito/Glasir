@@ -15,6 +15,9 @@ foreach(_item IN ITEMS
         "present.hlsl|ps_5_0|PSConvert|g_native_convert_ps|native_convert_ps.h"
         "present.hlsl|ps_5_0|PSPresent|g_native_present_ps|native_present_ps.h"
         "antialiasing.hlsl|ps_5_0|PSFxaa|g_native_fxaa_ps|native_fxaa_ps.h"
+        "smaa.hlsl|ps_5_0|PSEdges|g_native_smaa_edges_ps|native_smaa_edges_ps.h"
+        "smaa.hlsl|ps_5_0|PSWeights|g_native_smaa_weights_ps|native_smaa_weights_ps.h"
+        "smaa.hlsl|ps_5_0|PSBlend|g_native_smaa_blend_ps|native_smaa_blend_ps.h"
         "scale.hlsl|vs_5_0|VSMain|g_native_scale_vs|native_scale_vs.h"
         "scale.hlsl|ps_5_0|PSLanczos|g_native_lanczos_ps|native_lanczos_ps.h"
         "scale.hlsl|ps_5_0|PSEasu|g_native_easu_ps|native_easu_ps.h"
@@ -45,6 +48,8 @@ foreach(_item IN ITEMS
     set(_includes)
     if(_file STREQUAL "antialiasing.hlsl")
         list(APPEND _includes "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/fxaa/FXAA3_11.h")
+    elseif(_file STREQUAL "smaa.hlsl")
+        list(APPEND _includes "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/smaa/SMAA.hlsl")
     endif()
     add_custom_command(
         OUTPUT "${_shader_dir}/${_header}"

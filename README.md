@@ -209,14 +209,15 @@ DLSS 5. Pick how under **Scaling**:
 
 - **Sharpen** (Off, Low, Medium, High): sharpens the picture on any GPU for
   next to no GPU time. High also brings up a game's grain.
-- **Anti-Aliasing** (native engine, off by default) applies FXAA 3.11
+- **Anti-Aliasing** (native engine, off by default) applies FXAA 3.11 or SMAA 1x High
   at capture resolution before scaling. In **Graphics** or **Tab → Frame
-  gen & scaling**, switch between **Off** and **FXAA**. At 1:1, leave
-  Supersample off and compare diagonal lines and game text. FXAA can
-  soften game text. Its edge thresholds are tuned for SDR, so FXAA
-  smooths fewer edges in HDR (PQ), especially at medium contrast.
+  gen & scaling**, switch between **Off**, **FXAA** and **SMAA 1x**. At 1:1, leave
+  Supersample off and compare diagonal lines and game text. Both can
+  soften game text. Both use SDR thresholds in HDR (PQ), so they may
+  miss medium-contrast edges. SMAA compares encoded colour values
+  with the High preset's 0.1 threshold, without converting PQ to SDR.
   Glasir draws its own menu and HUD afterwards.
-  In `glasir.ini`, set `antialiasing = off` or `fxaa` under `[video]`.
+  In `glasir.ini`, set `antialiasing = off`, `fxaa` or `smaa` under `[video]`.
 - **Supersample** (off by default): scales to 1440p, 4K or 8K first, then
   to the screen, for smoother edges at more GPU time.
 - For the most real detail, capture **larger** than the screen (a 4K mode
