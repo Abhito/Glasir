@@ -312,7 +312,8 @@ void Renderer::apply_settings(double now) {
         rerun_ = true;
         forget_all();
         if (!first)
-            log(L"native: scaling {}, Supersample {}, Sharpen {} ({}); order {}", widen(scaler_.name()),
+            log(L"native: FXAA {}, scaling {}, Supersample {}, Sharpen {} ({}); order {}",
+                s_.antialiasing == AntiAliasing::Fxaa ? L"on" : L"off", widen(scaler_.name()),
                 s_.scaler.target_lines > 0 ? std::to_wstring(s_.scaler.target_lines) : std::wstring(L"off"),
                 s_.scaler.sharpen, widen(sharpen_method_word(int(s_.scaler.sharpen_method))),
                 widen(stage_order_name(s_.enhance_first)));

@@ -701,12 +701,16 @@ SHARPENERS = ('rcas', 'nis', 'adaptive', 'luma', 'finesharp')
 
 
 def check_aa(_):
+    # A shallow diagonal crosses the middle half. The outer fifths are flat
+    # even after scaling, so a global brightness change must fail this test.
+    pattern = ("nullsrc=size={size}:rate=30,geq=lum='if(gt(Y,H/4+X*H/(2*W)),220,24)':"
+               "cb=128:cr=128,loop=loop=-1:size=1:start=0")
     ok = True
     for kind in ('sdr', 'hdr'):
         for size in ('1280x720', '640x360'):
             r = Run('nv12' if kind == 'sdr' else 'p010', size=size,
                     sets=['video.mode=' + kind, 'framegen.enabled=0'],
-                    source=f'testsrc2=size={size}:rate=30,loop=loop=-1:size=1:start=0',
+                    source=pattern.format(size=size),
                     vf='scale=out_color_matrix=bt709:out_range=tv' if kind == 'sdr' else HDR10_MASTER,
                     env={'GLASIR_D3D12_DEBUG': '1'})
             time.sleep(1.5)
@@ -722,9 +726,17 @@ def check_aa(_):
                 if not changed or shot is None or base is None or shot.shape != base.shape:
                     good = False
                     continue
-                delta = float(np.abs(shot - base).mean())
-                print(f'  {kind} {size} {mode}: mean absolute change {delta:.4f}')
-                good = good and (delta < 0.05 if mode == 'off' else 0.001 < delta < 15)
+                delta = np.abs(shot - base)
+                if mode == 'off':
+                    print(f'  {kind} {size} off: mean absolute change {delta.mean():.4f}')
+                    good = good and delta.mean() < 0.05
+                else:
+                    margin = base.shape[0] // 5
+                    before = sharpness(base[margin:-margin])
+                    after = sharpness(shot[margin:-margin])
+                    flat = max(delta[:margin].max(), delta[-margin:].max())
+                    print(f'  {kind} {size} FXAA: diagonal {before:.4f} -> {after:.4f}, flat max {flat:.1f}')
+                    good = good and 0 < after < before and flat == 0
             errors = r.ipc.user('d3d12-errors')
             code = r.finish()
             good = good and errors == 0 and clean_exit(code)

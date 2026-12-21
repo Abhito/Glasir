@@ -555,9 +555,6 @@ int main() {
                    save_settings(path, {{L"video", L"antialiasing", L"fxaa"}}) &&
                    load_settings(path, again, error) && again.antialiasing == AntiAliasing::Fxaa && again.volume == 35,
                "settings: FXAA survives reload without changing audio");
-        expect(save_settings(path, {{L"video", L"antialiasing", L"smaa"}}) &&
-                   load_settings(path, again, error) && again.antialiasing == AntiAliasing::Off,
-               "settings: an older experimental mode loads as off");
         expect(again.sharpen_method == Settings::SharpenMethod::Rcas &&
                    save_settings(path, {{L"video", L"sharpen_method", L"adaptive"}}),
                "settings: video.sharpen_method saved");

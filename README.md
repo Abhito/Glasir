@@ -213,7 +213,9 @@ DLSS 5. Pick how under **Scaling**:
   at capture resolution before scaling. In **Graphics** or **Tab → Frame
   gen & scaling**, switch between **Off** and **FXAA**. At 1:1, leave
   Supersample off and compare diagonal lines and game text. FXAA can
-  soften game text. Glasir draws its own menu and HUD afterwards.
+  soften game text. Its edge thresholds are tuned for SDR, so FXAA
+  smooths fewer edges in HDR (PQ), especially at medium contrast.
+  Glasir draws its own menu and HUD afterwards.
   In `glasir.ini`, set `antialiasing = off` or `fxaa` under `[video]`.
 - **Supersample** (off by default): scales to 1440p, 4K or 8K first, then
   to the screen, for smoother edges at more GPU time.

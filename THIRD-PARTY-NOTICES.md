@@ -10,7 +10,7 @@ third-party components below. Each keeps its own licence.
 
 The native engine uses Timothy Lottes' FXAA Quality shader from NVIDIA
 Graphics Samples SDK v3.00 (BSD-3-Clause). [Source snapshot](https://github.com/lyntel/GraphicsSamples/blob/3d30817ebeeade64fe6a4fc3aa1fe4265c29b6fd/samples/es3-kepler/FXAA/FXAA3_11.h).
-The header in `third_party/fxaa` adds an SPDX tag and normalizes whitespace.
+The unmodified header comes from a mirror of NVIDIA GameWorks `NVIDIAGameWorks/GraphicsSamples`.
 
 ```
 Copyright (c) 2014-2015, NVIDIA CORPORATION. All rights reserved.

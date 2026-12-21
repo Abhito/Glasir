@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "scaler_d3d12.h"
 
+#include "log.h"
+
 #include <format>
 
 // fxc output (CMakeLists.txt): scale.hlsl.
@@ -103,6 +105,7 @@ void D3D12Scaler::shutdown() {
     finesharp_pso_.Reset();
     fine_repair_pso_.Reset();
     fxaa_pso_.Reset();
+    fxaa_attempted_ = false;
     rs_.Reset();
     srv_heap_.Reset();
     rtv_heap_.Reset();
@@ -178,12 +181,14 @@ FrameDesc D3D12Scaler::fxaa(const StageFrame &f) {
     const auto &in = f.input;
     if (!in) return in;
     // Keep the optional pipeline independent of scaler initialization.
-    if (!fxaa_pso_) {
+    if (!fxaa_attempted_) {
+        fxaa_attempted_ = true;
         std::string why;
         if (!d3d12::fullscreen_pso(device_.Get(), rs_.Get(), g_native_scale_vs, sizeof(g_native_scale_vs),
                                    g_native_fxaa_ps, sizeof(g_native_fxaa_ps), kOutFormat, fxaa_pso_, why))
-            return in;
+            log(L"native: FXAA pipeline creation failed ({})", widen(why));
     }
+    if (!fxaa_pso_) return in;
     if (!ensure(fxaa_, in.width, in.height, kOutFormat, *f.gpu)) return in;
     const float k[kConstants] = {1.0f / float(in.width), 1.0f / float(in.height)};
     return pass(*f.gpu, fxaa_pso_.Get(), in, fxaa_, k);

@@ -622,8 +622,6 @@ bool read_settings(const std::wstring &path, Settings &s, std::wstring &error, b
             }
         const auto key = lower(trim(line.substr(0, eq)));
         value = trim(value);
-        // Older experimental builds could save an unsupported mode. Open those files with AA off.
-        if (section == L"video" && key == L"antialiasing" && lower(value) == L"smaa") value = L"off";
         if (!apply(s, section, key, value, error, quiet)) return false;
     }
     return true;
