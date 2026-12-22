@@ -35,7 +35,8 @@ cbuffer Constants : register(b0) {
     uint output;
     float paper_white;   // nits: SDR white on HDR10, HDR10 tone-mapped from
     float2 size;         // the capture's width and height in pixels
-    float2 pad;
+    uint chroma_mode;    // Chroma in common/chroma.h
+    uint pad;
 };
 
 struct V {
@@ -56,6 +57,156 @@ float packed_luma(int2 p) {
     const float4 t = plane0.Load(int3(p.x >> 1, p.y, 0));
     if (format == 2) return (p.x & 1) ? t.b : t.r;  // Y0 U Y1 V
     return (p.x & 1) ? t.a : t.g;                    // U Y0 V Y1
+}
+
+// Coordinates below are in chroma texels, with centres at integers.
+float2 chroma_at(float2 p, float2 stepUV) {
+    float2 uv = (p + 0.5) * stepUV;
+    float2 value;
+    if (format <= 1) {
+        value = plane1.SampleLevel(linear_clamp, uv, 0).rg;
+    } else {
+        float4 pair = plane0.SampleLevel(linear_clamp, uv, 0);
+        value = format == 2 ? pair.ga : pair.rb;
+    }
+    return value;
+}
+
+float2 cubic(float2 a, float2 b, float2 c, float2 d, float t) {
+    // Catmull-Rom, bounded by the two samples straddling the target.
+    float2 v = b + 0.5*t*((c-a) + t*((2*a-5*b+4*c-d) + t*(3*(b-c)+d-a)));
+    return clamp(v, min(b,c), max(b,c));
+}
+
+float2 cubic_row(float2 p, float2 stepUV, float t) {
+    return cubic(chroma_at(p-float2(1,0), stepUV), chroma_at(p, stepUV),
+                 chroma_at(p+float2(1,0), stepUV), chroma_at(p+float2(2,0), stepUV), t);
+}
+
+float2 bicubic_chroma(float2 p, float2 stepUV) {
+    float2 i = floor(p), f = frac(p);
+    float2 b = cubic_row(i, stepUV, f.x);
+    if (format > 1) return b;  // 4:2:2 already has every row
+    return cubic(cubic_row(i-float2(0,1), stepUV, f.x), b,
+                 cubic_row(i+float2(0,1), stepUV, f.x),
+                 cubic_row(i+float2(0,2), stepUV, f.x), f.y);
+}
+
+// Follow a diagonal only if it agrees better than the straight pair.
+// Otherwise retain the bounded cubic estimate, including on flat colours.
+float2 edge_chroma(float2 p, float2 stepUV) {
+    bool planar = format <= 1;
+    float t = frac(planar ? p.y : p.x);
+    float2 axis = planar ? float2(0,1) : float2(1,0);
+    float2 base = bicubic_chroma(p, stepUV);
+    float2 straight = chroma_at(p-t*axis, stepUV) - chroma_at(p+(1-t)*axis, stepUV);
+    float cost = dot(straight,straight);
+    float2 sum = 0;
+    float total = 0;
+    [unroll] for (int k = -1; k <= 1; k += 2) {
+        float2 dir = axis + float(k)*axis.yx;
+        float2 a = chroma_at(p-t*dir, stepUV);
+        float2 b = chroma_at(p+(1-t)*dir, stepUV);
+        float w = smoothstep(0.2, 0.85, (cost - dot(a-b,a-b)) / (cost + 0.00025));
+        sum += w * lerp(a,b,t);
+        total += w;
+    }
+    return lerp(base, sum / max(total, 1e-6), 0.8 * saturate(total));
+}
+
+// Co-sited luma, including the half-row offset of left-sited 4:2:0.
+float guide_at(int2 p) {
+    float value;
+    if (format > 1) value = packed_luma(int2(2*p.x,p.y));
+    else value = plane0.SampleLevel(linear_clamp, (2.0*p + float2(0.5,1.0))/size, 0).r;
+    return value;
+}
+
+// Fit a local colour slope against luma filtered to the chroma footprint.
+// A 1:2:1 horizontal kernel approximates the capture's low-pass filter.
+float footprint_luma(int2 q) {
+    float value = 0;
+    if (format > 1) {
+        int2 p = int2(q.x*2,q.y);
+        value = (packed_luma(p-int2(1,0)) + 2*packed_luma(p) + packed_luma(p+int2(1,0))) * 0.25;
+    } else {
+        float2 uv = (2.0*q + float2(0.5,1.0))/size;
+        float2 dx = float2(0.5/size.x,0);
+        value = 0.5 * (plane0.SampleLevel(linear_clamp, uv-dx, 0).r +
+                       plane0.SampleLevel(linear_clamp, uv+dx, 0).r);
+    }
+    return value;
+}
+
+float2 guided_chroma(float2 p, float2 stepUV, float y, float2 linear_chroma) {
+    // Skip the fit on low-colour texture. Check both sides of a co-sited
+    // sample too, where the bilinear footprint alone may be a single column.
+    int2 center = int2(floor(p + 0.5));
+    float2 horizontal = chroma_at(center + int2(1,0), stepUV) - chroma_at(center - int2(1,0), stepUV);
+    float2 vertical = chroma_at(center + int2(0,1), stepUV) - chroma_at(center - int2(0,1), stepUV);
+    float contrast = max(dot(horizontal,horizontal), dot(vertical,vertical));
+    // Low chroma contrast is often capture noise or smooth colour.
+    // Keep the original interpolation there and fade in reconstruction.
+    float strength = smoothstep(0.0025, 0.012, contrast);
+    [branch] if (strength == 0) return linear_chroma;
+    float2 fallback = edge_chroma(p, stepUV);
+    int2 i = int2(floor(p));
+    float2 f = frac(p);
+    float2 sum = 0;
+    float total = 0, support = 0;
+    float lo = 1, hi = 0;
+    int2 last = int2(size.x * 0.5, format <= 1 ? size.y * 0.5 : size.y) - 1;
+    [unroll] for (int row = 0; row < 2; ++row) {
+        [unroll] for (int col = 0; col < 2; ++col) {
+            // Replicate the complete boundary sample, including its luma
+            // footprint, when the filter reaches beyond the chroma plane.
+            int2 q = clamp(i + int2(col,row), int2(0,0), last);
+            float spatial = (col ? f.x : 1-f.x) * (row ? f.y : 1-f.y);
+            if (spatial > 0) {
+                float l = guide_at(q);
+                float diff = (l-y) / 0.055;
+                float match = 1 / (1 + diff*diff);
+                float w = spatial * match;
+                sum += w * chroma_at(q, stepUV);
+                total += w;
+                support = max(support, match);
+                lo = min(lo,l);
+                hi = max(hi,l);
+            }
+        }
+    }
+    // At equal brightness, or if none of the neighbours match, use the
+    // spatial estimate. Hybrid then follows chroma edges instead of luma.
+    float confidence = smoothstep(0.015,0.08,hi-lo) * smoothstep(0.12,0.75,support);
+    float2 base = lerp(fallback, sum / max(total, 1e-6), confidence);
+    // Only add detail where nearby samples agree on the relation between
+    // brightness and colour. Equal-luma edges retain the spatial solution.
+    [branch] if (contrast > 0.0064) {
+        float sy = 0, syy = 0, scc = 0;
+        float2 sc = 0, syc = 0, lower = 0, upper = 0;
+        [unroll] for (int dy = -1; dy <= 1; ++dy)
+            [unroll] for (int dx = -1; dx <= 1; ++dx) {
+                int2 q = clamp(center + int2(dx,dy), int2(0,0), last);
+                float l = footprint_luma(q) - y;
+                float2 c = chroma_at(q,stepUV) - base;
+                sy += l;
+                sc += c;
+                syy += l*l;
+                scc += dot(c,c);
+                syc += l*c;
+                lower = min(lower,c);
+                upper = max(upper,c);
+            }
+        float vy = max(0,syy - sy*sy/9);
+        float vc = max(0,scc - dot(sc,sc)/9);
+        float2 cov = syc - sy*sc/9;
+        float fit = dot(cov,cov) / max(vy*vc,1e-8);
+        float trust = smoothstep(0.985,0.999,fit) * smoothstep(0.004,0.035,vy)
+                    * smoothstep(0.0064,0.016,contrast) * smoothstep(0.012,0.04,vc);
+        float2 correction = (sc - sy*cov/(vy+0.001))/9;
+        base += trust * clamp(clamp(correction,lower,upper),-0.055,0.055);
+    }
+    return lerp(linear_chroma, base, strength);
 }
 
 // Y and CbCr as 0-1 normalised samples (the code value / the format's maximum).
@@ -79,6 +230,13 @@ void sample_ycc(float2 uv, out float y, out float2 c) {
         const float4 t = plane0.Sample(linear_clamp, chroma);
         c = format == 2 ? t.ga : t.rb;
     }
+    [branch] if (chroma_mode == 0) return;  // original hardware interpolation
+    float2 stepUV = float2(2, format <= 1 ? 2 : 1) / size;
+    // PSConvert runs at 1:1. Use exact pixel indices for fractional phases.
+    float2 p = floor(px) * 0.5;
+    p.y = format <= 1 ? p.y - 0.25 : floor(px.y);
+    if (format > 1 && frac(p.x) == 0) return;
+    c = guided_chroma(p, stepUV, y, c);
 }
 
 static const float m1 = 0.1593017578125, m2 = 78.84375, c1 = 0.8359375, c2 = 18.8515625, c3 = 18.6875;

@@ -225,6 +225,10 @@ void Renderer::apply_settings(double now) {
     const bool first = output_check_ == ~0ull;
     s_ = std::move(w);
     if (first) redraw_ = true;
+    if (!first && old.chroma != s_.chroma) {
+        rerun_ = true;
+        forget_all();
+    }
     // A new overlay frame: drawn with the next frame of the video (run()).
     if (s_.overlay_generation != old.overlay_generation) overlay_dirty_ = true;
     // RTX Video HDR switched counts as SDR <-> HDR: the stages after it see the other encoding.
@@ -609,7 +613,7 @@ void Renderer::take_times() {
 
 // Converts the newest upload and runs the stages in their order; keeps the result.
 bool Renderer::process(Presenter::Upload &upload) {
-    const FrameDesc source = presenter_.convert({s_.source_hdr, s_.full_range}, upload);
+    const FrameDesc source = presenter_.convert({s_.source_hdr, s_.full_range, s_.chroma}, upload);
     if (!source) return false;
     const bool fresh = upload.taken && upload.is_new_frame;
     const double captured = upload.stamp ? qpc_seconds(upload.stamp) : now_seconds();

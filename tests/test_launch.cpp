@@ -551,6 +551,16 @@ int main() {
         expect(load_settings(path, again, error) && again.volume == 35 && again.audio_delay_ms == 120 &&
                    again.boost == 100,
                "settings: the saved values load back");
+        expect(again.chroma == Chroma::Linear, "settings: linear chroma by default");
+        for (auto mode : {Chroma::Linear, Chroma::Hybrid}) {
+            Chroma ipc = Chroma::Linear;
+            expect(parse_chroma<char>(chroma_name<char>(mode), ipc) && ipc == mode &&
+                       save_settings(path, {{L"video", L"chroma", std::wstring(chroma_name<wchar_t>(mode))}}) &&
+                       load_settings(path, again, error) && again.chroma == mode && again.volume == 35,
+                   "settings: chroma round-trips independently of audio and AA");
+        }
+        expect(!apply_override(again, L"video.chroma=invalid", error) && again.chroma == Chroma::Hybrid,
+               "settings: invalid chroma leaves mode unchanged");
         expect(again.antialiasing == AntiAliasing::Off &&
                    save_settings(path, {{L"video", L"antialiasing", L"fxaa"}}) &&
                    load_settings(path, again, error) && again.antialiasing == AntiAliasing::Fxaa && again.volume == 35,

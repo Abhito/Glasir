@@ -24,6 +24,7 @@ hdr       P010 HDR10: shown as HDR, the swap chain HDR10 where Windows HDR is on
 switch    a P010 pattern that looks SDR, then HDR, then SDR (video.mode = auto),
           then the Picture choices: the picture follows, in one window and one
           swap chain
+chroma    Enhanced reconstruction against a 4:4:4 reference, all four formats
 colours   SDR screenshots of a still pattern in each format against ffmpeg's
           own conversion of the same frame (BT.709 limited)
 overlay   the menu (Tab), the HUD (F7), a toast, and a screenshot (s): drawn
@@ -217,7 +218,7 @@ class Ipc:
 
 
 BASELINE = ['video.scaling=mpv', 'video.scaling_quality=medium', 'video.sharpen=off', 'video.sharpen_method=rcas',
-            'video.scale_to=screen', 'video.antialiasing=off',
+            'video.scale_to=screen', 'video.antialiasing=off', 'video.chroma=linear',
             'video.rtx_hdr=0', 'video.low_latency=off', 'framegen.method=glasir', 'framegen.nvidia_quality=auto',
             'video.enhance_before_upscale=0', 'dlss5.intensity=100', 'dlss5.preset=default',
             'dlss5.hdr_white_nits=auto', 'dlss5.style=default', 'dlss5.local_tone=1', 'dlss5.structure=1',
@@ -465,6 +466,74 @@ def check_colours(_):
             print(f'  {fmt}: screenshot vs ffmpeg: mean |diff| {flat.mean():.2f}, 99.5th percentile '
                   f'{np.percentile(flat, 99.5):.0f}, max {flat.max():.0f} (8-bit steps, away from edges); '
                   f'exit {code}: {"ok" if good else "FAIL"}')
+            ok = ok and good
+    return ok
+
+
+def check_chroma(_):
+    # Reference is full-resolution BT.709 Y'CbCr. Subsample to the existing
+    # left-sited chroma grid with a 1:2:1 horizontal filter and, for 4:2:0,
+    # average the two rows. The top half is a neutral luma-only control.
+    size = '1280x720'
+    y, x = np.indices((720, 1280))
+    edge = (x + y // 2) % 64 < 32
+    luma = np.where(edge, 160, 65).astype(np.uint8)
+    chroma = np.stack((np.where(edge, 95, 155), np.where(edge, 167, 93)), axis=-1)
+    chroma[:360] = 128
+    pad = np.pad(chroma, ((0, 0), (1, 1), (0, 0)), mode='edge')
+    half = (pad[:, :-2:2] + 2 * pad[:, 1:-1:2] + pad[:, 2::2]) / 4
+    yy = (luma.astype(float) - 16) / 219
+    u, v = ((chroma.astype(float) - 128) / 224).transpose(2, 0, 1)
+    reference = 255 * np.clip(np.stack((yy + 1.5748 * v, yy - 0.187324 * u - 0.468124 * v,
+                                       yy + 1.8556 * u), axis=-1), 0, 1)
+    ok = True
+    with tempfile.TemporaryDirectory() as tmp:
+        for fmt in ('nv12', 'p010', 'yuy2', 'uyvy'):
+            path = os.path.join(tmp, fmt + '.raw')
+            if fmt in ('nv12', 'p010'):
+                uv = np.rint((half[::2] + half[1::2]) / 2).reshape(360, 1280)
+                raw = np.vstack((luma, uv))
+                if fmt == 'p010':
+                    raw = raw.astype('<u2') << 8
+                else:
+                    raw = raw.astype(np.uint8)
+            else:
+                raw = np.empty((720, 2560), dtype=np.uint8)
+                u, v = np.rint(half).transpose(2, 0, 1).astype(np.uint8)
+                if fmt == 'yuy2':
+                    raw[:, 0::4], raw[:, 1::4], raw[:, 2::4], raw[:, 3::4] = luma[:, ::2], u, luma[:, 1::2], v
+                else:
+                    raw[:, 0::4], raw[:, 1::4], raw[:, 2::4], raw[:, 3::4] = u, luma[:, ::2], v, luma[:, 1::2]
+            raw.tofile(path)
+            r = Run(fmt, size=size, sets=['video.mode=sdr', 'framegen.enabled=0', 'video.chroma=linear'],
+                    inputs=['-stream_loop', '-1', '-f', 'rawvideo', '-pixel_format', FFMPEG_FORMAT[fmt],
+                            '-video_size', size, '-framerate', '30', '-i', path],
+                    env={'GLASIR_D3D12_DEBUG': '1'})
+            try:
+                time.sleep(1.5)
+                r.ipc('set_property', 'geometry', size)
+                shots = []
+                for mode in ('linear', 'hybrid', 'linear'):
+                    r.ipc('script-message', 'glasir-chroma', mode)
+                    if not wait_for(r, 'chroma', mode):
+                        return False
+                    time.sleep(1)
+                    shot = take_screenshot(r)
+                    if shot is None or shot.shape != reference.shape:
+                        return False
+                    shots.append(shot)
+                baseline, enhanced, restored = shots
+                region = np.s_[380:-12, 12:-12]
+                before = np.abs(baseline[region] - reference[region]).mean()
+                after = np.abs(enhanced[region] - reference[region]).mean()
+                neutral = np.array_equal(baseline[:340], enhanced[:340])
+                reset = np.array_equal(baseline, restored)
+                errors = r.ipc.user('d3d12-errors')
+            finally:
+                code = r.finish()
+            good = after < before and neutral and reset and errors == 0 and clean_exit(code)
+            print(f'  {fmt}: RGB MAE {before:.3f} -> {after:.3f}, neutral {neutral}, '
+                  f'linear restored {reset}, D3D12 errors {errors}: {"ok" if good else "FAIL"}')
             ok = ok and good
     return ok
 
@@ -2264,7 +2333,7 @@ def check_bug_report(_):
     return ok
 
 
-CHECKS = {'play': check_play, 'hdr': check_hdr, 'switch': check_switch, 'colours': check_colours,
+CHECKS = {'play': check_play, 'hdr': check_hdr, 'switch': check_switch, 'colours': check_colours, 'chroma': check_chroma,
           'overlay': check_overlay, 'seam': check_seam, 'order': check_order, 'scaling': check_scaling,
           'sharpen': check_sharpen, 'aa': check_aa,
           'framegen': check_framegen, 'fg_overlay': check_fg_overlay, 'heap': check_heap, 'dlss5': check_dlss5,

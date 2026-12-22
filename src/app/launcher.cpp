@@ -33,6 +33,7 @@
 #include "settings.h"
 #include "ui_style.h"
 #include "ui_widgets.h"
+#include "chroma_ui.h"
 #include "update.h"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -128,6 +129,7 @@ struct Choice {
     int scaling_quality = 1;  // scaling = nvidia: its model, 0 low .. 3 ultra
     int scale_to = 0;         // the height the scaler makes the picture; 0: its place on the screen
     int sharpen = 0;          // the sharpening pass on the picture as shown: 0 off, 1 low, 2 medium, 3 high
+    Chroma chroma = Chroma::Linear;
     AntiAliasing antialiasing = AntiAliasing::Off;
     int sharpen_method = 0;   // which sharpener (native engine): 0 RCAS, 1 NIS, 2 Adaptive, 3 Luma Bilateral, 4 FineSharp
     int supersample_lines = 0;  // the size Supersample last had in this window (not saved): for switching it on again
@@ -544,6 +546,7 @@ bool scaling_rows(Choice &c, const Found *f, bool sr_installed) {
             {"Leave edges unchanged.", "FXAA 3.11 Quality at capture resolution. Smooths fewer edges in HDR (PQ) than in SDR.",
              "SMAA 1x High at capture resolution. Uses a lower edge threshold in HDR (PQ) for medium-contrast edges."});
         if (aa >= 0) c.antialiasing = AntiAliasing(aa);
+        if (auto chroma = ui::chroma_toggle(c.chroma)) c.chroma = *chroma;
     }
     ui::divider();
     // Supersample (glasir.ini video.scale_to): the scaling makes a size of its
@@ -1594,6 +1597,8 @@ void save(const std::wstring &path, const Choice &c, const Choice &o, bool nr_gp
         v.push_back({L"video", L"scaling_quality", scaling_quality_name(c.scaling_quality)});
     if (c.scale_to != o.scale_to) v.push_back({L"video", L"scale_to", scale_to_name(c.scale_to)});
     if (c.sharpen != o.sharpen) v.push_back({L"video", L"sharpen", sharpen_name(c.sharpen)});
+    if (c.chroma != o.chroma)
+        v.push_back({L"video", L"chroma", std::wstring(chroma_name<wchar_t>(c.chroma))});
     if (c.antialiasing != o.antialiasing)
         v.push_back({L"video", L"antialiasing", std::wstring(aa_name<wchar_t>(c.antialiasing))});
     if (c.sharpen_method != o.sharpen_method)
@@ -1656,6 +1661,7 @@ Choice from(const Settings &s) {
     c.scale_to = s.scale_to;
     c.sharpen = s.sharpen;
     c.antialiasing = s.antialiasing;
+    c.chroma = s.chroma;
     c.sharpen_method = int(s.sharpen_method);
     c.low_latency = s.low_latency;
     return c;

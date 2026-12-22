@@ -32,6 +32,7 @@
 // and found at run time: elsewhere the menu says what runs instead.
 #pragma once
 #include "../common/antialiasing.h"
+#include "../common/chroma.h"
 #include <windows.h>
 
 #include <atomic>
@@ -83,6 +84,7 @@ struct Config {
     Scaling scaling = Scaling::Mpv;
     int scale_to = 0;              // Supersample's height, 0 = the screen
     int sharpen = 0;               // 0 off .. 3 high
+    Chroma chroma = Chroma::Linear;
     AntiAliasing antialiasing = AntiAliasing::Off;
     int sharpen_method = 0;        // [video] sharpen_method: 0 rcas, 1 nis, 2 adaptive, 3 luma, 4 finesharp
     int scaling_quality = 1;       // NVIDIA SR's: 0 low, 1 medium, 2 high, 3 ultra

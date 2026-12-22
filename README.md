@@ -209,6 +209,19 @@ DLSS 5. Pick how under **Scaling**:
 
 - **Sharpen** (Off, Low, Medium, High): sharpens the picture on any GPU for
   next to no GPU time. High also brings up a game's grain.
+- **Enhanced Chroma Reconstruction** (native engine, off by default) uses
+  brightness and colour edges to refine subsampled colour before RGB conversion,
+  anti-aliasing and scaling. On strong colour transitions it checks a 3×3
+  neighbourhood for agreement between brightness and colour before using
+  brightness to recover additional detail. On weak colour transitions it fades
+  back to linear interpolation to limit noise amplification. It applies to NV12 and P010 (4:2:0) and YUY2
+  and UYVY (4:2:2). Switch it off in **Graphics** or **Tab → Frame gen & scaling**
+  to use linear interpolation. In `[video]`, `chroma = hybrid` enables the
+  feature and `chroma = linear` disables it. This is Glasir's own shader, using
+  bounded Catmull-Rom interpolation, directional colour interpolation and a
+  local least-squares luma/chroma fit. It can help coloured text and diagonal
+  edges, but may change fine colour texture or shimmer on some noisy input.
+  Both modes use the same left chroma siting.
 - **Anti-Aliasing** (native engine, off by default) applies FXAA 3.11 or SMAA 1x High
   at capture resolution before scaling. In **Graphics** or **Tab → Frame
   gen & scaling**, switch between **Off**, **FXAA** and **SMAA 1x**. At 1:1, leave

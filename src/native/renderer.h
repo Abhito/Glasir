@@ -54,6 +54,7 @@
 // once too often at exit in 0.4.0.
 #pragma once
 #include "../common/antialiasing.h"
+#include "../common/chroma.h"
 #include <windows.h>
 
 #include <atomic>
@@ -106,6 +107,7 @@ struct RenderSettings {
     int peak_nits = 1000;
     UINT64 output_check = 0;  // changed: ask the display about HDR again (Windows HDR may have been switched)
     float paper_white = 203.0f;
+    Chroma chroma = Chroma::Linear;
     AntiAliasing antialiasing = AntiAliasing::Off;
     ScalerConfig scaler;
     // NVIDIA's scaling (video.scaling = vsr | nvidia) and RTX Video HDR (SDR

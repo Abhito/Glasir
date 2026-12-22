@@ -10,6 +10,7 @@
 
 #include "ui_style.h"
 #include "ui_widgets.h"
+#include "chroma_ui.h"
 
 namespace glasir::native {
 namespace {
@@ -465,6 +466,7 @@ void tab_frames(const MenuModel &m, MenuChanges &c) {
         {"Leave edges unchanged.", "FXAA 3.11 Quality at capture resolution. Smooths fewer edges in HDR (PQ) than in SDR.",
          "SMAA 1x High at capture resolution. Uses a lower edge threshold in HDR (PQ) for medium-contrast edges."});
     if (aa >= 0) c.antialiasing = AntiAliasing(aa);
+    c.chroma = ui::chroma_toggle(m.chroma);
     ui::divider();
     static constexpr int kLines[] = {1440, 2160, 4320};
     if (m.scale_to > 0) g_state.supersample_lines = m.scale_to;
