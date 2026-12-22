@@ -2,12 +2,16 @@
 // Inputs remain in their display encoding (SDR or PQ). All passes are 1:1.
 cbuffer Constants : register(b0) {
     float4 metrics; // 1/w, 1/h, w, h
+    float4 tuning; // edge threshold in display code values
 };
 Texture2D picture : register(t0);
 Texture2D auxiliary : register(t1);
 Texture2D searchTable : register(t2);
 
-#define SMAA_PRESET_HIGH
+#define SMAA_THRESHOLD tuning.x
+#define SMAA_MAX_SEARCH_STEPS 16
+#define SMAA_MAX_SEARCH_STEPS_DIAG 8
+#define SMAA_CORNER_ROUNDING 25
 // Explicit static sampler slots even when FXC optimizes one sampler away.
 #define SMAA_CUSTOM_SL
 SamplerState LinearSampler : register(s0);

@@ -463,7 +463,7 @@ void tab_frames(const MenuModel &m, MenuChanges &c) {
         "Anti-Aliasing", {"Off", "FXAA", "SMAA 1x"}, int(m.antialiasing), column(),
         "Smooths jagged edges before scaling, even at 1:1. May soften game text.",
         {"Leave edges unchanged.", "FXAA 3.11 Quality at capture resolution. Smooths fewer edges in HDR (PQ) than in SDR.",
-         "SMAA 1x High at capture resolution. May miss medium-contrast edges in HDR (PQ)."});
+         "SMAA 1x High at capture resolution. Uses a lower edge threshold in HDR (PQ) for medium-contrast edges."});
     if (aa >= 0) c.antialiasing = AntiAliasing(aa);
     ui::divider();
     static constexpr int kLines[] = {1440, 2160, 4320};

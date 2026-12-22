@@ -213,9 +213,9 @@ DLSS 5. Pick how under **Scaling**:
   at capture resolution before scaling. In **Graphics** or **Tab → Frame
   gen & scaling**, switch between **Off**, **FXAA** and **SMAA 1x**. At 1:1, leave
   Supersample off and compare diagonal lines and game text. Both can
-  soften game text. Both use SDR thresholds in HDR (PQ), so they may
-  miss medium-contrast edges. SMAA compares encoded colour values
-  with the High preset's 0.1 threshold, without converting PQ to SDR.
+  soften game text. FXAA can miss medium-contrast edges in HDR (PQ).
+  SMAA compares encoded colour values using High with a threshold of 0.10
+  in SDR and 0.06 in PQ, improving sensitivity to intermediate contrasts.
   Glasir draws its own menu and HUD afterwards.
   In `glasir.ini`, set `antialiasing = off`, `fxaa` or `smaa` under `[video]`.
 - **Supersample** (off by default): scales to 1440p, 4K or 8K first, then

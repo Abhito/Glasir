@@ -259,7 +259,8 @@ FrameDesc D3D12Scaler::antialias(const StageFrame &f, AntiAliasing mode) {
     if (!in || mode == AntiAliasing::Off) return in;
     auto &gpu = *f.gpu;
     const UINT w = in.width, h = in.height;
-    const float k[kConstants] = {1.0f / float(w), 1.0f / float(h), float(w), float(h)};
+    const float k[kConstants] = {1.0f / float(w), 1.0f / float(h), float(w), float(h),
+                                 in.encoding == Encoding::Pq ? 0.06f : 0.1f};
     // Cache optional pipeline failures until the device is recreated.
     auto prepare = [&](auto &pso, const auto &shader, DXGI_FORMAT format) {
         std::string why;
