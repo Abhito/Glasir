@@ -39,7 +39,7 @@ scaling   Lanczos, FSR 1, Sharpen (RCAS) and Supersample (scale_to), switched
           while playing, on a still 640x360 pattern in a 1280x720 window, SDR
           and P010 HDR10: valid pictures, Lanczos as PIL's, each as sharp as
           it should be against bilinear
-aa        FXAA at 1:1 and scaled, SDR and HDR, then back to Off
+aa        FXAA and SMAA at 1:1 and scaled, SDR and HDR, then back to Off
 sharpen   the five sharpeners (video.sharpen_method: rcas, nis, adaptive,
           luma, finesharp; script-message glasir-sharpen-method) at Low,
           Medium and High on a still textured picture that Lanczos scales
@@ -700,6 +700,39 @@ def check_scaling(_):
 SHARPENERS = ('rcas', 'nis', 'adaptive', 'luma', 'finesharp')
 
 
+def check_smaa_pq():
+    # A moderate-contrast diagonal mastered to PQ. High's SDR threshold
+    # misses this edge. The flat bands must remain unchanged.
+    size = '1280x720'
+    pattern = ("nullsrc=size=1280x720:rate=30,geq=lum='if(gt(Y,H/4+X*H/(2*W)),128,93)':"
+               "cb=128:cr=128,loop=loop=-1:size=1:start=0")
+    r = Run('p010', size=size, sets=['video.mode=hdr', 'framegen.enabled=0'],
+            source=pattern, vf=HDR10_MASTER, env={'GLASIR_D3D12_DEBUG': '1'})
+    try:
+        time.sleep(1.5)
+        r.ipc('set_property', 'geometry', size)
+        time.sleep(1.5)
+        base = take_screenshot(r)
+        r.ipc('script-message', 'glasir-antialiasing', 'smaa')
+        changed = wait_for(r, 'antialiasing', 'smaa')
+        time.sleep(0.6)
+        shot = take_screenshot(r)
+        good = changed and base is not None and shot is not None and base.shape == shot.shape == (720, 1280, 3)
+        if good:
+            margin = 144
+            before = sharpness(base[margin:-margin])
+            after = sharpness(shot[margin:-margin])
+            delta = np.abs(shot - base)
+            flat = max(delta[:margin].max(), delta[-margin:].max())
+            good = 0 < after < before and flat == 0
+            print(f'  hdr medium contrast SMAA: diagonal {before:.4f} -> {after:.4f}, flat max {flat:.1f}')
+        errors = r.ipc.user('d3d12-errors')
+    finally:
+        code = r.finish()
+    print(f'  hdr medium contrast: D3D12 errors {errors}, exit {code}')
+    return good and errors == 0 and clean_exit(code)
+
+
 def check_aa(_):
     # A shallow diagonal crosses the middle half. The outer fifths are flat
     # even after scaling, so a global brightness change must fail this test.
@@ -718,7 +751,8 @@ def check_aa(_):
             time.sleep(1.5)
             base = take_screenshot(r)
             good = base is not None and base.shape[:2] == (720, 1280) and r.ipc.user('antialiasing') == 'off'
-            for mode in ('fxaa', 'off'):
+            fxaa = None
+            for mode in ('fxaa', 'smaa', 'off'):
                 r.ipc('script-message', 'glasir-antialiasing', mode)
                 changed = wait_for(r, 'antialiasing', mode)
                 time.sleep(0.6)
@@ -735,14 +769,18 @@ def check_aa(_):
                     before = sharpness(base[margin:-margin])
                     after = sharpness(shot[margin:-margin])
                     flat = max(delta[:margin].max(), delta[-margin:].max())
-                    print(f'  {kind} {size} FXAA: diagonal {before:.4f} -> {after:.4f}, flat max {flat:.1f}')
+                    print(f'  {kind} {size} {mode.upper()}: diagonal {before:.4f} -> {after:.4f}, flat max {flat:.1f}')
                     good = good and 0 < after < before and flat == 0
+                    if mode == 'fxaa':
+                        fxaa = shot
+                    else:
+                        good = good and fxaa is not None and not np.array_equal(shot, fxaa)
             errors = r.ipc.user('d3d12-errors')
             code = r.finish()
             good = good and errors == 0 and clean_exit(code)
             print(f'  {kind} {size}: D3D12 errors {errors}, exit {code}: {"ok" if good else "FAIL"}')
             ok = ok and good
-    return ok
+    return check_smaa_pq() and ok
 
 
 def check_sharpen(_):

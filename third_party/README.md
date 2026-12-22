@@ -12,10 +12,15 @@ licence. Binaries never go in the repo; Glasir downloads them on the user's PC (
 | `artcnn/` | ArtCNN `C4F16` mpv shader (`video.scaling = cnn`), installed to `engine\portable_config\shaders` | Artoriuz/ArtCNN tag `v1.6.2` (commit `f606e1f0ba7e`), `GLSL/ArtCNN_C4F16.glsl`, `LICENSE` | MIT, `artcnn/LICENSE` |
 | `anime4k/` | Anime4K v4 mpv shaders, mode A (`video.scaling = anime4k`), installed to `engine\portable_config\shaders` | bloc97/Anime4K tag `v4.0.1` (commit `4029bf701eca`), `glsl/Restore/` and `glsl/Upscale/`, `LICENSE` | MIT, `anime4k/LICENSE` (the two AutoDownscalePre files: the Unlicense, text at their top) |
 | `fxaa/` | FXAA 3.11 Quality shader for the native renderer | NVIDIA Graphics Samples SDK v3.00, NVIDIA GameWorks `NVIDIAGameWorks/GraphicsSamples` ([FXAA3_11.h mirror](https://github.com/lyntel/GraphicsSamples/blob/3d30817ebeeade64fe6a4fc3aa1fe4265c29b6fd/samples/es3-kepler/FXAA/FXAA3_11.h)) | BSD-3-Clause, notice in the header |
+| `smaa/` | SMAA 1x shader and area and search textures | [iryoku/smaa at 71c806a838bd](https://github.com/iryoku/smaa/tree/71c806a838bdd7d517df19192a20f0c61b3ca29d), `SMAA.hlsl` and `Textures/*.h` | MIT, `smaa/LICENSE.txt` |
 
 ## SHA-256
 
 ```
+1933bf43ce86ba71f7ed5f0fa94b148610c634dc3395b9bc67a817d51ee73af2  smaa/AreaTex.h
+2b848b67ba50ac40b53e11cf1ccdaee2a190ca83b4652cba695a5f1ce81f52ae  smaa/LICENSE.txt
+1fac315ab5f87b60083c9b8387af17f056204d3d1bf21500f2acc5b3e8c1a37a  smaa/SearchTex.h
+4db53d92ef0b45661f8450303589ffabce93c352cae4282a6f32dd2b80efbeb9  smaa/SMAA.hlsl
 ad82e2c292fa9ad91b8ad89dd5407f626766bcf3647b93556940353524b198c6  fxaa/FXAA3_11.h
 cf3cd150920ea310b4b1e2e4f11ab8d7221a9fc18755f4891a026563311b524c  reshade/include/reshade.hpp
 8d83ec8a620c48da7a20d975bd27b3345b24d3f0d5b78ae4c4fe633d61b804eb  reshade/include/reshade_api.hpp

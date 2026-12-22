@@ -21,6 +21,7 @@
 //
 // A picture already its rectangle's size, without Sharpen, goes by untouched.
 #pragma once
+#include "../common/antialiasing.h"
 #include "d3d12_util.h"
 #include "seams.h"
 
@@ -123,8 +124,8 @@ public:
     bool init(ID3D12Device *device, std::string &why) override;
     FrameDesc record(const StageFrame &f) override;
     // Called before either scaler, including when no resize is needed.
-    FrameDesc fxaa(const StageFrame &f);
-    void release_fxaa(Gpu &gpu);
+    FrameDesc antialias(const StageFrame &f, AntiAliasing mode);
+    void retire_unused_aa(Gpu &gpu, AntiAliasing mode);
     void release() override;
     // The end: the pipelines, heaps and the device go too (init() makes them again).
     void shutdown() override;
@@ -143,7 +144,10 @@ private:
         UINT rtv = 0;  // its slot in rtv_heap_
     };
     bool ensure(Target &t, UINT w, UINT h, DXGI_FORMAT format, Gpu &gpu);
-    FrameDesc pass(Gpu &gpu, ID3D12PipelineState *pso, const FrameDesc &in, Target &out, const float constants[12]);
+    bool lookup(Gpu &gpu, ComPtr<ID3D12Resource> &tex, UINT w, UINT h, DXGI_FORMAT format,
+                const unsigned char *data, UINT pitch);
+    FrameDesc pass(Gpu &gpu, ID3D12PipelineState *pso, const FrameDesc &in, Target &out,
+                   const float constants[12], ID3D12Resource *second = nullptr, ID3D12Resource *third = nullptr);
     FrameDesc lanczos(Gpu &gpu, const FrameDesc &in, UINT w, UINT h);
     FrameDesc sharpen(Gpu &gpu, const FrameDesc &in);
 
@@ -157,7 +161,10 @@ private:
     ComPtr<ID3D12DescriptorHeap> srv_heap_, rtv_heap_;
     UINT srv_size_ = 0, rtv_size_ = 0, srv_next_ = 0;
     Target mid_, easu_, lanczos_, sharp_, sharp_mid_;
-    Target fxaa_;
+    Target aa_, edges_, weights_;
+    ComPtr<ID3D12Resource> area_, search_;
+    ComPtr<ID3D12PipelineState> edges_pso_, weights_pso_, blend_pso_;
+    bool smaa_attempted_ = false;
     ComPtr<ID3D12PipelineState> fxaa_pso_;
     bool fxaa_attempted_ = false;
     std::vector<std::pair<ComPtr<ID3D12Resource>, UINT64>> retired_;  // freed once the GPU is past them
