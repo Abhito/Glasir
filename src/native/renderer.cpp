@@ -226,6 +226,7 @@ void Renderer::apply_settings(double now) {
     s_ = std::move(w);
     if (first) redraw_ = true;
     if (!first && old.chroma != s_.chroma) {
+        log(L"native: chroma {}", chroma_name<wchar_t>(s_.chroma));
         rerun_ = true;
         forget_all();
     }

@@ -556,7 +556,8 @@ int main() {
             Chroma ipc = Chroma::Linear;
             expect(parse_chroma<char>(chroma_name<char>(mode), ipc) && ipc == mode &&
                        save_settings(path, {{L"video", L"chroma", std::wstring(chroma_name<wchar_t>(mode))}}) &&
-                       load_settings(path, again, error) && again.chroma == mode && again.volume == 35,
+                       load_settings(path, again, error) && again.chroma == mode && again.volume == 35 &&
+                       again.antialiasing == AntiAliasing::Off,
                    "settings: chroma round-trips independently of audio and AA");
         }
         expect(!apply_override(again, L"video.chroma=invalid", error) && again.chroma == Chroma::Hybrid,

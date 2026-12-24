@@ -138,17 +138,20 @@ float footprint_luma(int2 q) {
     return value;
 }
 
-float2 guided_chroma(float2 p, float2 stepUV, float y, float2 linear_chroma) {
-    // Skip the fit on low-colour texture. Check both sides of a co-sited
-    // sample too, where the bilinear footprint alone may be a single column.
-    int2 center = int2(floor(p + 0.5));
-    float2 horizontal = chroma_at(center + int2(1,0), stepUV) - chroma_at(center - int2(1,0), stepUV);
-    float2 vertical = chroma_at(center + int2(0,1), stepUV) - chroma_at(center - int2(0,1), stepUV);
-    float contrast = max(dot(horizontal,horizontal), dot(vertical,vertical));
-    // Low chroma contrast is often capture noise or smooth colour.
-    // Keep the original interpolation there and fade in reconstruction.
-    float strength = smoothstep(0.0025, 0.012, contrast);
-    [branch] if (strength == 0) return linear_chroma;
+// Compare each centre with both neighbours. A narrow stroke can have
+// identical colours on the two outer samples and a different centre.
+float chroma_contrast(int2 center, float2 stepUV) {
+    float2 c = chroma_at(center, stepUV);
+    float contrast = 0;
+    [unroll] for (int k = -1; k <= 1; k += 2) {
+        float2 h = chroma_at(center + int2(k,0), stepUV) - c;
+        float2 v = chroma_at(center + int2(0,k), stepUV) - c;
+        contrast = max(contrast, max(dot(h,h), dot(v,v)));
+    }
+    return contrast;
+}
+
+float2 guided_chroma(float2 p, float2 stepUV, float y, int2 center, float contrast) {
     float2 fallback = edge_chroma(p, stepUV);
     int2 i = int2(floor(p));
     float2 f = frac(p);
@@ -185,15 +188,19 @@ float2 guided_chroma(float2 p, float2 stepUV, float y, float2 linear_chroma) {
         float sy = 0, syy = 0, scc = 0;
         float2 sc = 0, syc = 0, lower = 0, upper = 0;
         [unroll] for (int dy = -1; dy <= 1; ++dy)
-            [unroll] for (int dx = -1; dx <= 1; ++dx) {
+            // Blend the two 3x3 windows at a half column. Their shared
+            // samples have unit weight and the outer columns half weight.
+            [unroll] for (int dx = -1; dx <= 2; ++dx) {
+                float weight = dx == -1 ? 1 - f.x : dx == 2 ? f.x : 1;
+                if (weight == 0) continue;
                 int2 q = clamp(center + int2(dx,dy), int2(0,0), last);
                 float l = footprint_luma(q) - y;
                 float2 c = chroma_at(q,stepUV) - base;
-                sy += l;
-                sc += c;
-                syy += l*l;
-                scc += dot(c,c);
-                syc += l*c;
+                sy += weight * l;
+                sc += weight * c;
+                syy += weight * l*l;
+                scc += weight * dot(c,c);
+                syc += weight * l*c;
                 lower = min(lower,c);
                 upper = max(upper,c);
             }
@@ -206,7 +213,7 @@ float2 guided_chroma(float2 p, float2 stepUV, float y, float2 linear_chroma) {
         float2 correction = (sc - sy*cov/(vy+0.001))/9;
         base += trust * clamp(clamp(correction,lower,upper),-0.055,0.055);
     }
-    return lerp(linear_chroma, base, strength);
+    return base;
 }
 
 // Y and CbCr as 0-1 normalised samples (the code value / the format's maximum).
@@ -236,7 +243,15 @@ void sample_ycc(float2 uv, out float y, out float2 c) {
     float2 p = floor(px) * 0.5;
     p.y = format <= 1 ? p.y - 0.25 : floor(px.y);
     if (format > 1 && frac(p.x) == 0) return;
-    c = guided_chroma(p, stepUV, y, c);
+    // At horizontal half positions both chroma columns are equally close.
+    int2 center = int2(floor(p.x), floor(p.y + 0.5));
+    float contrast = chroma_contrast(center, stepUV);
+    if (frac(p.x) > 0)
+        contrast = max(contrast, chroma_contrast(center + int2(1,0), stepUV));
+    // Fade back to linear interpolation on weak colour transitions.
+    float strength = smoothstep(0.0025, 0.012, contrast);
+    [branch] if (strength > 0)
+        c = lerp(c, guided_chroma(p, stepUV, y, center, contrast), strength);
 }
 
 static const float m1 = 0.1593017578125, m2 = 78.84375, c1 = 0.8359375, c2 = 18.8515625, c3 = 18.6875;

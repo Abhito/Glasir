@@ -45,8 +45,8 @@ struct Settings {
     // from a larger one: supersampling). 0 = screen: the picture's place in
     // the window.
     int scale_to = 0;
-    // Anti-aliasing before scaling (native engine only).
     Chroma chroma = Chroma::Linear;
+    // Anti-aliasing before scaling (native engine only).
     AntiAliasing antialiasing = AntiAliasing::Off;
     // sharpen: FSR 1's sharpening pass (RCAS) on the picture as mpv shows
     // it, whatever scaled it (glasir_scaling.lua, glasir_rcas.glsl): 0 off,

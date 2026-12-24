@@ -568,6 +568,7 @@ std::string picture_line(const MenuModel &m) {
     char text[200];
     std::snprintf(text, sizeof(text), "%dx%d", m.video_w, m.video_h);
     std::string out = text;
+    if (m.chroma == Chroma::Hybrid) out += ", Enhanced Chroma";
     std::string by = m.scaling_way;
     if (m.sharpen > 0)
         by += std::string(by.empty() ? "" : ", ") + kSharpenMethods[std::clamp(m.sharpen_method, 0, 4)] + "Sharpen " +

@@ -1803,9 +1803,9 @@ int Engine::run(std::wstring &error) {
         widen(display_hdr_name(windows_hdr_)));
     static const wchar_t *const kScaling[] = {L"Lanczos", L"FSR 1", L"RTX VSR", L"FSR 1 (ArtCNN is classic only)",
                                               L"FSR 1 (Anime4K is classic only)", L"NVIDIA SR"};
-    log(L"native: stages {}: AA {}, scaling {}{}, Sharpen {} ({}), Supersample {}; enhancer {}; frame generation {} ({}x{}); "
+    log(L"native: stages {}: chroma {}, AA {}, scaling {}{}, Sharpen {} ({}), Supersample {}; enhancer {}; frame generation {} ({}x{}); "
         L"NVIDIA Reflex {}",
-        widen(stage_order_name(enhance_first_)), aa_name<wchar_t>(antialiasing_),
+        widen(stage_order_name(enhance_first_)), chroma_name<wchar_t>(chroma_), aa_name<wchar_t>(antialiasing_),
         kScaling[std::clamp(int(scaling_), 0, 5)],
         scaling_ == Scaling::Nvidia ? std::format(L" (quality {})", widen(scaling_quality_word(scaling_quality_)))
                                     : std::wstring(),

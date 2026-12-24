@@ -262,6 +262,8 @@ class Run:
             self.glasir.kill()
             code = None
         self.ffmpeg.kill()
+        # Windows may still hold the raw input open until ffmpeg exits.
+        self.ffmpeg.wait(timeout=5)
         return code
 
 
@@ -470,6 +472,50 @@ def check_colours(_):
     return ok
 
 
+def check_chroma_strokes():
+    # Reflect about an even luma column so the left-sited chroma grid
+    # maps onto itself. A plain flip of an even-width frame shifts it.
+    size = '1280x720'
+    y, x = np.indices((720, 1280))
+    stroke = (x == 640) | (x == 641)
+    luma = np.where(stroke, 80, 32).astype(np.uint8)
+    chroma = np.stack((np.where(stroke, 104, 128), np.where(stroke, 224, 128)), axis=-1)
+    pad = np.pad(chroma, ((0, 0), (1, 1), (0, 0)), mode='edge')
+    half = (pad[:, :-2:2] + 2 * pad[:, 1:-1:2] + pad[:, 2::2]) / 4
+    uv = np.rint((half[::2] + half[1::2]) / 2).reshape(360, 1280).astype(np.uint8)
+    shots = []
+    with tempfile.TemporaryDirectory() as tmp:
+        for mirrored in (False, True):
+            path = os.path.join(tmp, 'stroke.nv12')
+            # Reflect whole CbCr pairs, never individual bytes.
+            if mirrored:
+                image = np.roll(luma[:, ::-1], 1, axis=1)
+                pairs = np.roll(uv.reshape(360, 640, 2)[:, ::-1], 1, axis=1).reshape(360, 1280)
+            else:
+                image, pairs = luma, uv
+            np.vstack((image, pairs)).tofile(path)
+            r = Run(size=size, sets=['video.mode=sdr', 'framegen.enabled=0', 'video.chroma=hybrid'],
+                    inputs=['-stream_loop', '-1', '-f', 'rawvideo', '-pixel_format', 'nv12',
+                            '-video_size', size, '-framerate', '30', '-i', path],
+                    env={'GLASIR_D3D12_DEBUG': '1'})
+            try:
+                time.sleep(1.5)
+                r.ipc('set_property', 'geometry', size)
+                time.sleep(1.5)
+                shot = take_screenshot(r)
+                if shot is None or shot.shape != (720, 1280, 3) or r.ipc.user('d3d12-errors') != 0:
+                    return False
+                shots.append(np.roll(shot[:, ::-1], 1, axis=1) if mirrored else shot)
+            finally:
+                code = r.finish()
+            if not clean_exit(code):
+                return False
+    a, b = (shot[16:-16, 632:650] for shot in shots)
+    difference = np.abs(a - b).max()
+    print(f'  NV12 two-pixel stroke: mirror max {difference:.0f} RGB levels')
+    return difference <= 6
+
+
 def check_chroma(_):
     # Reference is full-resolution BT.709 Y'CbCr. Subsample to the existing
     # left-sited chroma grid with a 1:2:1 horizontal filter and, for 4:2:0,
@@ -535,7 +581,7 @@ def check_chroma(_):
             print(f'  {fmt}: RGB MAE {before:.3f} -> {after:.3f}, neutral {neutral}, '
                   f'linear restored {reset}, D3D12 errors {errors}: {"ok" if good else "FAIL"}')
             ok = ok and good
-    return ok
+    return check_chroma_strokes() and ok
 
 
 def check_overlay(_):
