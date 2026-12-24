@@ -730,9 +730,11 @@ int main() {
                    !apply_override(s, L"video.antialiasing=unknown", error) && s.antialiasing == AntiAliasing::Fxaa &&
                    aa_name<wchar_t>(s.antialiasing) == L"fxaa" &&
                    apply_override(s, L"video.antialiasing=SMAA", error) && s.antialiasing == AntiAliasing::Smaa &&
-                   aa_name<char>(s.antialiasing) == "smaa" && apply_override(s, L"video.antialiasing=off", error) &&
+                   aa_name<char>(s.antialiasing) == "smaa" &&
+                   apply_override(s, L"video.antialiasing=DLAA", error) && s.antialiasing == AntiAliasing::Dlaa &&
+                   aa_name<char>(s.antialiasing) == "dlaa" && apply_override(s, L"video.antialiasing=off", error) &&
                    s.antialiasing == AntiAliasing::Off,
-               "video.antialiasing: default off, FXAA, invalid leaves selection unchanged, SMAA, off");
+               "video.antialiasing: default off, FXAA, invalid leaves selection unchanged, SMAA, DLAA, off");
         expect(s.sharpen == 0 && std::wstring(sharpen_name(s.sharpen)) == L"off" &&
                    apply_override(s, L"video.sharpen=Medium", error) && s.sharpen == 2 &&
                    std::wstring(sharpen_name(s.sharpen)) == L"medium" && apply_override(s, L"video.sharpen=high", error) &&

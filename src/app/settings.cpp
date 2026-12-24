@@ -154,7 +154,7 @@ bool apply(Settings &s, const std::wstring &section, const std::wstring &key, co
     } else if (name == L"video.chroma") {
         if (!parse_chroma<wchar_t>(lower(value), s.chroma)) return bad(L"linear or hybrid");
     } else if (name == L"video.antialiasing") {
-        if (!parse_aa<wchar_t>(lower(value), s.antialiasing)) return bad(L"off, fxaa or smaa");
+        if (!parse_aa<wchar_t>(lower(value), s.antialiasing)) return bad(L"off, fxaa, smaa or dlaa");
     } else if (name == L"video.sharpen_method") {
         const std::wstring l = lower(value);
         if (l == L"rcas") s.sharpen_method = Settings::SharpenMethod::Rcas;
@@ -447,7 +447,7 @@ scale_to = screen
 ; scaling = nvidia it sharpens the capture, before NVIDIA's model scales it. The menu (Tab) switches it
 ; while playing.
 sharpen = off
-; Native engine only. Smooth edges before scaling, even at 1:1. off, fxaa or smaa.
+; Native engine only. Smooth edges before scaling, even at 1:1. off, fxaa, smaa or dlaa.
 antialiasing = off
 ; Native only. linear (default) or hybrid (enhanced reconstruction).
 chroma = linear
