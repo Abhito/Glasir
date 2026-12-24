@@ -15,6 +15,14 @@ foreach(_item IN ITEMS
         "present.hlsl|ps_5_0|PSConvert|g_native_convert_ps|native_convert_ps.h"
         "present.hlsl|ps_5_0|PSPresent|g_native_present_ps|native_present_ps.h"
         "antialiasing.hlsl|ps_5_0|PSFxaa|g_native_fxaa_ps|native_fxaa_ps.h"
+        "dlaa.hlsl|ps_5_0|PSMotionLuma|g_temporal_luma_ps|temporal_luma_ps.h"
+        "dlaa.hlsl|ps_5_0|PSMotionCut|g_temporal_cut_ps|temporal_cut_ps.h"
+        "dlaa.hlsl|ps_5_0|PSRefineMotion|g_temporal_refine_ps|temporal_refine_ps.h"
+        "dlaa.hlsl|ps_5_0|PSBlockMotion|g_temporal_motion_ps|temporal_motion_ps.h"
+        "dlaa.hlsl|ps_5_0|PSDlaaVectors|g_dlaa_vectors_ps|dlaa_vectors_ps.h"
+        "dlaa.hlsl|ps_5_0|PSDlaaDepth|g_dlaa_depth_ps|dlaa_depth_ps.h"
+        "dlaa.hlsl|ps_5_0|PSDlaaColor|g_dlaa_color_ps|dlaa_color_ps.h"
+        "dlaa.hlsl|ps_5_0|PSDlaaResolve|g_dlaa_resolve_ps|dlaa_resolve_ps.h"
         "smaa.hlsl|ps_5_0|PSEdges|g_native_smaa_edges_ps|native_smaa_edges_ps.h"
         "smaa.hlsl|ps_5_0|PSWeights|g_native_smaa_weights_ps|native_smaa_weights_ps.h"
         "smaa.hlsl|ps_5_0|PSBlend|g_native_smaa_blend_ps|native_smaa_blend_ps.h"
@@ -64,6 +72,7 @@ add_custom_target(glasir_native_shaders DEPENDS ${_headers})
 
 add_library(glasir_native STATIC
     d3d11_island.cpp
+    dlaa.cpp
     dlss5_stage.cpp
     engine.cpp
     fg_interp_stage.cpp

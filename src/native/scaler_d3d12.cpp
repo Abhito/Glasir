@@ -16,6 +16,14 @@
 #include "native_fine_repair_ps.h"
 #include "native_finesharp_ps.h"
 #include "native_fxaa_ps.h"
+#include "temporal_luma_ps.h"
+#include "temporal_cut_ps.h"
+#include "temporal_motion_ps.h"
+#include "temporal_refine_ps.h"
+#include "dlaa_color_ps.h"
+#include "dlaa_depth_ps.h"
+#include "dlaa_vectors_ps.h"
+#include "dlaa_resolve_ps.h"
 #include "native_lanczos_ps.h"
 #include "native_luma_ps.h"
 #include "native_nis_ps.h"
@@ -34,8 +42,8 @@ constexpr DXGI_FORMAT kMidFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;  // across, b
 // 16-bit float's rounding is not) and what the second pass needs in alpha.
 constexpr DXGI_FORMAT kSharpMidFormat = DXGI_FORMAT_R16G16B16A16_UNORM;
 static_assert(sizeof(areaTexBytes) == AREATEX_SIZE && sizeof(searchTexBytes) == SEARCHTEX_SIZE);
-constexpr UINT kInputs = 3;  // SMAA weights read edges and two lookup tables.
-constexpr UINT kViews = 48 * kInputs;  // ring of 48 passes, up to eight per frame
+constexpr UINT kInputs = 4;  // DLAA resolve: picture, neural output, block motion and previous luma
+constexpr UINT kViews = 96 * kInputs;  // ring, including up to eight AA passes per frame
 constexpr UINT kConstants = 12;  // scale.hlsl's Constants
 
 }  // namespace
@@ -78,7 +86,7 @@ bool D3D12Scaler::init(ID3D12Device *device, std::string &why) {
         return false;
     D3D12_DESCRIPTOR_HEAP_DESC sd{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kViews,
                                   D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
-    D3D12_DESCRIPTOR_HEAP_DESC rtd{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 8, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+    D3D12_DESCRIPTOR_HEAP_DESC rtd{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 16, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
     if (FAILED(device->CreateDescriptorHeap(&sd, IID_PPV_ARGS(&srv_heap_))) ||
         FAILED(device->CreateDescriptorHeap(&rtd, IID_PPV_ARGS(&rtv_heap_)))) {
         why = "descriptor heaps";
@@ -94,11 +102,24 @@ bool D3D12Scaler::init(ID3D12Device *device, std::string &why) {
     aa_.rtv = 5;
     edges_.rtv = 6;
     weights_.rtv = 7;
+    luma_history_[0].rtv = 8;
+    luma_history_[1].rtv = 9;
+    motion_.rtv = 10;
+    cut_.rtv = 11;
+    dl_color_.rtv = 12;
+    dl_depth_.rtv = 13;
+    dl_vectors_.rtv = 14;
+    proposals_.rtv = 15;
     return true;
 }
 
 void D3D12Scaler::release() {
-    for (Target *t : {&mid_, &easu_, &lanczos_, &sharp_, &sharp_mid_, &aa_, &edges_, &weights_}) {
+    dlaa_.release();
+    forget();
+    last_temporal_ = {};
+    for (Target *t : {&mid_, &easu_, &lanczos_, &sharp_, &sharp_mid_, &aa_, &edges_, &weights_,
+                      &luma_history_[0], &luma_history_[1], &proposals_, &motion_, &cut_,
+                      &dl_color_, &dl_depth_, &dl_vectors_}) {
         t->tex.Reset();
         t->w = t->h = 0;
     }
@@ -124,6 +145,14 @@ void D3D12Scaler::shutdown() {
     smaa_attempted_ = false;
     area_.Reset();
     search_.Reset();
+    temporal_luma_.Reset();
+    temporal_cut_.Reset();
+    temporal_motion_.Reset();
+    temporal_refine_.Reset();
+    dl_vectors_ps_.Reset();
+    dl_depth_ps_.Reset();
+    dl_color_ps_.Reset();
+    dl_resolve_ps_.Reset();
     fxaa_pso_.Reset();
     fxaa_attempted_ = false;
     rs_.Reset();
@@ -152,7 +181,8 @@ bool D3D12Scaler::ensure(Target &t, UINT w, UINT h, DXGI_FORMAT format, Gpu &gpu
 }
 
 FrameDesc D3D12Scaler::pass(Gpu &gpu, ID3D12PipelineState *pso, const FrameDesc &in, Target &out,
-                            const float constants[12], ID3D12Resource *second, ID3D12Resource *third) {
+                            const float constants[12], ID3D12Resource *second, ID3D12Resource *third,
+                            ID3D12Resource *fourth) {
     ID3D12GraphicsCommandList *l = gpu.list();
     ID3D12DescriptorHeap *heaps[] = {srv_heap_.Get()};
     l->SetDescriptorHeaps(1, heaps);
@@ -168,7 +198,7 @@ FrameDesc D3D12Scaler::pass(Gpu &gpu, ID3D12PipelineState *pso, const FrameDesc 
     v.Texture2D.MipLevels = 1;
     v.Format = in.format;
     device_->CreateShaderResourceView(in.resource, &v, cpu);
-    for (auto *resource : {second, third}) {
+    for (auto *resource : {second, third, fourth}) {
         cpu.ptr += srv_size_;
         v.Format = resource ? resource->GetDesc().Format : in.format;
         device_->CreateShaderResourceView(resource, &v, cpu);
@@ -247,16 +277,90 @@ bool D3D12Scaler::lookup(Gpu &gpu, ComPtr<ID3D12Resource> &tex, UINT w, UINT h, 
 }
 
 void D3D12Scaler::retire_unused_aa(Gpu &gpu, AntiAliasing mode) {
+    if (mode != AntiAliasing::Dlaa) {
+        if (dlaa_.allocated()) gpu.flush();
+        dlaa_.release();
+        forget();
+        last_temporal_ = {};
+        for (Target *t : {&luma_history_[0], &luma_history_[1], &proposals_, &motion_, &cut_,
+                          &dl_color_, &dl_depth_, &dl_vectors_})
+            if (t->tex) retired_.emplace_back(std::move(t->tex), gpu.next_fence_value());
+    }
     if (mode == AntiAliasing::Smaa) return;
     for (Target *t : {&edges_, &weights_, &aa_}) {
-        if (t == &aa_ && mode == AntiAliasing::Fxaa) continue;
+        if (t == &aa_ && mode != AntiAliasing::Off) continue;
         if (t->tex) retired_.emplace_back(std::move(t->tex), gpu.next_fence_value());
     }
+}
+
+FrameDesc D3D12Scaler::dlaa(const StageFrame &f) {
+    const auto &in = f.input;
+    Gpu &gpu = *f.gpu;
+    const UINT w = in.width, h = in.height;
+    const UINT lw = (w + 1) / 2, lh = (h + 1) / 2, bw = (w + 7) / 8, bh = (h + 7) / 8;
+    if (!f.follows || last_temporal_.width != w || last_temporal_.height != h ||
+        last_temporal_.encoding != in.encoding) forget();
+    // A keepalive must not advance NGX history.
+    if (!f.is_new_frame && temporal_valid_) return last_temporal_;
+    auto ready = [&](ComPtr<ID3D12PipelineState> &pso, const auto &shader, DXGI_FORMAT format) {
+        std::string why;
+        return pso || d3d12::fullscreen_pso(device_.Get(), rs_.Get(), g_native_scale_vs, sizeof(g_native_scale_vs),
+                                            shader, sizeof(shader), format, pso, why);
+    };
+    constexpr auto luma = DXGI_FORMAT_R8_UNORM;
+    constexpr auto vectors = DXGI_FORMAT_R16G16_FLOAT;
+    constexpr auto depth = DXGI_FORMAT_R32_FLOAT;
+    if (in.encoding != Encoding::Sdr || !dlaa_.prepare(gpu, w, h) ||
+        !ready(dl_color_ps_, g_dlaa_color_ps, kMidFormat) ||
+        !ready(dl_vectors_ps_, g_dlaa_vectors_ps, vectors) ||
+        !ready(dl_depth_ps_, g_dlaa_depth_ps, depth) ||
+        !ready(dl_resolve_ps_, g_dlaa_resolve_ps, kOutFormat) ||
+        !ensure(dl_color_, w, h, kMidFormat, gpu) || !ensure(dl_vectors_, w, h, vectors, gpu) ||
+        !ensure(dl_depth_, w, h, depth, gpu)) {
+        forget();
+        return in;
+    }
+    if (!ready(temporal_luma_, g_temporal_luma_ps, luma) ||
+        !ready(temporal_cut_, g_temporal_cut_ps, luma) ||
+        !ready(temporal_motion_, g_temporal_motion_ps, kMidFormat) ||
+        !ready(temporal_refine_, g_temporal_refine_ps, kMidFormat) ||
+        !ensure(aa_, w, h, kOutFormat, gpu) ||
+        !ensure(luma_history_[0], lw, lh, luma, gpu) || !ensure(luma_history_[1], lw, lh, luma, gpu) ||
+        !ensure(cut_, 1, 1, luma, gpu) || !ensure(proposals_, bw, bh, kMidFormat, gpu) ||
+        !ensure(motion_, bw, bh, kMidFormat, gpu)) {
+        forget();
+        return in;
+    }
+    const UINT cur = temporal_slot_, prev = cur ^ 1;
+    const float k[kConstants] = {1.f / w, 1.f / h, float(w), float(h), 1.f / lw, 1.f / lh,
+                                 1.f / bw, 1.f / bh, temporal_valid_ ? 1.f : 0.f, 1.f / w, 1.f / h};
+    auto level = pass(gpu, temporal_luma_.Get(), in, luma_history_[cur], k);
+    if (temporal_valid_) {
+        auto *prior = luma_history_[prev].tex.Get();
+        pass(gpu, temporal_cut_.Get(), level, cut_, k, prior);
+        pass(gpu, temporal_motion_.Get(), level, proposals_, k, prior, cut_.tex.Get());
+        pass(gpu, temporal_refine_.Get(), level, motion_, k, prior, proposals_.tex.Get(), cut_.tex.Get());
+    }
+    if (!temporal_valid_) pass(gpu, dl_depth_ps_.Get(), in, dl_depth_, k);
+    auto *flow = temporal_valid_ ? motion_.tex.Get() : nullptr;
+    auto *prior = temporal_valid_ ? luma_history_[prev].tex.Get() : nullptr;
+    pass(gpu, dl_vectors_ps_.Get(), in, dl_vectors_, k, nullptr, flow, prior);
+    pass(gpu, dl_color_ps_.Get(), in, dl_color_, k);
+    auto *result = dlaa_.evaluate(f, dl_color_.tex.Get(), dl_vectors_.tex.Get(), dl_depth_.tex.Get(), !temporal_valid_);
+    if (!result) {
+        forget();
+        return in;
+    }
+    last_temporal_ = pass(gpu, dl_resolve_ps_.Get(), in, aa_, k, result, flow, prior);
+    temporal_valid_ = true;
+    temporal_slot_ = prev;
+    return last_temporal_;
 }
 
 FrameDesc D3D12Scaler::antialias(const StageFrame &f, AntiAliasing mode) {
     const auto &in = f.input;
     if (!in || mode == AntiAliasing::Off) return in;
+    if (mode == AntiAliasing::Dlaa) return dlaa(f);
     auto &gpu = *f.gpu;
     const UINT w = in.width, h = in.height;
     const float k[kConstants] = {1.0f / float(w), 1.0f / float(h), float(w), float(h),

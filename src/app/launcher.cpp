@@ -541,10 +541,11 @@ bool scaling_rows(Choice &c, const Found *f, bool sr_installed) {
     }
     if (c.native) {
         const int aa = ui::choice(
-            "Anti-Aliasing", {"Off", "FXAA", "SMAA 1x"}, int(c.antialiasing), column(),
+            "Anti-Aliasing", {"Off", "FXAA", "SMAA 1x", "DLAA"}, int(c.antialiasing), column(),
             "Smooths jagged edges before scaling, even at 1:1. May soften game text.",
             {"Leave edges unchanged.", "FXAA 3.11 Quality at capture resolution. Smooths fewer edges in HDR (PQ) than in SDR.",
-             "SMAA 1x High at capture resolution. Uses a lower edge threshold in HDR (PQ) for medium-contrast edges."});
+             "SMAA 1x High at capture resolution. Uses a lower edge threshold in HDR (PQ) for medium-contrast edges.",
+             "NVIDIA DLAA. SDR only. Requires RTX and the optional DLSS runtime. Estimated motion can leave trails."});
         if (aa >= 0) c.antialiasing = AntiAliasing(aa);
         if (auto chroma = ui::chroma_toggle(c.chroma)) c.chroma = *chroma;
     }

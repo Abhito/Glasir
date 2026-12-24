@@ -23,6 +23,7 @@
 #pragma once
 #include "../common/antialiasing.h"
 #include "d3d12_util.h"
+#include "dlaa.h"
 #include "seams.h"
 
 #include <algorithm>
@@ -124,6 +125,7 @@ public:
     bool init(ID3D12Device *device, std::string &why) override;
     FrameDesc record(const StageFrame &f) override;
     // Called before either scaler, including when no resize is needed.
+    void forget() override { temporal_valid_ = false; }
     FrameDesc antialias(const StageFrame &f, AntiAliasing mode);
     void retire_unused_aa(Gpu &gpu, AntiAliasing mode);
     void release() override;
@@ -147,7 +149,9 @@ private:
     bool lookup(Gpu &gpu, ComPtr<ID3D12Resource> &tex, UINT w, UINT h, DXGI_FORMAT format,
                 const unsigned char *data, UINT pitch);
     FrameDesc pass(Gpu &gpu, ID3D12PipelineState *pso, const FrameDesc &in, Target &out,
-                   const float constants[12], ID3D12Resource *second = nullptr, ID3D12Resource *third = nullptr);
+                   const float constants[12], ID3D12Resource *second = nullptr, ID3D12Resource *third = nullptr,
+                   ID3D12Resource *fourth = nullptr);
+    FrameDesc dlaa(const StageFrame &f);
     FrameDesc lanczos(Gpu &gpu, const FrameDesc &in, UINT w, UINT h);
     FrameDesc sharpen(Gpu &gpu, const FrameDesc &in);
 
@@ -162,6 +166,13 @@ private:
     UINT srv_size_ = 0, rtv_size_ = 0, srv_next_ = 0;
     Target mid_, easu_, lanczos_, sharp_, sharp_mid_;
     Target aa_, edges_, weights_;
+    Dlaa dlaa_;
+    Target luma_history_[2], proposals_, motion_, cut_, dl_vectors_, dl_depth_, dl_color_;
+    ComPtr<ID3D12PipelineState> temporal_luma_, temporal_cut_, temporal_motion_, temporal_refine_;
+    ComPtr<ID3D12PipelineState> dl_vectors_ps_, dl_depth_ps_, dl_color_ps_, dl_resolve_ps_;
+    UINT temporal_slot_ = 0;
+    bool temporal_valid_ = false;
+    FrameDesc last_temporal_;
     ComPtr<ID3D12Resource> area_, search_;
     ComPtr<ID3D12PipelineState> edges_pso_, weights_pso_, blend_pso_;
     bool smaa_attempted_ = false;

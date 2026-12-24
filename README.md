@@ -214,15 +214,18 @@ DLSS 5. Pick how under **Scaling**:
   change fine colour texture or shimmer on noisy input. Switch it in
   **Graphics** or **Tab → Frame gen & scaling**, or set `chroma = hybrid` or
   `linear` in `[video]`.
-- **Anti-Aliasing** (native engine, off by default) applies FXAA 3.11 or SMAA 1x High
+- **Anti-Aliasing** (native engine, off by default) applies FXAA 3.11, SMAA 1x High or NVIDIA DLAA
   at capture resolution before scaling. In **Graphics** or **Tab → Frame
-  gen & scaling**, switch between **Off**, **FXAA** and **SMAA 1x**. At 1:1, leave
+  gen & scaling**, switch between **Off**, **FXAA**, **SMAA 1x** and **DLAA**. At 1:1, leave
   Supersample off and compare diagonal lines and game text. Both can
   soften game text. FXAA can miss medium-contrast edges in HDR (PQ).
   SMAA compares encoded colour values using High with a threshold of 0.10
   in SDR and 0.06 in PQ, improving sensitivity to intermediate contrasts.
   Glasir draws its own menu and HUD afterwards.
-  In `glasir.ini`, set `antialiasing = off`, `fxaa` or `smaa` under `[video]`.
+  In `glasir.ini`, set `antialiasing = off`, `fxaa`, `smaa` or `dlaa` under `[video]`.
+  DLAA needs SDR, an RTX GPU and the optional DLSS runtime. It estimates
+  motion from the capture and uses flat depth and zero jitter. Moving edges
+  can leave trails. If unavailable, Glasir shows the unfiltered picture.
 - **Supersample** (off by default): scales to 1440p, 4K or 8K first, then
   to the screen, for smoother edges at more GPU time.
 - For the most real detail, capture **larger** than the screen (a 4K mode

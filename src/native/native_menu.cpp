@@ -461,10 +461,11 @@ void tab_frames(const MenuModel &m, MenuChanges &c) {
         if (method >= 0) c.sharpen_method = method;
     }
     const int aa = ui::choice(
-        "Anti-Aliasing", {"Off", "FXAA", "SMAA 1x"}, int(m.antialiasing), column(),
+        "Anti-Aliasing", {"Off", "FXAA", "SMAA 1x", "DLAA"}, int(m.antialiasing), column(),
         "Smooths jagged edges before scaling, even at 1:1. May soften game text.",
         {"Leave edges unchanged.", "FXAA 3.11 Quality at capture resolution. Smooths fewer edges in HDR (PQ) than in SDR.",
-         "SMAA 1x High at capture resolution. Uses a lower edge threshold in HDR (PQ) for medium-contrast edges."});
+         "SMAA 1x High at capture resolution. Uses a lower edge threshold in HDR (PQ) for medium-contrast edges.",
+         "NVIDIA DLAA. SDR only. Requires RTX and the optional DLSS runtime. Estimated motion can leave trails."});
     if (aa >= 0) c.antialiasing = AntiAliasing(aa);
     c.chroma = ui::chroma_toggle(m.chroma);
     ui::divider();
@@ -581,6 +582,7 @@ std::string picture_line(const MenuModel &m) {
     if (m.dlss5_set.passes > 1) d5 += " \xC3\x97" + std::to_string(m.dlss5_set.passes);
     if (dlss5 && m.enhance_first) out += d5;
     if (m.antialiasing == AntiAliasing::Fxaa) out += m.aa_failed ? ", FXAA unavailable" : ", FXAA";
+    if (m.antialiasing == AntiAliasing::Dlaa) out += m.aa_failed ? ", DLAA unavailable" : ", NVIDIA DLAA";
     if (m.antialiasing == AntiAliasing::Smaa) out += m.aa_failed ? ", SMAA unavailable" : ", SMAA 1x";
     if (m.place_w > 0 && (std::abs(m.place_w - m.video_w) > 2 || std::abs(m.place_h - m.video_h) > 2)) {
         std::snprintf(text, sizeof(text), " \xE2\x86\x92 %dx%d", m.place_w, m.place_h);

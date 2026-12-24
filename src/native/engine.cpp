@@ -144,6 +144,7 @@ struct Status {
     double shown_fps = 0, refresh_hz = 0;
     std::string chroma = "linear";
     std::string antialiasing = "off";
+    bool aa_failed = false;
     std::string upscaler, scaling_way, sharpen = "off", sharpen_method = "rcas", order, framegen = "off", framegen_why;
     std::string dlss5 = "off", dlss5_why, dlss5_way;
     UINT dlss5_w = 0, dlss5_h = 0;
@@ -1256,6 +1257,7 @@ std::optional<std::string> Engine::property(const std::string &name) {
     if (key == "scaling-way") return str(s.scaling_way);
     if (key == "sharpen") return str(s.sharpen);
     if (key == "chroma") return str(s.chroma);
+    if (key == "antialiasing-failed") return flag(s.aa_failed);
     if (key == "antialiasing") return str(s.antialiasing);
     if (key == "sharpen-method") return str(s.sharpen_method);
     if (key == "scale-to") return num(s.scale_to);
@@ -1348,6 +1350,7 @@ void Engine::publish() {
     s.sharpen = kSharpen[std::clamp(sharpen_, 0, 3)];
     s.chroma = chroma_name<char>(chroma_);
     s.antialiasing = aa_name<char>(antialiasing_);
+    s.aa_failed = rs_.aa_failed;
     s.sharpen_method = sharpen_method_word(sharpen_method_);
     s.scale_to = scale_to_;
     s.scaling = scaling_word(int(scaling_));

@@ -40,6 +40,7 @@ scaling   Lanczos, FSR 1, Sharpen (RCAS) and Supersample (scale_to), switched
           while playing, on a still 640x360 pattern in a 1280x720 window, SDR
           and P010 HDR10: valid pictures, Lanczos as PIL's, each as sharp as
           it should be against bilinear
+dlaa      DLAA mode switching and optional runtime fallback on a still SDR frame
 aa        FXAA and SMAA at 1:1 and scaled, SDR and HDR, then back to Off
 sharpen   the five sharpeners (video.sharpen_method: rcas, nis, adaptive,
           luma, finesharp; script-message glasir-sharpen-method) at Low,
@@ -846,6 +847,44 @@ def check_smaa_pq():
         code = r.finish()
     print(f'  hdr medium contrast: D3D12 errors {errors}, exit {code}')
     return good and errors == 0 and clean_exit(code)
+
+
+def check_dlaa(_):
+    # The runtime is optional. Test the fallback too, with a still frame so
+    # that a mode change has to redraw the picture even with deduplication.
+    size = '1280x720'
+    r = Run(size=size, sets=['video.mode=sdr', 'framegen.enabled=0', 'frames.dedup=1'],
+            source=STILL.format(size=size), env={'GLASIR_D3D12_DEBUG': '1'})
+    try:
+        time.sleep(1.5)
+        r.ipc('set_property', 'geometry', size)
+        time.sleep(1.5)
+        shots = []
+        for mode in ('off', 'dlaa', 'smaa', 'dlaa', 'off'):
+            r.ipc('script-message', 'glasir-antialiasing', mode)
+            if not wait_for(r, 'antialiasing', mode):
+                return False
+            time.sleep(1)
+            shot = take_screenshot(r)
+            if shot is None or shot.shape != (720, 1280, 3):
+                return False
+            shots.append((shot, r.ipc.user('antialiasing-failed')))
+        errors = r.ipc.user('d3d12-errors')
+    finally:
+        code = r.finish()
+    base = shots[0][0]
+    good = np.array_equal(base, shots[-1][0]) and not shots[2][1] and not np.array_equal(base, shots[2][0])
+    # A single deduplicated frame has no history. DLAA passes the first frame through.
+    for shot, failed in (shots[1], shots[3]):
+        if failed is None:
+            return False
+        if failed:
+            good = good and np.array_equal(base, shot)
+        else:
+            good = good and any('NVIDIA DLAA evaluated' in line for line in log_lines())
+    print(f'  DLAA unavailable {shots[1][1]}, restored Off {np.array_equal(base, shots[-1][0])}, '
+          f'D3D12 errors {errors}, exit {code}')
+    return good and shots[1][1] == shots[3][1] and errors == 0 and clean_exit(code)
 
 
 def check_aa(_):
@@ -2381,7 +2420,7 @@ def check_bug_report(_):
 
 CHECKS = {'play': check_play, 'hdr': check_hdr, 'switch': check_switch, 'colours': check_colours, 'chroma': check_chroma,
           'overlay': check_overlay, 'seam': check_seam, 'order': check_order, 'scaling': check_scaling,
-          'sharpen': check_sharpen, 'aa': check_aa,
+          'sharpen': check_sharpen, 'aa': check_aa, 'dlaa': check_dlaa,
           'framegen': check_framegen, 'fg_overlay': check_fg_overlay, 'heap': check_heap, 'dlss5': check_dlss5,
           'dlss5_tune': check_dlss5_tune, 'dlss5_scale': check_dlss5_scale, 'dlss5_look': check_dlss5_look,
           'dlss5_dark': check_dlss5_dark, 'dlss5_stable': check_dlss5_stable, 'menu_look': check_menu_look, 'reflex': check_reflex,
