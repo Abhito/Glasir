@@ -40,7 +40,7 @@ scaling   Lanczos, FSR 1, Sharpen (RCAS) and Supersample (scale_to), switched
           while playing, on a still 640x360 pattern in a 1280x720 window, SDR
           and P010 HDR10: valid pictures, Lanczos as PIL's, each as sharp as
           it should be against bilinear
-dlaa      DLAA mode switching and optional runtime fallback on a still SDR frame
+dlaa      DLAA mode switching and optional runtime fallback on still SDR and HDR10 frames
 aa        FXAA and SMAA at 1:1 and scaled, SDR and HDR, then back to Off
 sharpen   the five sharpeners (video.sharpen_method: rcas, nis, adaptive,
           luma, finesharp; script-message glasir-sharpen-method) at Low,
@@ -850,11 +850,18 @@ def check_smaa_pq():
 
 
 def check_dlaa(_):
+    return all(check_dlaa_mode(kind) for kind in ('sdr', 'hdr'))
+
+
+def check_dlaa_mode(kind):
     # The runtime is optional. Test the fallback too, with a still frame so
     # that a mode change has to redraw the picture even with deduplication.
     size = '1280x720'
-    r = Run(size=size, sets=['video.mode=sdr', 'framegen.enabled=0', 'frames.dedup=1'],
-            source=STILL.format(size=size), env={'GLASIR_D3D12_DEBUG': '1'})
+    hdr = kind == 'hdr'
+    r = Run('p010' if hdr else 'nv12', size=size,
+            sets=['video.mode=' + kind, 'framegen.enabled=0', 'frames.dedup=1'],
+            source=STILL.format(size=size), vf=HDR10_MASTER if hdr else '',
+            env={'GLASIR_D3D12_DEBUG': '1'})
     try:
         time.sleep(1.5)
         r.ipc('set_property', 'geometry', size)
@@ -881,8 +888,10 @@ def check_dlaa(_):
         if failed:
             good = good and np.array_equal(base, shot)
         else:
-            good = good and any('NVIDIA DLAA evaluated' in line for line in log_lines())
-    print(f'  DLAA unavailable {shots[1][1]}, restored Off {np.array_equal(base, shots[-1][0])}, '
+            expected = 'HDR10' if hdr else 'SDR'
+            good = good and any('NVIDIA DLAA evaluated' in line and f'({expected},' in line
+                                for line in log_lines())
+    print(f'  {kind} DLAA unavailable {shots[1][1]}, restored Off {np.array_equal(base, shots[-1][0])}, '
           f'D3D12 errors {errors}, exit {code}')
     return good and shots[1][1] == shots[3][1] and errors == 0 and clean_exit(code)
 

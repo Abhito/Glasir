@@ -66,6 +66,8 @@ ngx::Result call_ngx(Fn fn, Args... args) {
 }
 
 constexpr int kSuperSampling = 1, kDlaaQuality = 5;
+// NVSDK_NGX_DLSS_Feature_Flags_IsHDR, from nvsdk_ngx_defs.h.
+constexpr int kHdrInput = 1 << 0;
 constexpr char kProject[] = "0d5161be-4543-4ae6-bc42-6b260977d2f6";
 constexpr auto kFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 }  // namespace
@@ -108,14 +110,19 @@ bool Dlaa::start(ID3D12Device *device) {
     return true;
 }
 
-bool Dlaa::prepare(Gpu &gpu, UINT w, UINT h) {
-    if (failed_) return false;
-    if (feature_ && width_ == w && height_ == h) return true;
-    if (d3d12::adapter_vendor(gpu.device()) != 0x10de) return fail(L"NVIDIA adapter");
-    if (initialized_) {
-        gpu.flush();
-        release();
+bool Dlaa::prepare(Gpu &gpu, UINT w, UINT h, Encoding encoding) {
+    // NGX fixes the colour space at feature creation. Recreate it even
+    // for a same-size signal change, and retry a failed mode only on change.
+    if (encoding == encoding_) {
+        if (failed_) return false;
+        if (feature_ && width_ == w && height_ == h) return true;
     }
+    if (initialized_ || encoding != encoding_) {
+        if (initialized_) gpu.flush();
+        release();
+        encoding_ = encoding;
+    }
+    if (d3d12::adapter_vendor(gpu.device()) != 0x10de) return fail(L"NVIDIA adapter");
     if (!start(gpu.device())) return false;
     width_ = w;
     height_ = h;
@@ -130,7 +137,7 @@ bool Dlaa::prepare(Gpu &gpu, UINT w, UINT h) {
     params_->Set("OutWidth", w);
     params_->Set("OutHeight", h);
     params_->Set("PerfQualityValue", kDlaaQuality);
-    params_->Set("DLSS.Feature.Create.Flags", 0);
+    params_->Set("DLSS.Feature.Create.Flags", encoding_ == Encoding::Pq ? kHdrInput : 0);
     params_->Set("DLSS.Enable.Output.Subrects", 0);
     auto r = call_ngx(driver.create, gpu.list(), kSuperSampling, params_, &feature_);
     if (r != ngx::kSuccess || !feature_) return fail(L"feature creation", r);
@@ -163,7 +170,9 @@ ID3D12Resource *Dlaa::evaluate(const StageFrame &f, ID3D12Resource *color, ID3D1
         fail(L"evaluation", r);
         return nullptr;
     }
-    if (!reported_) log(L"native: NVIDIA DLAA evaluated at {}x{} (estimated motion, flat depth, no jitter)", width_, height_);
+    if (!reported_)
+        log(L"native: NVIDIA DLAA evaluated at {}x{} ({}, estimated motion, flat depth, no jitter)",
+            width_, height_, encoding_ == Encoding::Pq ? L"HDR10" : L"SDR");
     reported_ = true;
     return output_.Get();
 }

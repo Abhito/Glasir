@@ -310,7 +310,7 @@ FrameDesc D3D12Scaler::dlaa(const StageFrame &f) {
     constexpr auto luma = DXGI_FORMAT_R8_UNORM;
     constexpr auto vectors = DXGI_FORMAT_R16G16_FLOAT;
     constexpr auto depth = DXGI_FORMAT_R32_FLOAT;
-    if (in.encoding != Encoding::Sdr || !dlaa_.prepare(gpu, w, h) ||
+    if (!dlaa_.prepare(gpu, w, h, in.encoding) ||
         !ready(dl_color_ps_, g_dlaa_color_ps, kMidFormat) ||
         !ready(dl_vectors_ps_, g_dlaa_vectors_ps, vectors) ||
         !ready(dl_depth_ps_, g_dlaa_depth_ps, depth) ||
@@ -333,7 +333,8 @@ FrameDesc D3D12Scaler::dlaa(const StageFrame &f) {
     }
     const UINT cur = temporal_slot_, prev = cur ^ 1;
     const float k[kConstants] = {1.f / w, 1.f / h, float(w), float(h), 1.f / lw, 1.f / lh,
-                                 1.f / bw, 1.f / bh, temporal_valid_ ? 1.f : 0.f, 1.f / w, 1.f / h};
+                                 1.f / bw, 1.f / bh, temporal_valid_ ? 1.f : 0.f,
+                                 in.encoding == Encoding::Pq ? 1.f : 0.f};
     auto level = pass(gpu, temporal_luma_.Get(), in, luma_history_[cur], k);
     if (temporal_valid_) {
         auto *prior = luma_history_[prev].tex.Get();

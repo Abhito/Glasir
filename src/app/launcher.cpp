@@ -545,7 +545,7 @@ bool scaling_rows(Choice &c, const Found *f, bool sr_installed) {
             "Smooths jagged edges before scaling, even at 1:1. May soften game text.",
             {"Leave edges unchanged.", "FXAA 3.11 Quality at capture resolution. Smooths fewer edges in HDR (PQ) than in SDR.",
              "SMAA 1x High at capture resolution. Uses a lower edge threshold in HDR (PQ) for medium-contrast edges.",
-             "NVIDIA DLAA. SDR only. Requires RTX and the optional DLSS runtime. Estimated motion can leave trails."});
+             "NVIDIA DLAA. SDR and HDR10. Requires RTX and the optional DLSS runtime. Estimated motion can leave trails."});
         if (aa >= 0) c.antialiasing = AntiAliasing(aa);
         if (auto chroma = ui::chroma_toggle(c.chroma)) c.chroma = *chroma;
     }

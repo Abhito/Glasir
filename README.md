@@ -223,7 +223,9 @@ DLSS 5. Pick how under **Scaling**:
   in SDR and 0.06 in PQ, improving sensitivity to intermediate contrasts.
   Glasir draws its own menu and HUD afterwards.
   In `glasir.ini`, set `antialiasing = off`, `fxaa`, `smaa` or `dlaa` under `[video]`.
-  DLAA needs SDR, an RTX GPU and the optional DLSS runtime. It estimates
+  DLAA supports SDR and HDR10 on an RTX GPU with the optional DLSS runtime.
+  For HDR10 it converts PQ to linear light for NGX, then back to PQ before
+  limiting the correction against the original picture. Glasir estimates
   motion from the capture and uses flat depth and zero jitter. Moving edges
   can leave trails. If unavailable, Glasir shows the unfiltered picture.
 - **Supersample** (off by default): scales to 1440p, 4K or 8K first, then

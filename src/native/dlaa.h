@@ -10,7 +10,7 @@ namespace glasir::native {
 // The caller drains the queue before release or a device change.
 class Dlaa {
 public:
-    bool prepare(Gpu &gpu, UINT width, UINT height);
+    bool prepare(Gpu &gpu, UINT width, UINT height, Encoding encoding);
     ID3D12Resource *evaluate(const StageFrame &frame, ID3D12Resource *color, ID3D12Resource *vectors,
                              ID3D12Resource *depth, bool reset);
     void release();
@@ -24,6 +24,7 @@ private:
     ngx::Handle *feature_ = nullptr;
     Microsoft::WRL::ComPtr<ID3D12Resource> output_;
     bool initialized_ = false, failed_ = false, reported_ = false;
+    Encoding encoding_ = Encoding::Sdr;
     UINT width_ = 0, height_ = 0;
     double last_time_ = 0;
 };

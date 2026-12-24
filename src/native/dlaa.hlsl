@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT
 // HDMI post-process. Motion points from the current block to the previous
-// capture, in source pixels. All colors remain in their display encoding.
+// capture, in source pixels. Only the NGX HDR input/output uses linear light.
+#include "pq.hlsli"
 cbuffer Constants : register(b0) {
     float2 Pixel;
     float2 Size;
     float2 HalfPixel;
     float2 GridPixel;
     float Valid;
+    float DlaaHdr;
 };
 Texture2D<float4> Source : register(t0);
 Texture2D<float4> Previous : register(t1);
@@ -136,11 +138,15 @@ float colourAgreement(float3 delta) {
     return 1-smoothstep(0.035,0.105,spread);
 }
 
-// DLAA receives full-size SDR color and backward motion in input pixels.
+// DLAA receives full-size color and backward motion in input pixels.
 // HDMI supplies no geometry. Keep depth flat rather than inferring it from brightness.
 float PSDlaaDepth(float4 pos : SV_Position) : SV_Target { return 0.5; }
 float4 PSDlaaColor(float4 pos : SV_Position) : SV_Target {
-    return float4(Source.Load(int3(int2(pos.xy),0)).rgb, 1);
+    float3 rgb = Source.Load(int3(int2(pos.xy),0)).rgb;
+    // NGX expects linear HDR. One unit represents 100 nits, so even a
+    // 10,000 nit PQ highlight fits in FP16 without clipping to SDR white.
+    if (DlaaHdr) rgb = pq_to_nits(rgb) / 100.0;
+    return float4(rgb, 1);
 }
 // Validate the interpolated vector at the same 2x2 footprint as the luma
 // pyramid. A good block match can still uncover a different surface here.
@@ -183,6 +189,10 @@ float4 PSDlaaResolve(float4 pos : SV_Position) : SV_Target {
             hi = max(hi,n);
         }
     float3 raw = Previous.Load(p).rgb;
+    if (DlaaHdr) {
+        if (!all(isfinite(raw))) return float4(c,1);
+        raw = nits_to_pq(raw * 100.0);
+    }
     float3 delta = clamp(raw,lo,hi) - c;
     // Limit the correction as a single RGB vector so an edge cannot
     // change hue or pulse when the neural prediction overshoots.
@@ -194,7 +204,11 @@ float4 PSDlaaResolve(float4 pos : SV_Position) : SV_Target {
     float stationary = abs(luma(Source.SampleLevel(Linear, uv, 0).rgb) -
                            Extra.SampleLevel(Linear, uv, 0).r);
     float stable = 1 - smoothstep(0.003, 0.025, stationary);
-    trust *= 1 - stable * smoothstep(0.12, 0.40, maximum(hi-lo));
+    // PQ codes compress bright steps and a small code change can shift
+    // luminance substantially. Protect stationary steps sooner in HDR.
+    float contrast = maximum(hi-lo);
+    float protect = DlaaHdr ? smoothstep(0.025, 0.075, contrast) : smoothstep(0.12, 0.40, contrast);
+    trust *= 1 - stable * protect;
 
     trust *= 1 - smoothstep(0.025, 0.12, maximum(abs(raw-c-delta)));
     trust *= (1 - 0.70 * edge) * colourAgreement(raw-c);
