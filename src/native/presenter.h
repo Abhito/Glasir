@@ -49,6 +49,8 @@
 
 struct ImDrawData;
 
+#include "../common/chroma.h"
+
 namespace glasir::native {
 
 using Microsoft::WRL::ComPtr;
@@ -126,6 +128,7 @@ public:
     struct Convert {
         bool source_hdr = false;  // HDR10 frames (else SDR)
         bool full_range = false;  // SDR full range
+        Chroma chroma = Chroma::Linear;
     };
     struct Upload {
         bool taken = false;         // a frame from the upload ring was taken

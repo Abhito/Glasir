@@ -209,6 +209,11 @@ DLSS 5. Pick how under **Scaling**:
 
 - **Sharpen** (Off, Low, Medium, High): sharpens the picture on any GPU for
   next to no GPU time. High also brings up a game's grain.
+- **Enhanced Chroma Reconstruction** (native engine, off by default) reduces
+  colour fringes around coloured text and sharp edges in captured video. It may
+  change fine colour texture or shimmer on noisy input. Switch it in
+  **Graphics** or **Tab → Frame gen & scaling**, or set `chroma = hybrid` or
+  `linear` in `[video]`.
 - **Anti-Aliasing** (native engine, off by default) applies FXAA 3.11 or SMAA 1x High
   at capture resolution before scaling. In **Graphics** or **Tab → Frame
   gen & scaling**, switch between **Off**, **FXAA** and **SMAA 1x**. At 1:1, leave

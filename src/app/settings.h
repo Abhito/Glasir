@@ -3,6 +3,7 @@
 // options, later ReShade's) from it.
 #pragma once
 #include "../common/antialiasing.h"
+#include "../common/chroma.h"
 #include <windows.h>
 
 #include <string>
@@ -44,6 +45,7 @@ struct Settings {
     // from a larger one: supersampling). 0 = screen: the picture's place in
     // the window.
     int scale_to = 0;
+    Chroma chroma = Chroma::Linear;
     // Anti-aliasing before scaling (native engine only).
     AntiAliasing antialiasing = AntiAliasing::Off;
     // sharpen: FSR 1's sharpening pass (RCAS) on the picture as mpv shows
